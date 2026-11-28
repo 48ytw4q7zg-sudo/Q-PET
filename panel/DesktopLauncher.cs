@@ -4,8 +4,8 @@ namespace QPet;
 
 internal static class DesktopLauncher
 {
-    private static string DirectoryPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Q-PET","desktop");
-    private static string Electron=>Path.Combine(DirectoryPath,"node_modules","electron","dist","electron.exe");
+    internal static string DirectoryPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Q-PET","desktop");
+    internal static string Electron=>Path.Combine(DirectoryPath,"node_modules","electron","dist","electron.exe");
     internal static bool Installed=>File.Exists(Electron)&&File.Exists(Path.Combine(DirectoryPath,"runtime.json"));
     internal static bool Open()
     {

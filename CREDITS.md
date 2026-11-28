@@ -25,6 +25,8 @@ DeepSeek-Pet 将参考角色设计署名给 **@ZipZipPipe**，将原版 dsh-pet 
 
 图集遵循 OpenAI Pets `create-pet` v2 规范，动作使用本次生成的姿势，以 Pillow 分帧并导出为无损 WebP。 [OpenAI Pets](https://learn.chatgpt.com/docs/pets) · [Pillow](https://github.com/python-pillow/Pillow)
 
+本机 Agent 使用现有 pi 的非交互 JSON 接口及 Codex CLI 的临时执行接口。本项目实现了当轮模型协议转换、独立启动和记忆传递。Agent 可执行程序由各自的安装来源提供。 [pi CLI](https://github.com/earendil-works/pi) · [Codex CLI](https://developers.openai.com/codex/cli/reference/)
+
 ## 模型、运行库与语音
 
 - Q-PET 的角色网格、参数、动作、表情与纹理由本项目制作。模型导出使用 Ayatsuri2D 提交 `170d889986ede267ace09ee388bca05c8788f9b7` 的 `ayatsuri-format`、`ayatsuri-core`、`ayatsuri-import` 和 `openmoc3`，这些 crate 采用 MIT 许可。 [项目许可说明](https://github.com/Ayatsuri2D/ayatsuri_2d/blob/170d889986ede267ace09ee388bca05c8788f9b7/LICENSING.md)

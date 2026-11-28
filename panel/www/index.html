@@ -175,10 +175,24 @@
       </fieldset>
 
       <fieldset>
+        <legend>本机 Agent</legend>
+        <p class="note">选择谁来参与对话和主动搭话。保存后从下一次需要回复时生效。</p>
+        <div class="row">
+          <label for="social-agent-backend">对话 Agent</label>
+          <select id="social-agent-backend">
+            <option value="proxy">本机代理</option>
+            <option value="pi">pi（本机）</option>
+            <option value="codex">Codex（本机）</option>
+          </select>
+          <span class="hint" id="social-agent-note" role="status"></span>
+        </div>
+      </fieldset>
+
+      <fieldset>
         <legend>记忆与主动发言</legend>
         <div class="row">
           <label class="check"><input type="checkbox" id="social-model-enabled"> 使用实时模型</label>
-          <span class="hint">关闭时使用本地规则回复，不请求模型。</span>
+          <span class="hint">关闭后由 Q-PET 使用本地角色规则回复。</span>
         </div>
         <div class="row">
           <label for="social-model-id">模型</label>
@@ -214,6 +228,18 @@
         </div>
       </fieldset>
     </form>
+
+    <fieldset>
+      <legend>Windows 登录启动</legend>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="social-startup-enabled"> 登录系统后自动启动 Q-PET</label>
+      </div>
+      <div class="row">
+        <button type="button" id="social-startup-apply">应用自启设置</button>
+        <span class="note">这是单独的一步操作，不会随「保存设置」一起提交，也不会立刻启动任何程序。</span>
+      </div>
+      <p class="note" id="social-startup-note" role="status"></p>
+    </fieldset>
 
     <fieldset>
       <legend>记忆证据</legend>

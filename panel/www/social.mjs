@@ -3,6 +3,27 @@
 
 const HEADER = { 'Content-Type': 'application/json', 'X-Q-Pet': 'panel' };
 
+// Reply route: who handles a model request. Independent of the model on/off switch.
+const AGENT_LABEL = { proxy: '本机代理', pi: 'pi', codex: 'Codex' };
+const AGENT_ORDER = ['proxy', 'pi', 'codex'];
+
+function agentLabel(id) {
+  return AGENT_LABEL[id] || (id ? `未知路线（${String(id)}）` : '');
+}
+
+// lastRoute / status may be a string or an object; show only known fields.
+function describeRoute(value) {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value === 'string') return value;
+  if (typeof value !== 'object') return String(value);
+  const parts = [];
+  if (value.route !== undefined && value.route !== null) parts.push(agentLabel(value.route) || str(value.route));
+  if (value.fallback === true) parts.push('已回退');
+  if (typeof value.reason === 'string' && value.reason) parts.push(value.reason);
+  if (typeof value.status === 'string' && value.status) parts.push(value.status);
+  return parts.join('，');
+}
+
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -67,11 +88,18 @@ export function initSocial(doc = document) {
     simOut: $('social-sim-out'),
     simNote: $('social-sim-note'),
     archive: $('social-archive-count'),
+    agent: $('social-agent-backend'),
+    agentNote: $('social-agent-note'),
+    startupEnabled: $('social-startup-enabled'),
+    startupApply: $('social-startup-apply'),
+    startupNote: $('social-startup-note'),
   };
 
   let state = null;
   let formPopulated = false;
   let busy = false;
+  let agentDirty = false; // user changed the route select since last load/save
+  let startupTouched = false; // user changed the autostart box since last confirmed value
 
   function showError(message) {
     if (!message) {
@@ -101,6 +129,46 @@ export function initSocial(doc = document) {
   function setBusy(flag) {
     busy = flag;
     for (const node of [ui.save, ui.preview, ui.simulate, ui.refresh, ui.fetchModels, scopeControl]) node.disabled = flag;
+    ui.startupEnabled.disabled = ui.startupApply.disabled = flag || state?.startup?.available !== true;
+  }
+
+  // Selecting a route only records a preference; it never starts a runtime.
+  function renderAgent(agent, settings) {
+    const available = agent && typeof agent.available === 'object' && agent.available !== null ? agent.available : {};
+    for (const id of AGENT_ORDER) {
+      const opt = ui.agent.querySelector(`option[value="${id}"]`);
+      if (!opt) continue;
+      const missing = available[id] === false;
+      opt.disabled = missing;
+      opt.textContent = AGENT_LABEL[id] + (id !== 'proxy' ? '（本机）' : '') + (missing ? '（未检测到）' : '');
+    }
+    const current = settings && AGENT_ORDER.includes(settings.agentBackend) ? settings.agentBackend : 'proxy';
+    if (!agentDirty && ui.agent.value !== current) ui.agent.value = current;
+
+    const parts = [];
+    const last = agent ? describeRoute(agent.lastRoute) : '';
+    const status = agent ? describeRoute(agent.status) : '';
+    if (last) parts.push(`上次路线：${last}`);
+    if (status) parts.push(status);
+    if (state?.settings?.modelEnabled === false) parts.push('「使用实时模型」已关闭，当前使用本地规则');
+    const missing = AGENT_ORDER.filter((id) => available[id] === false);
+    if (missing.length) parts.push(`未检测到：${missing.map(agentLabel).join('、')}`);
+    ui.agentNote.textContent = parts.join('；');
+  }
+
+  function renderStartup(startup) {
+    const s = startup && typeof startup === 'object' ? startup : {};
+    const supported = s.available !== false;
+    ui.startupEnabled.disabled = busy || !supported;
+    if (!startupTouched) ui.startupEnabled.checked = !!s.enabled;
+    const parts = [];
+    if (!supported) parts.push('登录启动暂不可用');
+    else if (s.enabled === true) parts.push('已开启：下次登录系统时自动启动');
+    else if (s.enabled === false) parts.push('未开启');
+    else parts.push('状态未知，点「刷新」重试');
+    const st = describeRoute(s.status);
+    if (st) parts.push(st);
+    ui.startupNote.textContent = parts.join('；');
   }
 
   function fillModelList(model, selected = state?.settings?.modelId || '') {
@@ -139,7 +207,7 @@ export function initSocial(doc = document) {
       fillModelList(result.model, ui.modelId.value || state.settings.modelId);
       ui.modelNote.textContent = `代理返回 ${result.count} 个模型。选好后点「保存设置」。`;
     } catch (err) {
-      ui.modelNote.textContent = '已保留上次可用的模型列表。';
+      ui.modelNote.textContent = state?.model?.models?.length ? '已保留上次可用的模型列表。' : '未能读取模型目录，可稍后重试。';
       showError(err.message);
     } finally {
       setBusy(false);
@@ -160,6 +228,7 @@ export function initSocial(doc = document) {
     ui.from.value = str(settings.from);
     ui.until.value = str(settings.until);
     ui.cooldown.value = settings.cooldownMinutes === undefined || settings.cooldownMinutes === null ? '' : String(settings.cooldownMinutes);
+    agentDirty = false;
     formPopulated = true;
   }
 
@@ -198,6 +267,7 @@ export function initSocial(doc = document) {
       from,
       until,
       cooldownMinutes: cooldown,
+      agentBackend: AGENT_ORDER.includes(ui.agent.value) ? ui.agent.value : str(state?.settings?.agentBackend || 'proxy'),
     };
   }
 
@@ -209,6 +279,7 @@ export function initSocial(doc = document) {
     if (s.gateway) parts.push(s.gateway);
     if (state.gatewayStatus) parts.push(str(state.gatewayStatus));
     if (s.modelEnabled) parts.push(s.proactiveEnabled ? `主动发言 → ${s.channel === 'qq' ? 'QQ' : '桌面'}` : '主动发言关闭');
+    if (s.modelEnabled && s.agentBackend) parts.push(`路线 ${agentLabel(s.agentBackend)}`);
     ui.statusText.textContent = parts.join(' · ');
     ui.simNote.textContent = '模拟使用独立的「本机模拟群」记忆和离线回复。可在上方记忆范围中查看模拟记录。';
   }
@@ -283,6 +354,8 @@ export function initSocial(doc = document) {
     }
     state = s;
     renderStatus(s.settings || {});
+    renderAgent(s.agent, s.settings || {});
+    renderStartup(s.startup);
     if (!formPopulated) populateForm(s.settings);
     renderMemory(s.memory || {});
     renderIntents(s.memory || {});
@@ -403,8 +476,34 @@ export function initSocial(doc = document) {
     }
   }
 
+  // Separate user action: never sent together with the settings form.
+  async function applyStartup() {
+    if (busy) return;
+    const enabled = !!ui.startupEnabled.checked;
+    setBusy(true);
+    showError('');
+    ui.startupNote.textContent = enabled ? '正在开启…' : '正在关闭…';
+    try {
+      const r = await request('/api/startup', { method: 'POST', headers: HEADER, body: JSON.stringify({ enabled }) });
+      const next = r && typeof r === 'object' && typeof r.enabled !== 'boolean' && r.startup && typeof r.startup === 'object' ? r.startup : r;
+      if (!next || typeof next !== 'object' || typeof next.enabled !== 'boolean') throw new Error('返回结果不完整');
+      state.startup = next;
+      startupTouched = false;
+      renderStartup(next);
+    } catch (err) {
+      showError(`自启设置失败：${err.message}`);
+      if (state) renderStartup(state.startup);
+    } finally {
+      setBusy(false);
+      if (state) renderStartup(state.startup);
+    }
+  }
+
   ui.refresh.addEventListener('click', load);
   ui.fetchModels.addEventListener('click', fetchModels);
+  ui.agent.addEventListener('change', () => { agentDirty = true; });
+  ui.startupEnabled.addEventListener('change', () => { startupTouched = true; });
+  ui.startupApply.addEventListener('click', applyStartup);
   scopeControl.addEventListener('change',load);
   ui.form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -421,6 +520,10 @@ export function initSocial(doc = document) {
   // Load when the tab is selected; no polling while hidden.
   const tab = doc.getElementById('tab-social');
   if (tab) tab.addEventListener('click', load);
+
+  // Deep link #social: the tab bindings are ready here, so one real click selects it and loads.
+  const hash = doc.defaultView && doc.defaultView.location ? str(doc.defaultView.location.hash) : '';
+  if (tab && /^#social$/i.test(hash)) tab.click();
 
   return { load };
 }

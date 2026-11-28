@@ -1,0 +1,70 @@
+{
+  "name": "http://127.0.0.1:8317/ (Claude API → pi)",
+  "baseUrl": "http://127.0.0.1:8317",
+  "api": "anthropic-messages",
+  "defaultModel": "glm-5.4",
+  "models": [
+    {
+      "id": "kimi-k3.1-pro",
+      "name": "kimi-k3.1-pro",
+      "cost": {
+        "output": 0,
+        "cacheRead": 0,
+        "input": 0,
+        "cacheWrite": 0
+      },
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "contextWindow": 900000,
+      "maxTokens": 65536,
+      "thinkingLevelMap": {
+        "max": "max"
+      }
+    },
+    {
+      "id": "step-5-preview",
+      "name": "step-5-preview",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "contextWindow": 900000,
+      "maxTokens": 65536,
+      "thinkingLevelMap": {
+        "max": "max"
+      }
+    },
+    {
+      "id": "hy4std",
+      "name": "hy4std",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "contextWindow": 899998,
+      "maxTokens": 65536,
+      "thinkingLevelMap": {
+        "max": "max"
+      }
+    },
+    {
+      "id": "glm-5.4",
+      "name": "glm-5.4",
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "contextWindow": 900000,
+      "maxTokens": 65536,
+      "thinkingLevelMap": {
+        "max": "max"
+      }
+    }
+  ]
+}

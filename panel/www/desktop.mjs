@@ -107,6 +107,7 @@ async function pollState() {
   try {
     const res = await fetch('/api/state', { cache: 'no-store' });
     if (res.ok) applySnapshot(await res.json());
+    else hostApi().reconnect?.();
   } catch (e) {
     console.warn('state poll failed', e);
     hostApi().reconnect?.();
@@ -212,6 +213,13 @@ $('expandBtn').addEventListener('click', () => setExpandedUI(!state.expanded));
 $('closeDrawer').addEventListener('click', () => setExpandedUI(false));
 $('textBtn').addEventListener('click', () => { setExpandedUI(true); $('utterance').focus(); });
 $('pinBtn').addEventListener('click', () => setPinnedUI(!state.pinned));
+$('settingsBtn').addEventListener('click', () => {
+  // Opening the settings window is the parent's job (IPC); this page passes nothing.
+  try {
+    if (typeof hostApi().openSettings === 'function') hostApi().openSettings();
+    else setLine('voiceState', '当前运行环境没有提供设置窗口。');
+  } catch (e) { console.warn(e); }
+});
 $('hideBtn').addEventListener('click', () => { try { if (typeof hostApi().hide === 'function') hostApi().hide(); } catch (e) { console.warn(e); } });
 $('micBtn').addEventListener('click', () => startRecording());
 $('micDockBtn').addEventListener('click', () => { setExpandedUI(true); startRecording(); });

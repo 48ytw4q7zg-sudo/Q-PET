@@ -54,6 +54,7 @@ class FakeModel(BaseHTTPRequestHandler):
         req=json.loads(body);self.server.selections.append(req['model']);payload=json.loads(req['messages'][0]['content'])
         self.server.requests.append(payload);incoming=payload['message'];body=incoming['text'];ident=incoming['id']
         lines=[{'text':'我听着呢','replyTo':None}]
+        if payload.get('purpose')=='proactive':lines=[{'text':'上次聊的鲸尾，后来弄懂了吗？','replyTo':None}]
         if '两句' in body:lines=[{'text':'第一句','replyTo':ident},{'text':'第二句','replyTo':'not-in-this-room'}]
         if '安静收尾' in body:lines=[]
         plan={'watch':'跳过观察' not in body,'speak':bool(lines),'lines':lines,'endRound':'继续聊' not in body,'nextCue':'下次接着聊鲸尾','gesture':'inspect'}

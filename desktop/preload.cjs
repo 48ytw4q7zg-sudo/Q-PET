@@ -8,6 +8,7 @@ window.addEventListener('DOMContentLoaded',()=>{
 contextBridge.exposeInMainWorld('qPetDesktop',Object.freeze({
   setExpanded: value=>ipcRenderer.send('qpet:expanded',value===true),
   setPinned: value=>ipcRenderer.send('qpet:pinned',value===true),
+  openSettings: ()=>ipcRenderer.send('qpet:settings'),
   hide: ()=>ipcRenderer.send('qpet:hide'),
   reconnect: ()=>ipcRenderer.send('qpet:reconnect'),
   quit: ()=>ipcRenderer.send('qpet:quit')

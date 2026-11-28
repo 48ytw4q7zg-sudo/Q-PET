@@ -1,18 +1,24 @@
 [CmdletBinding()]
-param([switch]$Launch)
+param([string]$Assembly,[switch]$Launch)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $assets=Join-Path $repo 'desktop'
 $base=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET'
 $desk=Join-Path $base 'desktop'
-$codex=(Get-Command codex.cmd).Source
-$entry=(& $codex mcp get q-pet --json|ConvertFrom-Json).transport
-$dll=[IO.Path]::GetFullPath($entry.args[0]);$builds=Join-Path $base 'builds'
-if(!$dll.StartsWith($builds+'\',[StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $dll)){throw 'Install Q-PET in Codex first.'}
+$runtime=Join-Path $desk 'runtime.json'
+if(!$Assembly){
+    if(Test-Path -LiteralPath $runtime){$Assembly=([IO.File]::ReadAllText($runtime)|ConvertFrom-Json).assembly}
+    else{throw 'Install using Install-Standalone.ps1 or Install-Codex.ps1 -Desktop first.'}
+}
+$dll=[IO.Path]::GetFullPath($Assembly);$builds=Join-Path $base 'builds'
+if(!$dll.StartsWith($builds+'\',[StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $dll)){throw 'Install the Q-PET local service first.'}
 [void][IO.Directory]::CreateDirectory($desk)
 foreach($file in @('package.json','package-lock.json','main.cjs','preload.cjs','icon.png','icon.ico')){Copy-Item -LiteralPath (Join-Path $assets $file) -Destination (Join-Path $desk $file) -Force}
 $utf8=[Text.UTF8Encoding]::new($false)
-[IO.File]::WriteAllText((Join-Path $desk 'runtime.json'),(@{assembly=$dll}|ConvertTo-Json),$utf8)
+$tmp=Join-Path $desk ([guid]::NewGuid().ToString('N')+'.tmp')
+$dotnet=(Get-Command dotnet.exe -ErrorAction Stop).Source
+[IO.File]::WriteAllText($tmp,(@{assembly=$dll;dotnet=$dotnet}|ConvertTo-Json),$utf8)
+if(Test-Path -LiteralPath $runtime){[IO.File]::Replace($tmp,$runtime,[NullString]::Value)}else{[IO.File]::Move($tmp,$runtime)}
 $electron=Join-Path $desk 'node_modules\electron\dist\electron.exe'
 $wanted=([IO.File]::ReadAllText((Join-Path $desk 'package.json'))|ConvertFrom-Json).dependencies.electron
 $version=Join-Path $desk 'node_modules\electron\dist\version'

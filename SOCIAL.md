@@ -23,6 +23,12 @@ QQ 使用已有的本机 OneBot v11 正向 WebSocket。先在「连接与记忆�
 
 ## 本机模型
 
+在「连接与记忆」分别选择 **对话 Agent** 和 **模型**。内置方式由 Q-PET 直接请求本机模型。pi 会启动本机 pi 处理本轮，优先使用已有的 pic 启动器。Codex CLI 只在选中并有一轮需要处理时启动。关闭「使用实时模型」可以完全使用离线角色规则。界面显示最近一轮实际使用的 Agent，遇到运行失败会说明已改用本地回应。
+
+两个外部 Agent 都使用临时工作目录和一次性本机连接。pi 使用 Messages 接口，Codex CLI 使用 Responses 接口，Q-PET 将当前范围的对话交给同一个 Anthropic Messages 代理并取回文本。每轮只接受一次上游模型请求。真实凭据由 Q-PET 后端持有。群消息和模型输出只能产生文字、引用及白名单内的角色动作。存在近期意图时，所选 Agent 可以在允许的空闲时段开口，也可以保持安静。
+
+Windows 的「登录启动」使用当前用户的启动文件夹。登录桌面后，系统通过快捷方式打开 Electron 和本机服务。重启分身会沿用持久化的 Agent、模型、近期卡和设置。
+
 使用 `anthropic-messages` 和本机回环端点。在面板选择已配置的模型。后端只把本范围的活动卡、续聊线索和本轮文字送给选定的本机代理。代理可能连接上游服务，其路由与计费由代理管理。凭据在后端从已有 pi provider 绑定解析，发送目标与该绑定的协议和地址必须一致。
 
 在「连接与记忆」点「获取模型列表」，后端会向绑定代理的 `GET /v1/models` 读取目录。目录优先使用 Bearer 鉴权；仅在首个请求返回 401 或 403 时改用 Anthropic 鉴权。两种方式在同一代理上可能列出不同的模型。聊天沿用 Anthropic Messages。选择模型后点「保存设置」，桌宠和 QQ 的下一次模型对话即使用该选择。列表在本机缓存，刷新失败时继续保留。首次绑定时优先选用 `glm-5.4`。
@@ -33,6 +39,10 @@ QQ 使用已有的本机 OneBot v11 正向 WebSocket。先在「连接与记忆�
 
 此命令只保存模型元数据和凭据引用。项目仓库不保存用户的凭据、QQ 账号、私聊、群聊、记忆档案或养成存档。仓库负责恢复程序，本机应用数据负责保留个人状态。
 
+首次安装会自动使用 `profiles/local-pi.json`。它带有地址、协议、四个模型的上下文、输出上限、输入类型和推理设置。本机已有绑定时会保留原设置。多个匹配的 pi Provider 优先使用 pi 当前选定的一项。仍有歧义时可用上面的命令指定。新电脑需要先有可用的本机代理及其凭据。
+
+没有匹配的 pi Provider 时，安装器也识别当前用户的环境变量 `Q_PET_MODEL_KEY`，并只保存这个变量名。仓库所有者可以把凭据放在同名 GitHub Actions 加密 Secret 中。GitHub 的 ZIP 和 git clone 只包含预设，无法导出 Secret；日常桌面运行直接读取本机绑定。
+
 ## 模拟复验
 
 `panel/tests/social.py` 启动临时 OneBot WebSocket 与临时 Anthropic Messages 服务，使用独立档案。测试包括允许群、私聊接收人、分条回复、引用、静默收尾、跨群隔离、忘掉后的提示词和两个主动载体。测试用的 Python 需要 `websockets`，日常使用不依赖 Python。
@@ -40,5 +50,6 @@ QQ 使用已有的本机 OneBot v11 正向 WebSocket。先在「连接与记忆�
 ```powershell
 dotnet publish .\panel\QPet.Panel.csproj -c Release --no-self-contained -o .\panel\bin\verify
 python .\panel\tests\social.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\test-data
+python .\panel\tests\agents.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\test-data --agent both --resident
 dotnet run --project .\panel\tests\CoreChecks\CoreChecks.csproj
 ```

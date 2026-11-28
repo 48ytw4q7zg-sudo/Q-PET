@@ -15,8 +15,8 @@ internal sealed partial class LocalModel
         return address.EndsWith("/v1",StringComparison.Ordinal)?address:address+"/v1";
     }
 
-    private static bool UsableId(string? id)=>id is {Length:>0 and <=200} &&
-        id.All(c=>char.IsAsciiLetterOrDigit(c)||"-_.:/@+~".Contains(c)) && CompanionMemory.Sanitize(id)==id;
+    internal static bool UsableId(string? id)=>id is {Length:>0 and <=200} && char.IsAsciiLetterOrDigit(id[0]) &&
+        id.All(c=>char.IsAsciiLetterOrDigit(c)||"-_.:/@+~[]".Contains(c)) && CompanionMemory.Sanitize(id)==id;
 
     private ModelCatalog CatalogFor(Provider p)
     {

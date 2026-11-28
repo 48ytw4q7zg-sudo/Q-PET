@@ -191,6 +191,12 @@ internal static class Program
             return Results.Json(await service.TalkAsync(value.GetString()!,ct),Json);
         });
         app.MapGet("/api/social/state",(HttpRequest req)=>Results.Json(service.Social.State(req.Query["scope"].FirstOrDefault()??SocialEngine.Owner),Json));
+        app.MapPost("/api/startup",async(HttpRequest req,CancellationToken ct)=>{
+            using var doc=await JsonDocument.ParseAsync(req.Body,cancellationToken:ct);
+            if(doc.RootElement.ValueKind!=JsonValueKind.Object || !doc.RootElement.TryGetProperty("enabled",out var value) ||
+                value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))throw new ArgumentException("请选择启用或关闭登录启动。");
+            return Results.Json(LoginStartup.Set(value.GetBoolean()),Json);
+        });
         app.MapPost("/api/social/models/refresh",async(CancellationToken ct)=>{
             try{
                 var (count,catalog)=await service.Social.RefreshModelsAsync(ct);

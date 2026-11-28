@@ -1,10 +1,12 @@
 [CmdletBinding()]
-param([string]$CubismCore,[switch]$Desktop)
+param([string]$CubismCore,[switch]$Desktop,[switch]$Standalone,[switch]$StartOnLogin,
+      [ValidateSet('proxy','pi','codex')][string]$Agent)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
-$codex = (Get-Command codex.cmd -ErrorAction Stop).Source
+$codex = if(!$Standalone){(Get-Command codex.cmd -ErrorAction Stop).Source}
 $data = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET'
+$hadSocialSettings=Test-Path -LiteralPath (Join-Path $data 'social\settings.json')
 $codexRoot = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
 $sourcePet = Join-Path $repo 'pets\q-pet'
 $destination = Join-Path ([IO.Path]::GetFullPath($codexRoot)) 'pets\q-pet'
@@ -23,9 +25,12 @@ $revision = (Get-FileHash -LiteralPath $ledger).Hash.Substring(0,16).ToLowerInva
 $builds = Join-Path $data 'builds'
 $app = Join-Path $builds $revision
 $dll = Join-Path $app 'QPet.Panel.dll'
-$previous = & $codex mcp get q-pet --json 2>&1
-$hadRegistration = $LASTEXITCODE -eq 0
-if (!$hadRegistration -and ($previous -join ' ') -notmatch "No MCP server named 'q-pet' found") {throw 'Could not inspect the existing Codex registration.'}
+$hadRegistration=$false
+if(!$Standalone){
+    $previous = & $codex mcp get q-pet --json 2>&1
+    $hadRegistration = $LASTEXITCODE -eq 0
+    if (!$hadRegistration -and ($previous -join ' ') -notmatch "No MCP server named 'q-pet' found") {throw 'Could not inspect the existing Codex registration.'}
+}
 if ($hadRegistration) {
     $previous = ($previous -join "`n") | ConvertFrom-Json
     $oldDll = @($previous.transport.args)[0]
@@ -56,6 +61,7 @@ if ($CubismCore) {
     & $dotnet $dll --use-core $localCore
     if ($LASTEXITCODE -ne 0) {throw 'Cubism validation failed.'}
 }
+if(!$Standalone){
 $manifest=Join-Path $destination 'pet.json'
 if ((Test-Path -LiteralPath $manifest) -and (([IO.File]::ReadAllText($manifest,$utf8)|ConvertFrom-Json).id -cne 'q-pet')) {throw 'Another native pet occupies the q-pet directory.'}
 [IO.Directory]::CreateDirectory($destination) | Out-Null
@@ -70,7 +76,29 @@ if (!$hadRegistration -or $oldDll -ne $dll -or $previous.transport.command -ne $
     & $codex mcp add q-pet -- $dotnet $dll --mcp
     if($LASTEXITCODE -ne 0){throw 'Codex MCP registration failed.'}
 }
-if($Desktop -or (Test-Path -LiteralPath (Join-Path $data 'desktop\runtime.json'))){& (Join-Path $PSScriptRoot 'Install-Desktop.ps1')}
-& $dotnet $dll --activate-build | Out-Null
+}
+& (Join-Path $PSScriptRoot 'Bind-PiModel.ps1') -Auto
+if($Standalone -or $Desktop -or $StartOnLogin -or (Test-Path -LiteralPath (Join-Path $data 'desktop\runtime.json'))){
+    & (Join-Path $PSScriptRoot 'Install-Desktop.ps1') -Assembly $dll
+}
+$panelUrl=(& $dotnet $dll --activate-build).Trim()
 if($LASTEXITCODE -ne 0){throw 'The installed Q-PET build did not become the active server.'}
-[pscustomobject]@{Pet='Q-PET';NativeDirectory=$destination;PanelAssembly=$dll;McpServer='q-pet'}
+$local=[uri]$panelUrl
+if($local.Scheme -ne 'http' -or $local.Host -ne '127.0.0.1' -or $local.PathAndQuery -ne '/' -or $local.UserInfo -or $local.Fragment){throw 'Invalid local panel address.'}
+$origin=$local.GetLeftPart([UriPartial]::Authority)
+$headers=@{'X-Q-Pet'='panel';Origin=$origin}
+if($Agent){
+    $current=Invoke-RestMethod -Uri ($origin+'/api/social/state') -Headers $headers
+    if(!$current.agent.available.$Agent){throw "The requested local agent '$Agent' was not detected."}
+    if($Agent -ne 'proxy' -and !$current.model.available){throw 'No local model binding yet. Run Bind-PiModel.ps1 -Provider with an existing local pi provider, then retry.'}
+    $fields=@{agentBackend=$Agent;modelEnabled=[bool]$current.model.available}
+    if($current.model.available -and $current.settings.modelId -cnotin @($current.model.models)){$fields.modelId=$current.model.defaultModel}
+    if(!$hadSocialSettings -and $Standalone -and $StartOnLogin){$fields.proactiveEnabled=$true;$fields.channel='desktop'}
+    $body=$fields|ConvertTo-Json -Compress
+    Invoke-RestMethod -Uri ($origin+'/api/social/settings') -Headers $headers -ContentType 'application/json' -Method Post -Body $body|Out-Null
+}
+if($StartOnLogin){
+    $startup=Invoke-RestMethod -Uri ($origin+'/api/startup') -Headers $headers -ContentType 'application/json' -Method Post -Body '{"enabled":true}'
+    if(!$startup.enabled){throw $startup.status}
+}
+[pscustomobject]@{Pet='Q-PET';PanelAssembly=$dll;PanelUrl=$panelUrl;Standalone=[bool]$Standalone;RegisteredWithCodex=(!$Standalone)}

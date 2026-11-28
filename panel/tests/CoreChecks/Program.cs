@@ -150,6 +150,35 @@ try
     Check(cards.Snapshot("group:a",now.AddDays(180)).Card.Count==0,"expired card never enters a later prompt on read alone");
     var retained=Directory.EnumerateFiles(Path.Combine(root,"memory-suite","memory","archive"),"*.json",SearchOption.AllDirectories).Count();
     Check(retained==1&&!cards.Record("group:a","1","群友","我喜欢蓝尾鲸",false,now.AddDays(181),true),"full archive survives forgetting and replay is deduplicated");
+    using var loopback=new HttpClient(new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false});
+    foreach(var backend in new[]{"pi","codex"})
+    {
+        int generated=0;
+        await using var turn=await AgentRelay.OpenAsync(backend,"glm-5.4","scoped-test",(_,_)=>{
+            generated++;return Task.FromResult(new ProviderReply("fixture reply",11,4,3,2));
+        },CancellationToken.None);
+        async Task<(HttpStatusCode Code,string Text)> Post(string user,string model,string? key,bool browser=false)
+        {
+            var messages=new[]{new{role="user",content=user}};
+            object body=backend=="pi"?(object)new{model,messages,stream=false}:new{model,input=messages,stream=false};
+            using var req=new HttpRequestMessage(HttpMethod.Post,turn.Url+(backend=="pi"?"/v1/messages":"/v1/responses"));
+            if(key is not null)req.Headers.Add("Authorization","Bearer "+key);
+            if(browser)req.Headers.Add("Origin",turn.Url);
+            req.Content=new StringContent(JsonSerializer.Serialize(body),Encoding.UTF8,"application/json");
+            using var res=await loopback.SendAsync(req);
+            return(res.StatusCode,await res.Content.ReadAsStringAsync());
+        }
+        Check((await Post("scoped-test","glm-5.4",null)).Code==HttpStatusCode.Forbidden &&
+            (await Post("scoped-test","glm-5.4",turn.Ticket,true)).Code==HttpStatusCode.Forbidden,backend+" relay denies missing ticket and browser origins");
+        Check((await Post("other scope","glm-5.4",turn.Ticket)).Code==HttpStatusCode.BadRequest &&
+            (await Post("scoped-test","other-model",turn.Ticket)).Code==HttpStatusCode.BadRequest && generated==0,backend+" relay rejects different scope or model before inference");
+        var accepted=await Post("scoped-test","glm-5.4",turn.Ticket);
+        using var result=JsonDocument.Parse(accepted.Text);
+        Check(accepted.Code==HttpStatusCode.OK && accepted.Text.Contains("fixture reply") && result.RootElement.GetProperty("usage").GetProperty("output_tokens").GetInt32()==4,
+            backend+" relay returns text and reported usage");
+        Check((await Post("scoped-test","glm-5.4",turn.Ticket)).Code==HttpStatusCode.Conflict && generated==1,
+            backend+" ticket allows precisely one model request");
+    }
     Console.WriteLine($"PASS {assertions} assertions");
 }
 finally
