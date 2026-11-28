@@ -4,7 +4,25 @@ Q-PET 是 Codex 里的蓝发鲸鱼伙伴。工作时打开笔记，等待时捧�
 
 ![Q-PET 的四种任务状态](previews/states.gif)
 
-## 安装到 Codex
+## 在 Codex 打开
+
+在任意聊天里说 **打开 Q-PET 面板**。Codex 的 `q-pet` MCP 服务提供 `open_q_pet`，返回本机回环地址，供当前聊天的内置浏览器打开。服务每次启动分配端口，工具会找到已经运行的面板。桌面原生浮宠也可独立显示。
+
+首次安装需要 Windows、Codex 桌面端及 CLI、.NET 10 SDK。在仓库根目录用 PowerShell 运行以下命令。
+
+```powershell
+.\tools\Install-Codex.ps1
+```
+
+如持有 Live2D 官方 Web SDK 的授权副本，可在安装时传入本机 Core，再在面板的 **设置 → 渲染方式 → Live2D** 切换。仓库提供 Q-PET 自己的模型、纹理、动作和表情。 [获取官方 SDK](https://www.live2d.com/en/sdk/download/web/)
+
+```powershell
+.\tools\Install-Codex.ps1 -CubismCore 'D:\CubismSdkForWeb\Core\live2dcubismcore.min.js'
+```
+
+面板程序、模型与浏览器素材安装在 `%LOCALAPPDATA%\Q-PET\builds`。养成日记和设置保存在 `%LOCALAPPDATA%\Q-PET\pet-state.json`。MCP 登记在当前用户的 Codex 配置中；聊天归档、关闭面板或删除下载的仓库副本后，可在其他聊天重新打开。要导入另一个有授权的模型，可通过 `dotnet <已安装的 QPet.Panel.dll> --use-model <模型.model3.json>` 选择本机文件。
+
+### 原生浮宠
 
 把 `pets/q-pet/` 整个目录复制到当前用户的 `~/.codex/pets/`。安装后的两个文件为 `~/.codex/pets/q-pet/pet.json` 和 `~/.codex/pets/q-pet/spritesheet.webp`。
 
@@ -28,4 +46,36 @@ Codex 按宿主事件播放原生图集。下表按零起始行号列出四组�
 | 工作 `running` | 7 | 3 | 打开笔记 |
 | 验收 `review` | 8 | 5 | 害羞微笑 |
 
-其余四组姿势收在动作素材中，可供后续编排。 [全部动作预览](previews/actions.png) · [六个上游参考和素材署名](CREDITS.md)
+面板可点播全部八组动作。 [全部动作预览](previews/actions.png) · [八个上游参考和素材署名](CREDITS.md)
+
+## 面板功能
+
+| 功能 | 实际行为 |
+| --- | --- |
+| 值班 | 读取本机 Codex 会话日志中的事件类型、工具状态和 token 计数。按工作、等待、完成、失败切换。设置中可关闭会话读取 |
+| 养成 | 点角色摸头、投喂或每日签到会获得经验，累计解锁四项成就，最近 180 条互动写入本机日记 |
+| 小鲸鱼人设 | 在「和小鲸鱼说句话」里叫它、夸它、逗它，或告诉它今天很累。面板用本地短句和相应姿势回应。输入只在本机处理，不写入日记；这项互动不调用模型 API |
+| 动作与主题 | 精灵模式使用无损图集。Cubism 模式使用 33 个 ArtMesh、7 个参数、8 组互动动作、任务状态动作和 3 个表情。可切换深浅主题、视线跟随和减少动效 |
+| 语音 | Windows 本地 SAPI 在主动互动或任务完成时播报，默认关闭。音量 0–100，默认安静时段 22:00 至次日 08:00 |
+| 余额与用量 | 由本机代理提供余额、当日花费和单轮费用或 token，本地会话 token 单列。默认关闭；精确金额需再开启显示。未连接或缺失的字段显示为空 |
+
+「看余额」「看今日消耗」「看本轮用量」会让角色报出所选项目。关闭金额显示后，气泡只给出简短回应。
+
+面板只监听 `127.0.0.1`，通过当前 Windows 用户专用的命名管道查找运行实例。账单服务只访问显式配置的 `127.0.0.1` 或 `[::1]` 代理，禁止跨地址重定向和含账号、查询参数的 URL。代理自行处理服务商鉴权。默认地址为 `http://127.0.0.1:3020/balance`，支持 DSH 格式和 `currency / balance / spentToday / lastTurnCost / lastTurnTokens` 合并格式。
+
+省电设置使用精灵图；Cubism 可见时最多 24 FPS，减少动效时最多 8 FPS。切走面板会暂停绘制。所有面板关闭且 15 分钟没有请求后，本机服务退出。后台语音需保持至少一个面板打开。
+
+## 项目资源与复验
+
+- `art/sources/` 保存本次使用的动作与视线源图；`art/gestures.webp` 是整理后的 32 帧动作。
+- `model/` 保存 Q-PET 的 `.moc3`、`.model3.json`、纹理、动作和表情。`tools/model/` 是可重建网格的 Rust 工程。`tools/build-model-art.py` 重建纹理与动作描述。
+- `panel/` 包含本机服务、Codex MCP 入口、页面、两个渲染器、授权声明和隔离集成测试。`tools/verify-cubism.mjs` 用本机官方 Core 逐项检查模型参数与姿势。
+- `SHA256SUMS.txt` 列出仓库各资源的 SHA-256。日常运行直接读取已安装的资源。
+
+```powershell
+python .\tools\build-model-art.py
+cargo run --release --locked --manifest-path .\tools\model\Cargo.toml -- .\model\q-pet.moc3
+node .\tools\verify-cubism.mjs 'D:\CubismSdkForWeb\Core\live2dcubismcore.min.js'
+dotnet publish .\panel\QPet.Panel.csproj -c Release --no-self-contained -o .\panel\bin\verify
+python .\panel\tests\verify.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\test-data
+```

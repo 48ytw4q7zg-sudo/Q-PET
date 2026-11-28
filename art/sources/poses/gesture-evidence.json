@@ -1,0 +1,42 @@
+{
+  "actions": [
+    "打盹",
+    "伸懒腰",
+    "喝咖啡",
+    "打开笔记",
+    "吃小鱼干",
+    "害羞微笑",
+    "玩魔方",
+    "惊讶回神"
+  ],
+  "frames": 32,
+  "distinctFrames": 32,
+  "inputStrips": [
+    {
+      "strip": "rest",
+      "sha256": "555d58afc9c96f4da29fd765aee6a736b14bfd658cfd16d1e997a9798f3411b9"
+    },
+    {
+      "strip": "desk",
+      "sha256": "bd10a33583361b7884fbda8f76aeda7a6aff2c8d88bafac7bc14f8d1211e89f4"
+    },
+    {
+      "strip": "snack",
+      "sha256": "d261ba4090b4dc79b479436f53788b66d6490f2483cad09cae086133b11db0f4"
+    },
+    {
+      "strip": "play",
+      "sha256": "85b697ddcc40634b0fd5faa7d90b508fa2d9fcb9bf9c0a74e18c9b4df7b269b5"
+    }
+  ],
+  "repair": {
+    "sha256": "0911cc101a8acc428e37aea9fdb2a7b65283145ddac60c81296d3e3e870cabb6",
+    "replaced": [
+      "blush frame 4",
+      "surprise frame 4"
+    ],
+    "reason": "source tail reached outside edge"
+  },
+  "output": "art/gestures.webp",
+  "webpSha256": "0d24c6ceb23450b1870faf7f51ca976e32c0e51abb33e2528de11754f9ecedd4"
+}

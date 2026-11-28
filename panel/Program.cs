@@ -1,0 +1,232 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+
+namespace QPet;
+
+internal static class Program
+{
+    private static readonly string DataDirectory = Path.GetFullPath(Environment.GetEnvironmentVariable("Q_PET_DATA_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Q-PET"));
+    private static readonly string AppDirectory = AppContext.BaseDirectory;
+    private static readonly string PipeName = "QPet.Codex." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(DataDirectory.ToUpperInvariant())))[..20];
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public static async Task<int> Main(string[] args)
+    {
+        try
+        {
+            if (args is ["--serve"]) { await ServeAsync(); return 0; }
+            if (args is ["--url"]) { Console.WriteLine(await OpenAsync()); return 0; }
+            if (args is ["--stop-panel"]) { await StopPanelAsync(); return 0; }
+            if (args is ["--use-core" or "--use-model", var path]) { new ModelLibrary(DataDirectory, AppDirectory).Select(args[0], path); Console.WriteLine("Q-PET model configuration saved."); return 0; }
+            if (args is [] or ["--mcp"]) { await McpAsync(); return 0; }
+            Console.Error.WriteLine("QPet.Panel --mcp | --url | --use-core FILE | --use-model FILE"); return 2;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or TimeoutException or JsonException)
+        { Console.Error.WriteLine("Q-PET: " + ex.Message); return 1; }
+    }
+
+    private static async Task<string?> PipeRequestAsync(string command, int milliseconds)
+    {
+        using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var timeout = new CancellationTokenSource(milliseconds);
+        try
+        {
+            await pipe.ConnectAsync(timeout.Token);
+            await pipe.WriteAsync(Encoding.ASCII.GetBytes(command + "\n"), timeout.Token);
+            using var reader = new StreamReader(pipe, Encoding.UTF8);
+            return await reader.ReadLineAsync(timeout.Token);
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or TimeoutException) { return null; }
+    }
+
+    private static async Task<string?> FindPanelAsync(int milliseconds)
+    {
+        var text = await PipeRequestAsync("OPEN", milliseconds);
+        return Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme == "http" && uri.Host == "127.0.0.1" && uri.Port > 0 && uri.PathAndQuery == "/" && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 ? uri.AbsoluteUri : null;
+    }
+
+    private static bool PanelExists()
+    {
+        if (!Mutex.TryOpenExisting(@"Local\" + PipeName, out var handle)) return false;
+        handle.Dispose();
+        return true;
+    }
+
+    private static async Task StopPanelAsync()
+    {
+        if (!PanelExists()) return;
+        for (int attempt=0; attempt<5 && PanelExists(); attempt++)
+        {
+            if (await PipeRequestAsync("STOP", 950)=="STOPPED") break;
+            await Task.Delay(150);
+        }
+        for (int attempt=0; attempt<48 && PanelExists(); attempt++) await Task.Delay(125);
+        if (PanelExists()) throw new TimeoutException("旧 Q-PET 面板尚未退出。");
+    }
+
+    private static async Task<string> OpenAsync()
+    {
+        if (await FindPanelAsync(180) is { } open) return open;
+        var start = new ProcessStartInfo(Environment.ProcessPath!)
+        {
+            // ShellExecute detaches this local helper from the MCP stdio pipe on Windows.
+            UseShellExecute = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            WorkingDirectory = AppDirectory
+        };
+        start.ArgumentList.Add(typeof(Program).Assembly.Location); start.ArgumentList.Add("--serve");
+        using var child = Process.Start(start) ?? throw new InvalidOperationException("无法启动本机面板。");
+        for (var attempt = 0; attempt < 16; attempt++) if (await FindPanelAsync(650) is { } ready) return ready;
+        throw new TimeoutException("本机面板未就绪。");
+    }
+
+    private static async Task AnnounceAsync(string url, IHostApplicationLifetime lifetime)
+    {
+        var ct = lifetime.ApplicationStopping;
+        while (!ct.IsCancellationRequested)
+        {
+            using var pipe = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            await pipe.WaitForConnectionAsync(ct);
+            using var readTime = CancellationTokenSource.CreateLinkedTokenSource(ct); readTime.CancelAfter(1200);
+            try
+            {
+                using var reader = new StreamReader(pipe, Encoding.ASCII, leaveOpen: true);
+                var command = await reader.ReadLineAsync(readTime.Token);
+                var reply = command switch { "OPEN" => url, "STOP" => "STOPPED", _ => "UNKNOWN" };
+                await pipe.WriteAsync(Encoding.UTF8.GetBytes(reply + "\n"), ct); await pipe.FlushAsync(ct);
+                if (command == "STOP") lifetime.StopApplication();
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+            catch (IOException) { /* Client closed after discovering the listener. */ }
+        }
+    }
+
+    private static async Task ServeAsync()
+    {
+        using var single = new Mutex(false, @"Local\" + PipeName, out bool created);
+        if (!created) return;
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(o => { o.AddServerHeader = false; o.Limits.MaxRequestBodySize = 8192; o.Listen(IPAddress.Loopback, 0); });
+        await using var app = builder.Build();
+        var models = new ModelLibrary(DataDirectory, AppDirectory); models.Refresh();
+        var sessions = Environment.GetEnvironmentVariable("Q_PET_SESSIONS_DIR") ?? Path.Combine(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"), "sessions");
+        await using var service = new PanelService(DataDirectory, sessions, models);
+        var lastRequest = Stopwatch.GetTimestamp();
+        app.Use(async (context, next) =>
+        {
+            var req = context.Request;
+            var address = $"127.0.0.1:{context.Connection.LocalPort}";
+            if (context.Connection.RemoteIpAddress is not { } remote || !IPAddress.IsLoopback(remote) || req.Host.Value != address)
+            { context.Response.StatusCode = 403; return; }
+            var origin = req.Headers.Origin.ToString(); var site = req.Headers["Sec-Fetch-Site"].ToString();
+            bool page = req.Path == "/" && req.Method == "GET";
+            if ((origin.Length > 0 && origin != "http://" + address) || (!page && site is "cross-site" or "same-site") ||
+               (req.Method == "POST" && (origin != "http://" + address || req.Headers["X-Q-Pet"] != "panel" || !req.HasJsonContentType())))
+            { context.Response.StatusCode = 403; return; }
+            Interlocked.Exchange(ref lastRequest, Stopwatch.GetTimestamp());
+            context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            context.Response.Headers["Referrer-Policy"] = "no-referrer";
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+            try { await next(context); }
+            catch (Exception ex) when (!context.Response.HasStarted && ex is ArgumentException or JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                context.Response.StatusCode = ex is ArgumentException or JsonException ? 400 : 422;
+                await context.Response.WriteAsJsonAsync(new { error = ex is ArgumentException ? ex.Message : "本机资源或数据无效，请核对后重试。" });
+            }
+        });
+        app.MapGet("/api/state", async (CancellationToken ct) => Results.Json(await service.ReadAsync(ct), Json));
+        app.MapPost("/api/action", async (HttpRequest request, CancellationToken ct) =>
+        {
+            using var doc = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("action", out var a) || a.ValueKind != JsonValueKind.String) throw new ArgumentException("请选择一个动作。");
+            return Results.Json(await service.ActAsync(a.GetString()!, ct), Json);
+        });
+        app.MapPost("/api/settings", async (HttpRequest request, CancellationToken ct) =>
+        {
+            using var doc = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+            return Results.Json(await service.ConfigureAsync(doc.RootElement, ct), Json);
+        });
+        app.MapPost("/api/talk", async (HttpRequest request,CancellationToken ct) => {
+            using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
+            if(doc.RootElement.ValueKind!=JsonValueKind.Object || !doc.RootElement.TryGetProperty("text",out var value) || value.ValueKind!=JsonValueKind.String)
+                throw new ArgumentException("请输入一句话。");
+            return Results.Json(await service.TalkAsync(value.GetString()!,ct),Json);
+        });
+        var assets = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["index.html"] = "text/html; charset=utf-8",
+            ["style.css"] = "text/css; charset=utf-8",
+            ["app.mjs"] = "text/javascript",
+            ["renderer.mjs"] = "text/javascript",
+            ["assets/spritesheet.webp"] = "image/webp",
+            ["assets/gestures.webp"] = "image/webp",
+            ["vendor/pixi.min.js"] = "text/javascript",
+            ["vendor/cubism4.min.js"] = "text/javascript"
+        };
+        app.MapGet("/{**path}", (HttpContext ctx, string? path) =>
+        {
+            var key = string.IsNullOrEmpty(path) ? "index.html" : path;
+            if (assets.TryGetValue(key, out var type)) return Results.File(Path.Combine(AppDirectory, "www", key), type);
+            var route = "/" + key;
+            if (models.Package?.Resources.TryGetValue(route, out var resource) == true)
+            {
+                var stream = resource.Open();
+                if (route == QPet.Core.CubismPackage.CoreRoute && !models.VerifyCore(stream)) { stream.Dispose(); return Results.NotFound(); }
+                return Results.File(stream, resource.ContentType);
+            }
+            return Results.NotFound();
+        });
+        await app.StartAsync();
+        var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses;
+        var url = addresses.Single().TrimEnd('/') + "/";
+        var ct = app.Lifetime.ApplicationStopping;
+        var announcement = AnnounceAsync(url, app.Lifetime);
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                if (Stopwatch.GetElapsedTime(Interlocked.Read(ref lastRequest)) > TimeSpan.FromMinutes(15)) break;
+                models.Refresh(); await service.TickAsync(ct);
+                if (announcement.IsFaulted) await announcement;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally { await app.StopAsync(); try { await announcement; } catch (OperationCanceledException) when (ct.IsCancellationRequested) { } }
+    }
+
+    private static async Task McpAsync()
+    {
+        string? line;
+        while ((line = await Console.In.ReadLineAsync()) is not null)
+        {
+            JsonElement? id = null; object answer;
+            try
+            {
+                using var doc = JsonDocument.Parse(line); var msg = doc.RootElement;
+                if (msg.ValueKind != JsonValueKind.Object || !msg.TryGetProperty("id", out var rid)) continue;
+                id = rid.Clone(); var method = msg.GetProperty("method").GetString(); msg.TryGetProperty("params", out var args);
+                object? result = method switch
+                {
+                    "initialize" => new { protocolVersion = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("protocolVersion", out var ver) && ver.GetString() is "2024-11-05" or "2025-03-26" or "2025-06-18" or "2025-11-25" ? ver.GetString() : "2025-11-25", capabilities = new { tools = new { } }, serverInfo = new { name = "q-pet", version = "1.1.0" } },
+                    "ping" => new { },
+                    "tools/list" => new { tools = new[] { new { name = "open_q_pet", description = "打开本机 Q-PET 面板。将返回的回环地址打开在当前 Codex 聊天内的浏览器中。", inputSchema = new { type = "object", properties = new { }, additionalProperties = false } } } },
+                    "tools/call" when args.ValueKind == JsonValueKind.Object && args.TryGetProperty("name", out var n) && n.GetString() == "open_q_pet" => new { content = new[] { new { type = "text", text = await OpenAsync() } } },
+                    _ => null
+                };
+                answer = result is null ? new { jsonrpc = "2.0", id, error = new { code = -32601, message = "Unknown method or tool" } } : new { jsonrpc = "2.0", id, result };
+            }
+            catch (Exception ex) when (ex is IOException or TimeoutException or JsonException or KeyNotFoundException or InvalidOperationException)
+            { answer = new { jsonrpc = "2.0", id, error = new { code = ex is JsonException ? -32700 : -32603, message = "Q-PET request could not be completed" } }; }
+            await Console.Out.WriteLineAsync(JsonSerializer.Serialize(answer, Json)); await Console.Out.FlushAsync();
+        }
+    }
+}

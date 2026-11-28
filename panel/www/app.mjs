@@ -1,0 +1,380 @@
+import { createStage } from './renderer.mjs';
+
+const PHASE_TEXT = { idle: '闲置', working: '工作中', waiting: '等待中', completed: '已完成', failed: '失败' };
+const DIARY_TEXT = { pat: '摸摸', feed: '喂食', checkin: '签到', doze: '打盹', stretch: '伸懒腰', coffee: '喝咖啡', snack: '吃点心', blush: '害羞', cube: '方块', surprise: '惊喜' };
+const POLL_MS = 2000;
+const HIDDEN_POLL_MS = 60000;
+
+const $ = (id) => document.getElementById(id);
+const stageMount = $('stageMount');
+const stage = createStage(stageMount);
+
+const state = {
+  snapshot: null,
+  busy: false,
+  inFlight: null,
+  editDirty: false,
+  pollTimer: 0,
+  actionError: '',
+};
+
+function fmtInt(v) {
+  return (typeof v === 'number' && Number.isFinite(v)) ? new Intl.NumberFormat('zh-CN').format(v) : '—';
+}
+function fmtMoney(v, currency) {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
+  const code = typeof currency === 'string' && /^[A-Za-z]{3}$/.test(currency) ? currency.toUpperCase() : undefined;
+  try {
+    return new Intl.NumberFormat('zh-CN', { style: 'currency', currency: code }).format(v);
+  } catch {
+    return `${code || ''} ${v}`.trim();
+  }
+}
+function fmtDate(v) {
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return '—';
+  try {
+    return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(d);
+  } catch {
+    return d.toISOString();
+  }
+}
+function text(id, value) {
+  const el = $(id);
+  if (el && el.textContent !== value) el.textContent = value;
+}
+function showNotice(message, kind = '') {
+  const el = $('notice');
+  if (!message) { el.hidden = true; el.textContent = ''; delete el.dataset.kind; return; }
+  el.hidden = false;
+  el.dataset.kind = kind;
+  el.textContent = message;
+}
+function setFormStatus(message, kind = '') {
+  const el = $('settingsStatus');
+  el.dataset.kind = kind;
+  el.textContent = message;
+}
+
+async function request(path, body) {
+  const opts = { method: body ? 'POST' : 'GET', headers: { 'X-Q-Pet': 'panel' } };
+  if (body) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(path, opts);
+  } catch {
+    throw new Error('无法连接本地服务');
+  }
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (!res.ok) {
+    const e = new Error(data && typeof data.error === 'string' ? data.error : `请求失败（${res.status}）`);
+    e.status = res.status;
+    throw e;
+  }
+  return data;
+}
+
+// Serialize requests so a slow poll can never resolve after an action and overwrite its result.
+function queue(requestFn) {
+  const next=(state.inFlight||Promise.resolve()).then(requestFn,requestFn);
+  state.inFlight=next;
+  const clear=()=>{if(state.inFlight===next)state.inFlight=null;};
+  next.then(clear,clear);
+  return next;
+}
+
+function applySnapshot(snap) {
+  if (!snap || typeof snap !== 'object') return;
+  const phaseChanged=snap.activity?.phase!==state.snapshot?.activity?.phase;
+  const toolFailed=snap.activity?.toolFailed&&!state.snapshot?.activity?.toolFailed;
+  state.snapshot = snap;
+  render();
+  if (typeof snap.feedback === 'string' && snap.feedback) text('feedback', snap.feedback);
+  else if(phaseChanged && snap.phaseLine) text('feedback',snap.phaseLine);
+  stage.update(snap);
+  if (toolFailed) stage.play('surprise');
+  if (snap.gesture) stage.play(snap.gesture);
+}
+
+function render() {
+  const s = state.snapshot;
+  if (!s) return;
+  const act = s.activity || {};
+  const gr = s.growth || {};
+  const st = s.settings || {};
+  const bill = s.billing || {};
+
+  if (st.theme === 'deep' || st.theme === 'light') { $('app').dataset.theme = st.theme; document.documentElement.dataset.theme = st.theme; }
+
+  const badge = $('stateBadge');
+  const phaseText = PHASE_TEXT[act.phase] || '未知';
+  badge.textContent = phaseText;
+  badge.dataset.phase = act.phase || '';
+
+  showNotice(state.actionError || s.notice || '', state.actionError ? 'error' : '');
+
+  text('phase', phaseText);
+  text('activeSessions', fmtInt(act.activeSessions));
+  text('activeTools', fmtInt(act.activeTools));
+  text('lastTool', act.toolFailed ? '工具执行失败' : act.tool || '—');
+  text('todayTokens', fmtInt(act.todayTokens));
+  text('turnTokens', fmtInt(act.turnTokens));
+  text('sourceAvailable', act.sourceAvailable === true ? '可用' : act.sourceAvailable === false ? '不可用' : '—');
+  $('partialHint').hidden = !act.partial;
+
+  const showAmounts = st.showAmounts === true;
+  text('billingStatus', typeof bill.status === 'string' && bill.status ? bill.status : '—');
+  if (showAmounts) {
+    text('balance', fmtMoney(bill.balance, bill.currency));
+    text('spentToday', fmtMoney(bill.spentToday, bill.currency));
+    text('lastTurnCost', fmtMoney(bill.lastTurnCost, bill.currency));
+    text('lastTurnTokens', fmtInt(bill.lastTurnTokens));
+    text('mood', typeof bill.mood === 'string' && bill.mood ? bill.mood : '—');
+  } else {
+    for (const id of ['balance', 'spentToday', 'lastTurnCost', 'lastTurnTokens']) text(id, '—');
+    text('mood', bill.mood || '—');
+  }
+  $('amountsHint').hidden = showAmounts;
+
+  text('level', fmtInt(gr.level));
+  text('xp', `经验 ${fmtInt(gr.experience)}`);
+  renderAchievements(Array.isArray(gr.achievements) ? gr.achievements : []);
+  renderDiary(Array.isArray(gr.diary) ? gr.diary : []);
+
+  if (!state.editDirty) fillForm(st);
+  $('refreshBilling').disabled = st.billingEnabled !== true;
+  for(const b of document.querySelectorAll('.billing-actions button')) b.disabled=state.busy || !st.billingEnabled;
+  $('testVoice').disabled = st.voiceEnabled !== true;
+}
+
+function renderAchievements(list) {
+  const ul = $('achievements');
+  const items = list.map((a) => {
+    const li = document.createElement('li');
+    li.dataset.locked = a && a.unlocked ? 'false' : 'true';
+    const name = document.createElement('strong');
+    name.textContent = a && typeof a.name === 'string' ? a.name : '未命名成就';
+    li.append(name);
+    if (a && typeof a.requirement === 'string' && a.requirement) {
+      const req = document.createElement('span');
+      req.className = 'req';
+      req.textContent = a.requirement;
+      li.append(req);
+    }
+    const mark = document.createElement('span');
+    mark.className = 'req';
+    mark.textContent = a && a.unlocked ? '已解锁' : '未解锁';
+    li.append(mark);
+    return li;
+  });
+  if (!items.length) {
+    const li = document.createElement('li');
+    li.textContent = '暂无成就';
+    items.push(li);
+  }
+  ul.replaceChildren(...items);
+}
+
+function renderDiary(list) {
+  const ol = $('diary');
+  const items = list.slice(0,180).map((d) => {
+    const li = document.createElement('li');
+    const at = document.createElement('span');
+    at.className = 'at';
+    at.textContent = fmtDate(d && d.at);
+    const main = document.createElement('span');
+    main.textContent = `${DIARY_TEXT[d && d.action] || (d && typeof d.action === 'string' ? d.action : '记录')} `;
+    const xp = document.createElement('span');
+    xp.className = 'xp';
+    xp.textContent = `+${fmtInt(d && d.experience)} 经验`;
+    main.append(xp);
+    li.append(at, main);
+    return li;
+  });
+  if (!items.length) {
+    const li = document.createElement('li');
+    li.textContent = '暂无记录';
+    items.push(li);
+  }
+  ol.replaceChildren(...items);
+}
+
+function fillForm(st) {
+  const f = $('settingsForm');
+  f.elements.theme.value = st.theme === 'light' ? 'light' : 'deep';
+  f.elements.renderer.value = st.renderer === 'live2d' ? 'live2d' : 'sprite';
+  for (const k of ['reducedMotion', 'followPointer', 'idleGestures', 'watchCodex', 'voiceEnabled', 'billingEnabled', 'showAmounts']) {
+    f.elements[k].checked = st[k] === true;
+  }
+  const vol = (typeof st.volume === 'number' && Number.isFinite(st.volume)) ? Math.min(100, Math.max(0, st.volume)) : 0;
+  f.elements.volume.value = String(vol);
+  text('volumeOut', String(vol));
+  f.elements.quietStart.value = typeof st.quietStart === 'string' ? st.quietStart : '';
+  f.elements.quietEnd.value = typeof st.quietEnd === 'string' ? st.quietEnd : '';
+  f.elements.billingEndpoint.value = typeof st.billingEndpoint === 'string' ? st.billingEndpoint : '';
+}
+
+function readForm() {
+  const f = $('settingsForm');
+  const volume = Number(f.elements.volume.value);
+  return {
+    theme: f.elements.theme.value,
+    renderer: f.elements.renderer.value,
+    reducedMotion: f.elements.reducedMotion.checked,
+    followPointer: f.elements.followPointer.checked,
+    idleGestures: f.elements.idleGestures.checked,
+    watchCodex: f.elements.watchCodex.checked,
+    voiceEnabled: f.elements.voiceEnabled.checked,
+    volume: Number.isFinite(volume) ? Math.min(100, Math.max(0, volume)) : 0,
+    quietStart: f.elements.quietStart.value || '',
+    quietEnd: f.elements.quietEnd.value || '',
+    billingEnabled: f.elements.billingEnabled.checked,
+    billingEndpoint: f.elements.billingEndpoint.value.trim(),
+    showAmounts: f.elements.showAmounts.checked,
+  };
+}
+
+function setActionsDisabled(disabled) {
+  for (const b of document.querySelectorAll('.actions button, #testVoice, #refreshBilling')) b.disabled = disabled;
+}
+
+async function doAction(action) {
+  if (state.busy) return;
+  state.busy = true;
+  state.actionError = '';
+  setActionsDisabled(true);
+  showNotice('');
+  try {
+    const snap = await queue(() => request('/api/action', { action }));
+    state.busy = false;
+    applySnapshot(snap);
+  } catch (err) {
+    state.busy = false;
+    state.actionError=err.message || '操作失败';
+    showNotice(state.actionError, 'error');
+  } finally {
+    state.busy = false;
+    setActionsDisabled(false);
+    render();
+  }
+}
+
+function schedulePoll() {
+  clearTimeout(state.pollTimer);
+  const hidden = document.visibilityState === 'hidden';
+  state.pollTimer = setTimeout(poll, hidden ? HIDDEN_POLL_MS : POLL_MS);
+}
+
+async function poll() {
+  if (state.busy || state.inFlight) { schedulePoll(); return; }
+  try {
+    const snap = await queue(() => request('/api/state'));
+    if (!state.busy) applySnapshot(snap);
+  } catch {
+    text('stateBadge', '连接中断');
+  } finally {
+    schedulePoll();
+  }
+}
+
+function initTabs() {
+  const tabs = [...document.querySelectorAll('[role="tab"]')];
+  const activate = (tab, focus = true) => {
+    for (const t of tabs) {
+      const on = t === tab;
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+      t.tabIndex = on ? 0 : -1;
+      $(t.getAttribute('aria-controls')).hidden = !on;
+    }
+    if (focus) tab.focus();
+  };
+  for (const t of tabs) {
+    t.addEventListener('click', () => activate(t, false));
+    t.addEventListener('keydown', (e) => {
+      const i = tabs.indexOf(t);
+      let n = null;
+      if (e.key === 'ArrowRight') n = (i + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') n = 0;
+      else if (e.key === 'End') n = tabs.length - 1;
+      if (n !== null) { e.preventDefault(); activate(tabs[n]); }
+    });
+  }
+}
+
+function initSettings() {
+  const form = $('settingsForm');
+  form.addEventListener('input', (e) => {
+    state.editDirty = true;
+    if (e.target.name === 'volume') text('volumeOut', e.target.value);
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const values = readForm();
+    if (values.billingEndpoint && !/^https?:\/\//i.test(values.billingEndpoint)) {
+      setFormStatus('账单端点需以 http:// 或 https:// 开头', 'error');
+      form.elements.billingEndpoint.focus();
+      return;
+    }
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    setFormStatus('保存中…');
+    try {
+      const snap = await queue(() => request('/api/settings', values));
+      state.editDirty = false;
+      applySnapshot(snap);
+      setFormStatus('已保存', 'ok');
+    } catch (err) {
+      setFormStatus(err.message || '保存失败', 'error');
+    } finally {
+      submit.disabled = false;
+      submit.focus();
+    }
+  });
+  $('resetSettings').addEventListener('click', () => {
+    if (!state.snapshot) return;
+    state.editDirty = false;
+    fillForm(state.snapshot.settings || {});
+    setFormStatus('已还原为当前保存值');
+  });
+  $('testVoice').addEventListener('click', () => doAction('testVoice'));
+  $('refreshBilling').addEventListener('click', () => doAction('refreshBilling'));
+}
+
+function initActions() {
+  for (const b of document.querySelectorAll('button[data-action]')) {
+    b.addEventListener('click', () => doAction(b.dataset.action));
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    clearTimeout(state.pollTimer);
+    poll();
+  } else {
+    schedulePoll();
+  }
+});
+
+window.addEventListener('beforeunload', () => { try { stage.dispose(); } catch { /* ignore */ } });
+
+initTabs();
+initActions();
+initSettings();
+$('talkForm').addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(state.busy)return;
+  const input=$('sayToPet'), original=input.value;
+  if(!original.trim())return;
+  state.busy=true;state.actionError='';const submit=event.currentTarget.querySelector('button');submit.disabled=true;
+  try{
+    applySnapshot(await queue(()=>request('/api/talk',{text:original})));
+    if(input.value===original)input.value='';
+  }catch(err){state.actionError=err.message||'没接上，再试一次';showNotice(state.actionError,'error');}
+  finally{state.busy=false;submit.disabled=false;render();}
+});
+poll();

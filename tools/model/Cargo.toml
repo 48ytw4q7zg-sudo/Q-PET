@@ -1,0 +1,13 @@
+[package]
+name = "q-pet-rig"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "q-pet-rig"
+path = "src/main.rs"
+
+[dependencies]
+ayatsuri-format = { git = "https://github.com/Ayatsuri2D/ayatsuri_2d", rev = "170d889986ede267ace09ee388bca05c8788f9b7" }
+ayatsuri-import = { git = "https://github.com/Ayatsuri2D/ayatsuri_2d", rev = "170d889986ede267ace09ee388bca05c8788f9b7", default-features = false }

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Q-PET</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Q-PET</div>
+    <div class="state-badge" id="stateBadge" role="status" aria-live="polite">加载中</div>
+  </header>
+
+  <main id="app" data-theme="deep">
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+    <div role="tablist" aria-label="功能分区" class="tabs">
+      <button type="button" role="tab" id="tab-companion" aria-controls="panel-companion" aria-selected="true">陪伴</button>
+      <button type="button" role="tab" id="tab-growth" aria-controls="panel-growth" aria-selected="false" tabindex="-1">成长</button>
+      <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">设置</button>
+    </div>
+
+    <section id="panel-companion" role="tabpanel" aria-labelledby="tab-companion">
+      <div class="hero">
+        <div class="ring ring-1" aria-hidden="true"></div>
+        <div class="ring ring-2" aria-hidden="true"></div>
+        <button type="button" class="stage-mount" id="stageMount" data-action="pat" aria-label="摸摸 Q-PET"></button>
+        <p class="feedback" id="feedback" aria-live="polite"></p>
+      </div>
+
+      <div class="actions" role="group" aria-label="互动动作">
+        <button type="button" data-action="pat">摸头</button>
+        <button type="button" data-action="feed">投喂</button>
+        <button type="button" data-action="checkin">签到</button>
+      </div>
+      <details class="gesture-library"><summary>动作库 · 8 组</summary><div class="actions">
+        <button type="button" data-action="doze">打盹</button>
+        <button type="button" data-action="stretch">伸懒腰</button>
+        <button type="button" data-action="coffee">喝咖啡</button>
+        <button type="button" data-action="inspect">打开笔记</button>
+        <button type="button" data-action="snack">吃小鱼干</button>
+        <button type="button" data-action="blush">害羞微笑</button>
+        <button type="button" data-action="cube">玩魔方</button>
+        <button type="button" data-action="surprise">惊讶回神</button>
+      </div></details>
+
+      <form id="talkForm" class="talk-form">
+        <label for="sayToPet">和小鲸鱼说句话</label>
+        <div><input id="sayToPet" name="text" type="text" maxlength="120" autocomplete="off" required placeholder="小鲸鱼，今天好累"><button type="submit">说一句</button></div>
+      </form>
+
+      <h2>当前状态</h2>
+      <dl class="facts">
+        <dt>阶段</dt><dd id="phase">—</dd>
+        <dt>活跃会话</dt><dd id="activeSessions">—</dd>
+        <dt>活跃工具</dt><dd id="activeTools">—</dd>
+        <dt>工具状态</dt><dd id="lastTool">—</dd>
+        <dt>今日本地 token</dt><dd id="todayTokens">—</dd>
+        <dt>本轮本地 token</dt><dd id="turnTokens">—</dd>
+        <dt>用量来源</dt><dd id="sourceAvailable">—</dd>
+      </dl>
+      <p class="hint" id="partialHint" hidden>用量数据不完整，仅显示已收集部分。</p>
+
+      <h2>账单</h2>
+      <dl class="facts">
+        <dt>状态</dt><dd id="billingStatus">—</dd>
+        <dt>余额</dt><dd id="balance">—</dd>
+        <dt>今日花费</dt><dd id="spentToday">—</dd>
+        <dt>上轮费用</dt><dd id="lastTurnCost">—</dd>
+        <dt>上轮服务商 token</dt><dd id="lastTurnTokens">—</dd>
+        <dt>心情</dt><dd id="mood">—</dd>
+      </dl>
+      <p class="hint" id="amountsHint">金额已隐藏，可在设置中开启。本地 token 统计不代表服务商计费。</p>
+      <div class="actions billing-actions" aria-label="角色报账"><button type="button" data-action="balance">看余额</button><button type="button" data-action="daily">看今日消耗</button><button type="button" data-action="turn">看本轮用量</button></div>
+    </section>
+
+    <section id="panel-growth" role="tabpanel" aria-labelledby="tab-growth" hidden>
+      <h2>等级</h2>
+      <div class="level-row"><span class="level" id="level">—</span><span id="xp">—</span></div>
+
+      <h2>成就</h2>
+      <ul class="achievements" id="achievements"><li>加载中</li></ul>
+
+      <h2>日记</h2>
+      <ol class="diary" id="diary"><li>加载中</li></ol>
+    </section>
+
+    <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <form id="settingsForm" novalidate>
+        <fieldset>
+          <legend>外观与动作</legend>
+          <label class="row"><span>主题</span>
+            <select name="theme">
+              <option value="deep">深海夜</option>
+              <option value="light">海洋亮</option>
+            </select>
+          </label>
+          <label class="row"><span>渲染方式</span>
+            <select name="renderer">
+              <option value="sprite">精灵</option>
+              <option value="live2d">Live2D</option>
+            </select>
+          </label>
+          <label class="row check"><input type="checkbox" name="reducedMotion"><span>减少动效</span></label>
+          <label class="row check"><input type="checkbox" name="followPointer"><span>跟随指针</span></label>
+          <label class="row check"><input type="checkbox" name="idleGestures"><span>闲置时自发小动作</span></label>
+          <label class="row check"><input type="checkbox" name="watchCodex"><span>感知 Codex 会话状态</span></label>
+        </fieldset>
+
+        <fieldset>
+          <legend>声音</legend>
+          <label class="row check"><input type="checkbox" name="voiceEnabled"><span>语音</span></label>
+          <label class="row"><span>音量 <output id="volumeOut" for="voiceVolume">—</output></span>
+            <input type="range" id="voiceVolume" name="volume" min="0" max="100" step="1" aria-label="语音音量">
+          </label>
+          <label class="row"><span>免打扰开始</span><input type="time" name="quietStart"></label>
+          <label class="row"><span>免打扰结束</span><input type="time" name="quietEnd"></label>
+          <p class="hint">按本机时间生效，起止时间相同表示全天可播报。</p>
+        </fieldset>
+
+        <fieldset>
+          <legend>本地账单</legend>
+          <label class="row check"><input type="checkbox" name="billingEnabled"><span>启用</span></label>
+          <label class="row"><span>端点</span><input type="url" name="billingEndpoint" placeholder="http://127.0.0.1:…" autocomplete="off"></label>
+          <label class="row check"><input type="checkbox" name="showAmounts"><span>显示金额</span></label>
+          <p class="hint">token 数来自本地会话统计，服务商费用以账单端点返回为准，二者分开显示。</p>
+        </fieldset>
+
+        <div class="form-actions">
+          <button type="submit">保存设置</button>
+          <button type="button" id="resetSettings">还原</button>
+          <button type="button" id="testVoice" disabled>试听语音</button>
+          <button type="button" id="refreshBilling" disabled>刷新账单</button>
+        </div>
+        <p class="form-status" id="settingsStatus" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+  </main>
+
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>

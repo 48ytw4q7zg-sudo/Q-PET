@@ -1,0 +1,144 @@
+{
+  "Version": 3,
+  "FileReferences": {
+    "Moc": "q-pet.moc3",
+    "Textures": [
+      "textures/q-pet.png"
+    ],
+    "Motions": {
+      "Idle": [
+        {
+          "File": "motions/Idle.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Doze": [
+        {
+          "File": "motions/Doze.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Stretch": [
+        {
+          "File": "motions/Stretch.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Coffee": [
+        {
+          "File": "motions/Coffee.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Inspect": [
+        {
+          "File": "motions/Inspect.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Snack": [
+        {
+          "File": "motions/Snack.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Blush": [
+        {
+          "File": "motions/Blush.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Cube": [
+        {
+          "File": "motions/Cube.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Surprise": [
+        {
+          "File": "motions/Surprise.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Working": [
+        {
+          "File": "motions/Inspect.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Waiting": [
+        {
+          "File": "motions/Coffee.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Completed": [
+        {
+          "File": "motions/Blush.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Failed": [
+        {
+          "File": "motions/Surprise.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Pat": [
+        {
+          "File": "motions/Blush.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "Feed": [
+        {
+          "File": "motions/Snack.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ],
+      "CheckIn": [
+        {
+          "File": "motions/Stretch.motion3.json",
+          "FadeInTime": 0.15,
+          "FadeOutTime": 0.15
+        }
+      ]
+    },
+    "Expressions": [
+      {
+        "Name": "curious",
+        "File": "expressions/curious.exp3.json"
+      },
+      {
+        "Name": "proud",
+        "File": "expressions/proud.exp3.json"
+      },
+      {
+        "Name": "sleepy",
+        "File": "expressions/sleepy.exp3.json"
+      }
+    ]
+  },
+  "Groups": [],
+  "HitAreas": [
+    {
+      "Id": "Pose00",
+      "Name": "Body"
+    }
+  ]
+}

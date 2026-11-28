@@ -1,0 +1,4 @@
+**/bin/
+**/obj/
+**/target/
+**/__pycache__/
