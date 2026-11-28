@@ -203,3 +203,4 @@ input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); ou
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
 }
+.task-command { margin:3px 0;max-width:100%;overflow-wrap:anywhere;line-height:1.5;user-select:text; }

@@ -1,0 +1,81 @@
+{
+  "Mieksido/surfcore": {
+    "commit": "0ce8580048d3dddb21860114edb8b115d5d79d1e",
+    "files": [
+      {
+        "path": "src/action-planner.js",
+        "bytes": 1742,
+        "relevant": [
+          "wait",
+          "action",
+          "planner"
+        ]
+      },
+      {
+        "path": "docs/guides/MEMORY_CARD.md",
+        "bytes": 21695,
+        "relevant": [
+          "reply",
+          "group",
+          "action",
+          "memory",
+          "群",
+          "记忆"
+        ]
+      }
+    ]
+  },
+  "Mai-with-u/MaiBot": {
+    "commit": "edf42446f123149c57fc79765dd5a8b004b8524c",
+    "files": [
+      {
+        "path": "prompts/en-US/instructions/planner/focus/planner_action_judge_focus.prompt",
+        "bytes": 379,
+        "relevant": [
+          "reply",
+          "wait",
+          "planner"
+        ]
+      }
+    ]
+  },
+  "nonebot/adapter-onebot": {
+    "commit": "8e0d1145a7106f0c4e2b383e39e5bcf1dfd1d86d",
+    "files": [
+      {
+        "path": "nonebot/adapters/onebot/v11/bot.py",
+        "bytes": 7752,
+        "relevant": [
+          "reply",
+          "wait",
+          "group",
+          "action"
+        ]
+      }
+    ]
+  },
+  "botuniverse/onebot-11": {
+    "commit": "d4456ee706f9ada9c2dfde56a2bcfc69752600e4",
+    "files": [
+      {
+        "path": "event/notice.md",
+        "bytes": 7651,
+        "relevant": [
+          "group",
+          "poke",
+          "群"
+        ]
+      },
+      {
+        "path": "message/segment.md",
+        "bytes": 12150,
+        "relevant": [
+          "reply",
+          "group",
+          "poke",
+          "群"
+        ]
+      }
+    ]
+  }
+}

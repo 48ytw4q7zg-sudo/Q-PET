@@ -1,11 +1,21 @@
 // Q-PET social panel binding. Same-origin API only; X-Q-Pet: panel on mutations.
 // Never uses innerHTML; all dynamic text goes through textContent.
 
+import {bindProviders} from '/provider-ui.mjs';
 const HEADER = { 'Content-Type': 'application/json', 'X-Q-Pet': 'panel' };
 
 // Reply route: who handles a model request. Independent of the model on/off switch.
 const AGENT_LABEL = { proxy: '本机代理', pi: 'pi', codex: 'Codex' };
 const AGENT_ORDER = ['proxy', 'pi', 'codex'];
+// Memory / intent / preview kinds are enum slugs from the engine; shown in Chinese, unknown slugs as-is.
+const KIND_TEXT = { ask: '提问', share: '分享', preferences: '偏好', state: '状态' };
+
+// Browsers report network failures in their own (often English) wording; map them to a local message.
+function localMessage(err) {
+  const message = err && typeof err.message === 'string' ? err.message : String(err || '');
+  if (/failed to fetch|networkerror|load failed|network request failed|timed out|timeout|operation was aborted|signal timed out|network request/i.test(message)) return '无法连接本地服务';
+  return message;
+}
 
 function agentLabel(id) {
   return AGENT_LABEL[id] || (id ? `未知路线（${String(id)}）` : '');
@@ -36,7 +46,19 @@ function str(v) {
 }
 
 function fmtTime(v) {
+  if (v === undefined || v === null || v === '') return '';
+  const d = new Date(v);
+  if (!Number.isNaN(d.getTime())) {
+    try {
+      return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(d);
+    } catch { /* fall through to raw value */ }
+  }
   return str(v);
+}
+
+function slugText(map, v) {
+  if (typeof v !== 'string' || !v) return '';
+  return map[v.toLowerCase()] || v;
 }
 
 export function initSocial(doc = document) {
@@ -62,6 +84,7 @@ export function initSocial(doc = document) {
     groups: $('social-groups'),
     owner: $('social-owner'),
     qqEnabled: $('social-qq-enabled'),
+    groupMode:$('qq-group-mode'),groupCooldown:$('qq-group-cooldown'),poke:$('qq-poke'),stickers:$('qq-stickers'),proactiveGroups:$('qq-proactive-groups'),
     modelEnabled: $('social-model-enabled'),
     modelId: $('social-model-id'),
     fetchModels: $('social-fetch-models'),
@@ -112,7 +135,12 @@ export function initSocial(doc = document) {
   }
 
   async function request(path, options) {
-    const response = await fetch(path, { ...options, credentials: 'same-origin', cache: 'no-store' });
+    let response;
+    try {
+      response = await fetch(path, { ...options, credentials: 'same-origin', cache: 'no-store' });
+    } catch (err) {
+      throw new Error(localMessage(err));
+    }
     let body = null;
     try {
       body = await response.json();
@@ -121,7 +149,7 @@ export function initSocial(doc = document) {
     }
     if (!response.ok) {
       const detail = body && body.error ? body.error : `HTTP ${response.status}`;
-      throw new Error(`${path} 失败：${typeof detail === 'string' ? detail : JSON.stringify(detail)}`);
+      throw new Error(typeof detail === 'string' ? detail : `服务返回异常（HTTP ${response.status}）`);
     }
     return body;
   }
@@ -220,6 +248,8 @@ export function initSocial(doc = document) {
     ui.groups.value = Array.isArray(settings.groups) ? settings.groups.join('\n') : '';
     ui.owner.value = str(settings.ownerQq);
     ui.qqEnabled.checked = !!settings.qqEnabled;
+    ui.groupMode.value=settings.qqGroupMode||'balanced';ui.groupCooldown.value=settings.qqGroupCooldownSeconds??90;
+    ui.poke.checked=settings.qqPoke!==false;ui.stickers.checked=settings.qqStickers===true;ui.proactiveGroups.value=(settings.proactiveGroups||[]).join('\n');
     ui.modelEnabled.checked = !!settings.modelEnabled;
     fillModelList(state?.model, str(settings.modelId));
     ui.proactiveEnabled.checked = !!settings.proactiveEnabled;
@@ -256,6 +286,8 @@ export function initSocial(doc = document) {
     const until = ui.until.value || '00:00';
     return {
       qqEnabled: ui.qqEnabled.checked,
+      qqGroupMode:ui.groupMode.value,qqGroupCooldownSeconds:Number(ui.groupCooldown.value),qqPoke:ui.poke.checked,qqStickers:ui.stickers.checked,
+      proactiveGroups:ui.proactiveGroups.value.split(/[\s,，]+/).filter(Boolean),
       gateway,
       ownerQq: ui.owner.value.trim(),
       groups: parseGroups(ui.groups.value),
@@ -295,7 +327,7 @@ export function initSocial(doc = document) {
       const box = el('div', 'card');
       box.append(el('div', 'text', str(item.text)));
       const meta = el('div', 'meta');
-      meta.append(el('span', '', str(item.kind)));
+      meta.append(el('span', '', slugText(KIND_TEXT, item.kind)));
       meta.append(el('span', 'score', `衰减分 ${item.score === undefined || item.score === null ? '—' : item.score}`));
       meta.append(el('span', '', `更新于 ${fmtTime(item.updatedAt)}`));
       meta.append(el('span', 'grow'));
@@ -325,7 +357,7 @@ export function initSocial(doc = document) {
       const box = el('div', 'card');
       box.append(el('div', 'text', str(it.text)));
       const meta = el('div', 'meta');
-      meta.append(el('span', '', str(it.kind)));
+      meta.append(el('span', '', slugText(KIND_TEXT, it.kind)));
       meta.append(el('span', '', `创建于 ${fmtTime(it.createdAt)}`));
       meta.append(el('span', 'grow'));
       if (it.sourceId !== undefined && it.sourceId !== null && str(it.sourceId) !== '') {
@@ -429,7 +461,7 @@ export function initSocial(doc = document) {
     showError('');
     try {
       const r = await request('/api/social/preview', { method: 'POST', headers: HEADER, body: '{}' });
-      ui.previewOut.textContent = `${r && r.kind ? `[${str(r.kind)}] ` : ''}${str(r && r.text)}`;
+      ui.previewOut.textContent = `${r && r.kind ? `[${slugText(KIND_TEXT, r.kind)}] ` : ''}${str(r && r.text)}`;
       ui.previewOut.hidden = false;
     } catch (err) {
       showError(`预览失败：${err.message}`);
@@ -525,6 +557,7 @@ export function initSocial(doc = document) {
   const hash = doc.defaultView && doc.defaultView.location ? str(doc.defaultView.location.hash) : '';
   if (tab && /^#social$/i.test(hash)) tab.click();
 
+  bindProviders(doc,async()=>{formPopulated=false;await load();});
   return { load };
 }
 

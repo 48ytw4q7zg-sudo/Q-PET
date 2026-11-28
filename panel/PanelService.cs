@@ -9,12 +9,14 @@ internal sealed class PanelService : IAsyncDisposable
 {
     private readonly PetStore store;
     private readonly string sessions;
+    private readonly string[] taskRoots;
     private readonly LocalVoice voice = new();
     private readonly Persona persona = new(AppContext.BaseDirectory);
     private readonly BillingClient proxy = new();
     private readonly SemaphoreSlim changes = new(1, 1);
     private PetData data;
     private CodexMonitor? monitor;
+    private AgentTaskMonitor? otherAgents;
     private BillingSnapshot? bill;
     private string billStatus = "未连接";
     private DateTimeOffset lastFetch, announced = DateTimeOffset.UtcNow;
@@ -29,9 +31,15 @@ internal sealed class PanelService : IAsyncDisposable
         store = new(stateDirectory);
         data = store.Load();
         sessions = sessionDirectory;
+        var home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var isolated=Environment.GetEnvironmentVariable("Q_PET_DATA_DIR") is not null;
+        taskRoots=[
+            Environment.GetEnvironmentVariable("Q_PET_PI_SESSIONS_DIR")??(isolated?Path.Combine(stateDirectory,"pi-sessions"):Path.Combine(home,".pi","agent","sessions")),
+            Environment.GetEnvironmentVariable("Q_PET_CLAUDE_PROJECTS_DIR")??(isolated?Path.Combine(stateDirectory,"claude-projects"):Path.Combine(home,".claude","projects")),
+            Environment.GetEnvironmentVariable("Q_PET_ACTIVITY_DIR")??Path.Combine(stateDirectory,"activity")];
         Models = models;
         Social = new SocialEngine(stateDirectory);
-        if (data.Settings.WatchCodex) monitor = new(sessions);
+        if(data.Settings.WatchCodex){monitor=new(sessions);otherAgents=new(taskRoots[0],taskRoots[1],taskRoots[2]);}
     }
 
     internal async Task<object> ReadAsync(CancellationToken ct)
@@ -45,6 +53,14 @@ internal sealed class PanelService : IAsyncDisposable
         var s = data.Settings;
         var g = data.Growth;
         var a = monitor?.Current ?? ActivitySnapshot.Empty;
+        var tasks=(monitor?.CurrentTasks??[]).Concat(otherAgents?.Current??[]).Concat(s.WatchCodex?Social.AgentTasks:[])
+            .OrderByDescending(t=>TaskText.Priority(t.Phase)>0).ThenByDescending(t=>t.UpdatedAt).ToArray();
+        if(tasks.FirstOrDefault() is {} top){
+            var taskPhase=top.Phase switch{"waiting"=>AgentPhase.Waiting,"failed" or "cancelled"=>AgentPhase.Failed,
+                "completed"=>AgentPhase.Completed,_=>AgentPhase.Working};
+            if(a.Phase==AgentPhase.Idle||((a.Phase is AgentPhase.Failed or AgentPhase.Completed)&&(taskPhase is AgentPhase.Working or AgentPhase.Waiting)))
+                a=a with{Phase=taskPhase,Tool=top.Tool,SourceAvailable=true};
+        }
         if (a.Phase != lastPhase)
         {
             lastPhase = a.Phase;
@@ -54,6 +70,7 @@ internal sealed class PanelService : IAsyncDisposable
         var show = s.ShowAmounts;
         return new
         {
+            tasks,
             activity = new
             {
                 phase = a.Phase.ToString().ToLowerInvariant(),
@@ -209,7 +226,9 @@ internal sealed class PanelService : IAsyncDisposable
             if (before.WatchCodex != current.WatchCodex)
             {
                 if (monitor is not null) await monitor.DisposeAsync();
+                if (otherAgents is not null) await otherAgents.DisposeAsync();
                 monitor = current.WatchCodex ? new(sessions) : null;
+                otherAgents = current.WatchCodex ? new(taskRoots[0],taskRoots[1],taskRoots[2]) : null;
                 announced = DateTimeOffset.UtcNow;
             }
             if (!current.BalanceEnabled || !before.BalanceEnabled || before.BalanceEndpoint != current.BalanceEndpoint)
@@ -252,5 +271,5 @@ internal sealed class PanelService : IAsyncDisposable
         finally { changes.Release(); }
     }
 
-    public async ValueTask DisposeAsync() { await Social.DisposeAsync(); if (monitor is not null) await monitor.DisposeAsync(); voice.Dispose(); proxy.Dispose(); changes.Dispose(); }
+    public async ValueTask DisposeAsync() { await Social.DisposeAsync(); if (monitor is not null) await monitor.DisposeAsync(); if(otherAgents is not null)await otherAgents.DisposeAsync();voice.Dispose(); proxy.Dispose(); changes.Dispose(); }
 }

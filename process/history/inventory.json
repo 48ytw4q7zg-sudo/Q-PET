@@ -1,0 +1,55 @@
+{
+  "archivedStage": "4K 纹理与任务窗口首次联调",
+  "currentTests": "panel/tests/desktop_window.py, panel/tests/motion-4k.cjs, tools/verify-motion.py",
+  "sourceModel": {
+    "commit": "a4abfb2979a7bbff3f69f58f58ae324608821e27",
+    "tag": "v0.2.5.0",
+    "id": 63494455,
+    "bytes": 2504012,
+    "digest": null,
+    "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth",
+    "license": "BSD 3-Clause License"
+  },
+  "archivedFiles": [
+    {
+      "path": "review/run-pi.ps1",
+      "sha256": "e220d8cf61755c599aa6b49d5e0eae732fa261b38be8ecee19195d54d697c012"
+    },
+    {
+      "path": "history/initial-renderer-check.cjs",
+      "sha256": "5251c93c738dd1675c392e069bf746b9ecef976ce7de2373f69ea39c5bad103d"
+    },
+    {
+      "path": "history/initial-window-qa.cjs",
+      "sha256": "96a84d304fc1eba33122c29bbf6ed3f2a94b0aaf245e90e85b446174688375df"
+    },
+    {
+      "path": "history/initial-window-qa.py",
+      "sha256": "323906270805d8258c37e6bcabd7a58c0a8d4d143443a60a1acc135e8378fe67"
+    },
+    {
+      "path": "history/update-readme-at-hd-stage.py",
+      "sha256": "107834db33b5a84529614dd8cce884e3bed9b71072fbcbec94c1969f0d028d36"
+    },
+    {
+      "path": "history/model-orientation-check.mjs",
+      "sha256": "99ce8a7df8ea4ebc7279297590fee94ed575a11410fc47eb11e10ff077e36cbc"
+    },
+    {
+      "path": "history/local-voice-fixture.ps1",
+      "sha256": "f7ad8d92b7e04ff53099054d501612bcb348c929b74f596000f1cece9fb40706"
+    },
+    {
+      "path": "history/realesrgan/srvgg_arch.py",
+      "sha256": "7419a75e789ca09295266563d74a6d7c08d6c24502af6b0a919b1811d0a0be59"
+    },
+    {
+      "path": "history/realesrgan/inference_realesrgan.py",
+      "sha256": "389af1172b8ae830dc940283a5e7197d05ab6d9ec15c673bb383c03d957f84bf"
+    },
+    {
+      "path": "history/realesrgan/LICENSE",
+      "sha256": "4a699ec4863d96a91fc265948a0c90033f7e8735d515524dcf3444736406e0c2"
+    }
+  ]
+}

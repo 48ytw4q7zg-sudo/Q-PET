@@ -17,5 +17,9 @@
     <Content Include="voice/Listen.ps1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../pets/q-pet/spritesheet.webp;../art/gestures.webp" Link="www/assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../model/**" Link="model/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../art/hd/**/*.webp;../art/hd/*.json;../art/hd/motion-grid.bin" Link="hd/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../art/hd/gpu/*.dds.gz" Link="hd/gpu/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="providers/*.py" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../art/stickers/*.png" Link="art-stickers/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

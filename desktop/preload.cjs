@@ -6,7 +6,14 @@ window.addEventListener('DOMContentLoaded',()=>{
   new MutationObserver(report).observe(stage,{attributes:true,attributeFilter:['data-renderer','data-model-ready']});report();
 });
 contextBridge.exposeInMainWorld('qPetDesktop',Object.freeze({
-  setExpanded: value=>ipcRenderer.send('qpet:expanded',value===true),
+  getWindowState: ()=>ipcRenderer.invoke('qpet:window-state'),
+  onWindowState: callback=>{const listener=(_event,state)=>callback(state);ipcRenderer.on('qpet:window-state',listener);return ()=>ipcRenderer.removeListener('qpet:window-state',listener);},
+  setSize: value=>ipcRenderer.send('qpet:size',value),
+  setTaskCount: value=>ipcRenderer.send('qpet:task-count',value),
+  startPointer: mode=>ipcRenderer.send('qpet:pointer-start',mode),
+  updatePointer: ()=>ipcRenderer.send('qpet:pointer-update'),
+  endPointer: ()=>ipcRenderer.send('qpet:pointer-end'),
+  setExpanded: (value,kind)=>ipcRenderer.send('qpet:expanded',value===true,kind==='tasks'?'tasks':'chat'),
   setPinned: value=>ipcRenderer.send('qpet:pinned',value===true),
   openSettings: ()=>ipcRenderer.send('qpet:settings'),
   hide: ()=>ipcRenderer.send('qpet:hide'),

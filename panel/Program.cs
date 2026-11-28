@@ -10,6 +10,8 @@ using QPet.Social;
 
 namespace QPet;
 
+internal sealed record ProviderChoice(string Key);
+internal sealed record ModelChoice(string Model);
 internal static class Program
 {
     private static readonly string DataDirectory = Path.GetFullPath(Environment.GetEnvironmentVariable("Q_PET_DATA_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Q-PET"));
@@ -191,6 +193,11 @@ internal static class Program
             return Results.Json(await service.TalkAsync(value.GetString()!,ct),Json);
         });
         app.MapGet("/api/social/state",(HttpRequest req)=>Results.Json(service.Social.State(req.Query["scope"].FirstOrDefault()??SocialEngine.Owner),Json));
+        app.MapGet("/api/providers",()=>Results.Json(service.Social.Providers(),Json));
+        app.MapPost("/api/providers/import",async(CancellationToken ct)=>Results.Json(await service.Social.ImportProvidersAsync(ct),Json));
+        app.MapPost("/api/providers/clear",()=>Results.Json(service.Social.ClearProviders(),Json));
+        app.MapPost("/api/providers/select",(ProviderChoice p)=>Results.Json(service.Social.SelectProvider(p.Key),Json));
+        app.MapPost("/api/providers/test",async(ModelChoice m,CancellationToken ct)=>Results.Json(await service.Social.TestProviderAsync(m.Model,ct),Json));
         app.MapPost("/api/startup",async(HttpRequest req,CancellationToken ct)=>{
             using var doc=await JsonDocument.ParseAsync(req.Body,cancellationToken:ct);
             if(doc.RootElement.ValueKind!=JsonValueKind.Object || !doc.RootElement.TryGetProperty("enabled",out var value) ||
@@ -232,6 +239,10 @@ internal static class Program
             ["style.css"] = "text/css; charset=utf-8",
             ["app.mjs"] = "text/javascript",
             ["renderer.mjs"] = "text/javascript",
+            ["hd-stage.mjs"] = "text/javascript",
+            ["motion-mesh.mjs"] = "text/javascript",["warp-canvas.mjs"]="text/javascript",
+            ["task-cards.mjs"] = "text/javascript",
+            ["provider-ui.mjs"] = "text/javascript",
             ["assets/spritesheet.webp"] = "image/webp",
             ["assets/gestures.webp"] = "image/webp",
             ["vendor/pixi.min.js"] = "text/javascript",
@@ -242,6 +253,18 @@ internal static class Program
             var key = string.IsNullOrEmpty(path) ? "index.html" : path;
             if(key=="desktop")key="desktop.html";
             if (assets.TryGetValue(key, out var type)) return Results.File(Path.Combine(AppDirectory, "www", key), type);
+            if(key=="hd/poses.json")return Results.File(Path.Combine(AppDirectory,"hd","poses.json"),"application/json");
+            if(key=="hd/motion.json")return Results.File(Path.Combine(AppDirectory,"hd","motion.json"),"application/json");
+            if(key=="hd/motion-grid.bin")return Results.File(Path.Combine(AppDirectory,"hd","motion-grid.bin"),"application/octet-stream");
+            if(System.Text.RegularExpressions.Regex.IsMatch(key,@"\Ahd/gpu/(s-(10|[0-9])-[0-7]|g-[0-7]-[0-3])\.dds\z")){
+                var packed=Path.Combine(AppDirectory,key+".gz");if(!File.Exists(packed))return Results.NotFound();
+                ctx.Response.Headers.ContentEncoding="gzip";
+                return Results.File(packed,"application/octet-stream");
+            }
+            if(System.Text.RegularExpressions.Regex.IsMatch(key,@"\Ahd/(384|960|1920|3840)/(s-(10|[0-9])-[0-7]|g-[0-7]-[0-3])\.webp\z",System.Text.RegularExpressions.RegexOptions.CultureInvariant)){
+                var file=Path.Combine(AppDirectory,key);
+                return File.Exists(file)?Results.File(file,"image/webp"):Results.NotFound();
+            }
             var route = "/" + key;
             if (models.Package?.Resources.TryGetValue(route, out var resource) == true)
             {

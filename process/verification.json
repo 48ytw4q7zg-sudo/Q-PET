@@ -1,0 +1,96 @@
+{
+  "date": "2026-11-29",
+  "assets": {
+    "poses": 105,
+    "native": 73,
+    "gestures": 32,
+    "files": 420,
+    "bytes": 122807226,
+    "widths": [
+      384,
+      960,
+      1920,
+      3840
+    ],
+    "faceMeanAbsoluteDifference": [
+      14.423582329317268,
+      16.36481124497992,
+      16.60318875502008
+    ]
+  },
+  "mesh": {
+    "poses": 105,
+    "nonstatic": 104,
+    "vertices": 1221,
+    "triangles": 2304,
+    "unorderedPairs": 5460,
+    "directedPairs": 10920,
+    "minimumRelativeArea": 0.2384855543736416,
+    "maximumMotionPixels4k": 452.12
+  },
+  "movie": {
+    "codec_name": "hevc",
+    "width": 3840,
+    "height": 4160,
+    "avg_frame_rate": "60/1",
+    "nb_read_frames": "175"
+  },
+  "animation": {
+    "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3050 Ti Laptop GPU (0x00002563) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "width": 3840,
+    "height": 4160,
+    "renderer": "live2d",
+    "coldFps": 54.43436400666543,
+    "continuousFps": 54.17352144517769,
+    "medianFps": 54.94505498104374,
+    "samplesPerSwitch": 37,
+    "rapidSequence": [
+      "doze",
+      "cube",
+      "coffee"
+    ]
+  },
+  "windows": {
+    "quarterLimit": {
+      "x": 87,
+      "y": 191,
+      "w": 245,
+      "h": 265,
+      "right": 332,
+      "bottom": 456
+    },
+    "workArea": {
+      "x": 0,
+      "y": 0,
+      "width": 1707,
+      "height": 1067
+    },
+    "cardWidth": 420,
+    "fullPanelRows": 58,
+    "topmost": true
+  },
+  "realModel": {
+    "source": "CC Switch",
+    "agent": "pi",
+    "model": "glm-5.4",
+    "verifiedImportedFields": true,
+    "smokeQuestion": "三加四等于几",
+    "answer": "7",
+    "containsPrivateConversation": false
+  },
+  "qq": {
+    "environment": "本机模拟 OneBot 网关与测试模型",
+    "realAccountConnected": false,
+    "checks": 33
+  },
+  "regressionCounts": {
+    "core": 39,
+    "panel": 37,
+    "tasks": 24,
+    "social": 27,
+    "agents": 14,
+    "import": 70,
+    "providers": 1,
+    "qq": 33
+  }
+}

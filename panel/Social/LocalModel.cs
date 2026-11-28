@@ -4,21 +4,23 @@ using System.Text.Json;
 namespace QPet.Social;
 
 internal sealed record SocialLine(string Text, string? ReplyTo = null);
-internal sealed record SocialPlan(bool Watched, IReadOnlyList<SocialLine> Lines, bool EndRound, string? NextCue, string Gesture, string Route);
-internal sealed record Incoming(string Scope,string Id,string Speaker,string Text,bool Direct,bool Addressed,bool ReplyToSelf,bool QuotesOther,string? QuoteId,DateTimeOffset At);
+internal sealed record SocialPlan(bool Watched, IReadOnlyList<SocialLine> Lines, bool EndRound, string? NextCue, string Gesture, string Route,string? Sticker=null);
+internal sealed record Incoming(string Scope,string Id,string Speaker,string Text,bool Direct,bool Addressed,bool ReplyToSelf,bool QuotesOther,string? QuoteId,DateTimeOffset At,bool MentionsOther=false,bool Poke=false,string DisplayName="");
 internal sealed record ModelCatalog(bool Available,string[] Models,string Protocol,string DefaultModel);
 internal sealed record ProviderReply(string Text,long? Input,long? Output,long Cached,long CacheWrite);
 
 internal sealed partial class LocalModel(string root) : IDisposable
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
-    private readonly HttpClient client=new(new SocketsHttpHandler{UseProxy=false,UseCookies=false,AllowAutoRedirect=false,ConnectTimeout=TimeSpan.FromSeconds(3)}){Timeout=TimeSpan.FromSeconds(50)};
+    private readonly HttpClient client=new(new SocketsHttpHandler{UseProxy=false,UseCookies=false,AllowAutoRedirect=false,ConnectTimeout=TimeSpan.FromSeconds(3)}){Timeout=Timeout.InfiniteTimeSpan};
     private readonly string path=Path.Combine(root,"model-provider.json");
-    private sealed record CredentialRef(string Source,string Id);
+    private sealed record CredentialRef(string Source,string Id,string? Fingerprint=null);
     private sealed record ModelId(string Id);
     private sealed record Provider(string BaseUrl,string Api,CredentialRef CredentialRef,string DefaultModel,ModelId[] Models);
     private Provider? Read()
     {
+        var shelf=Shelf();
+        if(shelf.Selected!=null)return AsProvider(shelf.Entries.FirstOrDefault(r=>RowId(r)==shelf.Selected));
         if(!File.Exists(path))return null;
         var p=JsonSerializer.Deserialize<Provider>(File.ReadAllBytes(path),Json);
         if(p is null || p.Api!="anthropic-messages" || p.Models is not {Length:>0 and <=64} || p.Models.Any(m=>m is null||string.IsNullOrWhiteSpace(m.Id)) ||
@@ -63,11 +65,19 @@ internal sealed partial class LocalModel(string root) : IDisposable
         try
         {
             var p=Read();if(p is null || !CatalogFor(p).Models.Contains(model,StringComparer.Ordinal))return (null,"所选模型已不在本机目录");
-            var credential=Credential(p);if(string.IsNullOrWhiteSpace(credential))return (null,"本机凭据绑定不可用");
+            var credential=await AuthForAsync(p,token);if(credential is null)return (null,"本机凭据绑定不可用");
             var system=proactive?SystemPrompt+" 当 purpose 为 proactive，你在主动开口。围绕当前近期意图分享或提一个具体问题，只发一句。觉得不合适可以选择沉默。":SystemPrompt;
             var payload=new {purpose=proactive?"proactive":"reply",scope=input.Direct?"私聊":"本群",message=new{input.Id,input.Text,input.Addressed,input.ReplyToSelf,input.QuotesOther,input.QuoteId},
                 activeCard=memory.Card.Take(12).Select(m=>new{m.Id,m.Text,m.SourceId,m.Score}),recent=memory.Recent.TakeLast(6).Select(m=>new{m.Id,m.Text,m.IsSelf}),resumeCue=memory.ResumeCue};
-            var ctx=JsonSerializer.Serialize(payload,Json);
+            var envelope=JsonSerializer.SerializeToNode(payload,Json)!.AsObject();
+            if(!input.Direct){
+                var people=memory.Recent.Where(l=>!l.IsSelf).Select(l=>l.Speaker).Append(input.Speaker).Distinct().ToList();
+                string Alias(string who)=>"群友"+(people.IndexOf(who)+1);
+                envelope["speaker"]=JsonSerializer.SerializeToNode(new{participant=Alias(input.Speaker),name=CompanionMemory.Sanitize(input.DisplayName),input.MentionsOther,input.Poke},Json);
+                envelope["recent"]=JsonSerializer.SerializeToNode(memory.Recent.TakeLast(8).Select(l=>new{l.Id,l.Text,l.IsSelf,speaker=l.IsSelf?"Q-PET":Alias(l.Speaker)}),Json);
+                system+=" 结合发言者和被引用的消息判断谁在和谁说话。不要代替别的群友答话。拍一拍可以短答。自己的名字被点到就接一句，群聊可以安静结束。";
+            }
+            var ctx=envelope.ToJsonString(Json);
             using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);budget.CancelAfter(TimeSpan.FromSeconds(backend=="proxy"?50:90));
             Task<ProviderReply> Generate(string message,CancellationToken ct)=>RequestTextAsync(p,credential,model,maxTokens,system,message,ct);
             var content=backend=="proxy" ? (await Generate(ctx,budget.Token)).Text :
@@ -98,20 +108,32 @@ internal sealed partial class LocalModel(string root) : IDisposable
         {token.ThrowIfCancellationRequested();return(null,backend switch{"pi"=>"pi 未完成本轮，已使用本地回应","codex"=>"Codex CLI 未完成本轮，已使用本地回应",_=>"模型未返回可用决定，已使用本地回应"});}
     }
 
-    private async Task<ProviderReply> RequestTextAsync(Provider provider,string credential,string model,int maxTokens,string system,string message,CancellationToken ct)
+    private async Task<ProviderReply> RequestTextAsync(Provider provider,Auth credential,string model,int maxTokens,string system,string message,CancellationToken ct)
     {
-        using var req=new HttpRequestMessage(HttpMethod.Post,ApiRoot(provider)+"/messages");
-        req.Headers.Add("anthropic-version","2023-06-01");
-        req.Headers.Add("x-api-key",credential);
-        req.Content=JsonContent.Create(new{model,max_tokens=Math.Clamp(maxTokens,32,640),system,
-            messages=new[]{new{role="user",content=message}},stream=false});
+        var anthropic=provider.Api=="anthropic-messages";var responses=provider.Api=="openai-responses";
+        var suffix=anthropic?"/messages":responses?"/responses":"/chat/completions";
+        using var req=new HttpRequestMessage(HttpMethod.Post,ApiRoot(provider)+suffix);
+        SetAuth(req,credential,anthropic);var limit=Math.Clamp(maxTokens,32,640);
+        object body=anthropic?new{model,max_tokens=limit,system,messages=new[]{new{role="user",content=message}},stream=false}:
+            responses?new{model,instructions=system,input=message,max_output_tokens=limit,stream=false,store=false}:
+            new{model,messages=new[]{new{role="system",content=system},new{role="user",content=message}},max_tokens=limit,stream=false};
+        req.Content=JsonContent.Create(body);
         using var rsp=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,ct);
         rsp.EnsureSuccessStatusCode();
         using var stream=await rsp.Content.ReadAsStreamAsync(ct);
         var bytes=new byte[65537];
-        var total=await stream.ReadAtLeastAsync(bytes,bytes.Length,false,ct);
+        var total=await stream.ReadAtLeastAsync(bytes,bytes.Length,throwOnEndOfStream:false,cancellationToken:ct);
         if(total==bytes.Length)throw new InvalidDataException("模型响应过大。");
         using var outer=JsonDocument.Parse(bytes.AsMemory(0,total));
+        if(!anthropic){
+            var doc=outer.RootElement;
+            string value=responses?string.Concat(doc.GetProperty("output").EnumerateArray().Where(e=>e.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.Array)
+                .SelectMany(e=>e.GetProperty("content").EnumerateArray()).Where(c=>c.TryGetProperty("type",out var t)&&t.GetString()=="output_text").Select(c=>c.GetProperty("text").GetString())):
+                doc.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString()??"";
+            if(string.IsNullOrWhiteSpace(value))throw new InvalidDataException("模型没有返回文字。");
+            doc.TryGetProperty("usage",out var usageO);long? Used(string k)=>usageO.ValueKind==JsonValueKind.Object&&usageO.TryGetProperty(k,out var v)&&v.TryGetInt64(out var n)&&n>=0?n:null;
+            return new(value,Used(responses?"input_tokens":"prompt_tokens"),Used(responses?"output_tokens":"completion_tokens"),0,0);
+        }
         if(!outer.RootElement.TryGetProperty("content",out var blocks)||blocks.ValueKind!=JsonValueKind.Array)
             throw new InvalidDataException("模型消息格式无效。");
         var text=string.Concat(blocks.EnumerateArray().Where(b=>b.TryGetProperty("type",out var t)&&t.GetString()=="text"&&b.TryGetProperty("text",out _)).Select(b=>b.GetProperty("text").GetString()));

@@ -7,6 +7,22 @@ $dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
 $codex = if(!$Standalone){(Get-Command codex.cmd -ErrorAction Stop).Source}
 $data = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET'
 $hadSocialSettings=Test-Path -LiteralPath (Join-Path $data 'social\settings.json')
+$restartDesktop=$null
+$desk=Join-Path $data 'desktop'
+$runningStamp=Join-Path $data 'desktop-status.json'
+if(Test-Path -LiteralPath $runningStamp){
+    try{
+        $desktopPid=([IO.File]::ReadAllText($runningStamp)|ConvertFrom-Json).pid
+        $candidate=Get-Process -Id $desktopPid -ErrorAction Stop
+        $owned=Join-Path $desk 'node_modules\electron\dist\electron.exe'
+        if($candidate.Path -ieq $owned){
+            foreach($part in @('main.cjs','preload.cjs','window-geometry.cjs')){
+                $old=Join-Path $desk $part;$new=Join-Path (Join-Path $repo 'desktop') $part
+                if(!(Test-Path -LiteralPath $old) -or (Get-FileHash -LiteralPath $old).Hash -ne (Get-FileHash -LiteralPath $new).Hash){$restartDesktop=$candidate;break}
+            }
+        }
+    }catch [Microsoft.PowerShell.Commands.ProcessCommandException]{} catch [ArgumentException]{}
+}
 $codexRoot = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
 $sourcePet = Join-Path $repo 'pets\q-pet'
 $destination = Join-Path ([IO.Path]::GetFullPath($codexRoot)) 'pets\q-pet'
@@ -46,7 +62,7 @@ if (!(Test-Path -LiteralPath $dll)) {
     if (!(Test-Path -LiteralPath (Join-Path $staging 'model\q-pet.moc3'))) {throw 'Q-PET model missing from build.'}
     [IO.Directory]::Move($staging,$app)
 }
-foreach($part in @('www\app.mjs','www\renderer.mjs','www\assets\spritesheet.webp','model\q-pet.moc3')) {
+foreach($part in @('www\app.mjs','www\renderer.mjs','www\hd-stage.mjs','www\desktop.html','www\desktop.css','www\desktop.mjs','www\task-cards.mjs','www\assets\spritesheet.webp','model\q-pet.moc3','hd\poses.json','providers\cc-switch.py')) {
     if (!(Test-Path -LiteralPath (Join-Path $app $part))) {throw "Missing panel resource $part"}
 }
 if ($CubismCore) {
@@ -77,7 +93,6 @@ if (!$hadRegistration -or $oldDll -ne $dll -or $previous.transport.command -ne $
     if($LASTEXITCODE -ne 0){throw 'Codex MCP registration failed.'}
 }
 }
-& (Join-Path $PSScriptRoot 'Bind-PiModel.ps1') -Auto
 if($Standalone -or $Desktop -or $StartOnLogin -or (Test-Path -LiteralPath (Join-Path $data 'desktop\runtime.json'))){
     & (Join-Path $PSScriptRoot 'Install-Desktop.ps1') -Assembly $dll
 }
@@ -90,7 +105,6 @@ $headers=@{'X-Q-Pet'='panel';Origin=$origin}
 if($Agent){
     $current=Invoke-RestMethod -Uri ($origin+'/api/social/state') -Headers $headers
     if(!$current.agent.available.$Agent){throw "The requested local agent '$Agent' was not detected."}
-    if($Agent -ne 'proxy' -and !$current.model.available){throw 'No local model binding yet. Run Bind-PiModel.ps1 -Provider with an existing local pi provider, then retry.'}
     $fields=@{agentBackend=$Agent;modelEnabled=[bool]$current.model.available}
     if($current.model.available -and $current.settings.modelId -cnotin @($current.model.models)){$fields.modelId=$current.model.defaultModel}
     if(!$hadSocialSettings -and $Standalone -and $StartOnLogin){$fields.proactiveEnabled=$true;$fields.channel='desktop'}
@@ -100,5 +114,10 @@ if($Agent){
 if($StartOnLogin){
     $startup=Invoke-RestMethod -Uri ($origin+'/api/startup') -Headers $headers -ContentType 'application/json' -Method Post -Body '{"enabled":true}'
     if(!$startup.enabled){throw $startup.status}
+}
+if($restartDesktop -and !$restartDesktop.HasExited){
+    if(!$restartDesktop.CloseMainWindow() -or !$restartDesktop.WaitForExit(6000)){throw '请从托盘退出 Q-PET，再重新打开桌宠以加载新的窗口布局。'}
+    & $dotnet $dll --desktop
+    if($LASTEXITCODE -ne 0){throw '更新后未能重新打开桌宠。'}
 }
 [pscustomobject]@{Pet='Q-PET';PanelAssembly=$dll;PanelUrl=$panelUrl;Standalone=[bool]$Standalone;RegisteredWithCodex=(!$Standalone)}

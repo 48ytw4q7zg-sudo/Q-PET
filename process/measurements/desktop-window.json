@@ -1,0 +1,124 @@
+{
+  "native": {
+    "x": 590,
+    "y": 299,
+    "width": 420,
+    "height": 322
+  },
+  "first": {
+    "w": 420,
+    "h": 322,
+    "avatar": {
+      "x": 150,
+      "y": 191,
+      "w": 120,
+      "h": 130,
+      "right": 270,
+      "bottom": 321
+    },
+    "cards": [
+      {
+        "box": {
+          "x": 4,
+          "y": 2,
+          "w": 412,
+          "h": 58,
+          "right": 416,
+          "bottom": 60
+        },
+        "title": "核对中文文案",
+        "status": "Claude · 执行中",
+        "detail": "正在运行 git diff --check",
+        "marquee": false
+      },
+      {
+        "box": {
+          "x": 4,
+          "y": 64,
+          "w": 412,
+          "h": 58,
+          "right": 416,
+          "bottom": 122
+        },
+        "title": "设计桌面动效",
+        "status": "pi · 执行中",
+        "detail": "正在运行 node --test desktop/window-geometry.test.cjs",
+        "marquee": false
+      },
+      {
+        "box": {
+          "x": 4,
+          "y": 126,
+          "w": 412,
+          "h": 58,
+          "right": 416,
+          "bottom": 184
+        },
+        "title": "编译角色组件",
+        "status": "Codex · 执行中 · +1",
+        "detail": "正在运行 Get-ChildItem -File (Join-Path $project 'review-*.json') | ForEach-Object { Get-Content -Raw -Encoding utf8 $_.FullName } | Select-Object -First 10",
+        "marquee": true
+      }
+    ],
+    "menuHidden": true,
+    "panels": 4
+  },
+  "full": {
+    "visible": true,
+    "rows": [
+      "Claude · 执行中核对中文文案正在运行 git diff --check00:55:55",
+      "pi · 执行中设计桌面动效正在运行 node --test desktop/window-geometry.test.cjs00:55:55",
+      "Codex · 执行中编译角色组件正在运行 Get-ChildItem -File (Join-Path $project 'review-*.json') | ForEach-Object { Get-Content -Raw -Encoding utf8 $_.FullName } | Select-Object -First 1000:55:55",
+      "studio · 已完成完成素材核验已完成00:55:55"
+    ],
+    "overflow": false
+  },
+  "tickerMoved": true,
+  "afterMove": {
+    "x": 435,
+    "y": 182,
+    "width": 421,
+    "height": 456
+  },
+  "defaults": {
+    "avatarLeft": 150,
+    "avatarTop": 191,
+    "cardLeft": 0,
+    "cardTop": 0,
+    "cardWidth": 420,
+    "notificationSpace": 191,
+    "notificationSide": "above",
+    "minWidth": 64,
+    "maxWidth": 245,
+    "pinned": true,
+    "width": 120,
+    "expanded": false,
+    "drawerMode": "chat"
+  },
+  "saved": {
+    "x": 522,
+    "y": 373,
+    "width": 245,
+    "pinned": true
+  },
+  "panelRows": 58,
+  "largest": {
+    "x": 87,
+    "y": 191,
+    "w": 245,
+    "h": 265,
+    "right": 332,
+    "bottom": 456
+  },
+  "workArea": {
+    "x": 0,
+    "y": 0,
+    "width": 1707,
+    "height": 1067
+  },
+  "software": {
+    "steps": 37,
+    "minimumAlpha": 254
+  },
+  "displayCount": 1
+}

@@ -39,23 +39,18 @@ internal sealed partial class LocalModel
         return new(true,ids,p.Api,p.DefaultModel);
     }
 
-    private async Task<HttpResponseMessage> GetDirectoryPageAsync(string url,string credential,bool anthropicAuth,CancellationToken ct)
+    private async Task<HttpResponseMessage> GetDirectoryPageAsync(string url,Auth credential,bool anthropicAuth,CancellationToken ct)
     {
         using var request=new HttpRequestMessage(HttpMethod.Get,url);
-        if(anthropicAuth)
-        {
-            request.Headers.Add("x-api-key",credential);
-            request.Headers.Add("anthropic-version","2023-06-01");
-        }
-        else request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",credential);
+        SetAuth(request,credential,anthropicAuth);
         return await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
     }
 
     internal async Task<(int Count,ModelCatalog Catalog)> RefreshDirectoryAsync(CancellationToken ct)
     {
         var provider=Read()??throw new InvalidDataException("请先绑定本机模型服务。");
-        var credential=Credential(provider);
-        if(string.IsNullOrWhiteSpace(credential))throw new InvalidDataException("本机模型凭据不可用，请检查绑定。");
+        var credential=await AuthForAsync(provider,ct);
+        if(credential is null)throw new InvalidDataException("本机模型凭据不可用，请检查绑定。");
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(12));
         var endpoint=ApiRoot(provider)+"/models";
@@ -69,7 +64,7 @@ internal sealed partial class LocalModel
             // An aggregate proxy can route x-api-key and Bearer to different catalogs.
             // Query the OpenAI-compatible directory first, using one authentication scheme per request.
             var pageResponse=await GetDirectoryPageAsync(url,credential,anthropicAuth,budget.Token);
-            if(cursor is null && pageResponse.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+            if(cursor is null && provider.Api=="anthropic-messages" && pageResponse.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
             {
                 pageResponse.Dispose();
                 anthropicAuth=true;
@@ -88,7 +83,7 @@ internal sealed partial class LocalModel
             foreach(var item in data.EnumerateArray())
             {
                 if(item.ValueKind==JsonValueKind.Object && item.TryGetProperty("id",out var value) && value.ValueKind==JsonValueKind.String &&
-                    value.GetString() is { } id && UsableId(id) && !id.Contains(credential,StringComparison.Ordinal))
+                    value.GetString() is { } id && UsableId(id) && !id.Contains(credential.Key,StringComparison.Ordinal))
                     ids.Add(id);
                 if(ids.Count>2000)throw new InvalidDataException("模型目录过大。");
             }

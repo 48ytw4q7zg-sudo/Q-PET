@@ -21,6 +21,7 @@ internal sealed class SessionActivity
     private long? cumulative;
     private string? turnId;
     private bool turnBoundarySeen;
+    private string? titleCandidate;
     public DateTimeOffset LastSeen { get; private set; }
     public DateTimeOffset LastWork { get; private set; }
     public DateTimeOffset? TerminalAt { get; private set; }
@@ -30,6 +31,10 @@ internal sealed class SessionActivity
     public string? Tool => tools.Count == 0 ? null : tools.Last().Value;
     public int ToolCount => tools.Count;
     public bool Partial { get; private set; }
+    // Raw first user prompt; the panel sanitizes it into a short, safe title. Never tool args/results.
+    public string? TitleCandidate => titleCandidate;
+    internal string? Detail {get;private set;}
+    private string? detailCall;
     private bool inTurn;
 
     public AgentPhase Status(DateTimeOffset now)
@@ -89,6 +94,7 @@ internal sealed class SessionActivity
         {
             string? name = SafeToolName(String(payload, "name"));
             StartTool(id, name, at);
+            SetCommand(id,TaskPresentation.CodexCommand(payload,String(payload,"name")));
             if (name == "request_user_input_async") pendingQuestions.Add(id);
             if (name is "request_user_input" or "request_user_input_async" or "request_permissions")
                 waits.Add(id);
@@ -99,6 +105,33 @@ internal sealed class SessionActivity
             { LastToolFailed = true; pendingQuestions.Remove(id); }
             EndTool(id, at);
         }
+        else if (type is "message" && String(payload, "role") == "user" && titleCandidate is null &&
+            UserText(payload) is { } prompt)
+        {
+            titleCandidate = TaskPresentation.Title(prompt);
+        }
+    }
+
+    // Extracts the user's own prompt text (never tool arguments or results) for a local task title.
+    private static string? UserText(JsonElement node)
+    {
+        if (String(node, "message") is { } message)
+            return message;
+        if (String(node, "text") is { } text)
+            return text;
+        if (!node.TryGetProperty("content", out var content))
+            return null;
+        if (content.ValueKind == JsonValueKind.String)
+            return content.GetString();
+        if (content.ValueKind != JsonValueKind.Array)
+            return null;
+        var parts = new List<string>();
+        foreach (var block in content.EnumerateArray())
+            if (block.ValueKind == JsonValueKind.Object &&
+                String(block, "type") is "input_text" or "output_text" or "text" &&
+                String(block, "text") is { } piece)
+                parts.Add(piece);
+        return parts.Count > 0 ? string.Join('\n', parts) : null;
     }
 
     private void ApplyEvent(string? type, JsonElement payload, DateTimeOffset at)
@@ -119,14 +152,18 @@ internal sealed class SessionActivity
                 }
                 if (!inTurn)
                     StartTurn(null, at, explicitBoundary: true);
+                if (titleCandidate is null && UserText(payload) is { } prompt)
+                    titleCandidate = TaskPresentation.Title(prompt);
                 break;
             case "exec_command_begin":
             case "mcp_tool_call_begin":
             case "dynamic_tool_call_request":
                 id = Key(payload, "call_id", "item_id");
-                if (id is not null)
+                if (id is not null){
                     StartTool(id, SafeToolName(String(payload, "tool_name") ?? String(payload, "tool")) ??
                         (type == "exec_command_begin" ? "exec_command" : "tool"), at);
+                    SetCommand(id,TaskPresentation.CodexCommand(payload,type=="exec_command_begin"?"exec_command":String(payload,"tool_name")));
+                }
                 break;
             case "exec_approval_request":
             case "apply_patch_approval_request":
@@ -243,6 +280,7 @@ internal sealed class SessionActivity
         TurnTokens = null;
         LastToolFailed = false;
         tools.Clear();
+        Detail=null;detailCall=null;
         waits.Clear();
         pendingQuestions.Clear();
         Touch(at);
@@ -261,6 +299,7 @@ internal sealed class SessionActivity
 
     private void EndTool(string id, DateTimeOffset at)
     {
+        if(id==detailCall)FinishCommand();
         bool removedTool = tools.Remove(id);
         bool removedWait = !pendingQuestions.Contains(id) && waits.Remove(id);
         if (removedTool || removedWait || inTurn)
@@ -269,6 +308,7 @@ internal sealed class SessionActivity
 
     private void Finish(AgentPhase phase, DateTimeOffset at)
     {
+        FinishCommand();
         inTurn = false;
         tools.Clear();
         waits.Clear();
@@ -276,6 +316,15 @@ internal sealed class SessionActivity
         TerminalAt = at;
         TerminalPhase = phase;
         Touch(at);
+    }
+
+    private void SetCommand(string id,string? command){
+        if(command!=null){detailCall=id;Detail=command;}
+        else if(detailCall!=id){detailCall=null;Detail=null;}
+    }
+    private void FinishCommand(){
+        if(Detail?.StartsWith("正在运行",StringComparison.Ordinal)==true)Detail="已运行"+Detail[4..];
+        detailCall=null;
     }
 
     private void Touch(DateTimeOffset at)

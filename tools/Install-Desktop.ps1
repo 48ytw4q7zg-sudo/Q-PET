@@ -13,7 +13,7 @@ if(!$Assembly){
 $dll=[IO.Path]::GetFullPath($Assembly);$builds=Join-Path $base 'builds'
 if(!$dll.StartsWith($builds+'\',[StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $dll)){throw 'Install the Q-PET local service first.'}
 [void][IO.Directory]::CreateDirectory($desk)
-foreach($file in @('package.json','package-lock.json','main.cjs','preload.cjs','icon.png','icon.ico')){Copy-Item -LiteralPath (Join-Path $assets $file) -Destination (Join-Path $desk $file) -Force}
+foreach($file in @('package.json','package-lock.json','main.cjs','preload.cjs','window-geometry.cjs','icon.png','icon.ico')){Copy-Item -LiteralPath (Join-Path $assets $file) -Destination (Join-Path $desk $file) -Force}
 $utf8=[Text.UTF8Encoding]::new($false)
 $tmp=Join-Path $desk ([guid]::NewGuid().ToString('N')+'.tmp')
 $dotnet=(Get-Command dotnet.exe -ErrorAction Stop).Source

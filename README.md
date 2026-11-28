@@ -1,10 +1,14 @@
 # Q-PET · Windows 小鲸鱼桌宠
 
-Q-PET 是一只蓝发鲸尾的小鲸鱼。Codex 开始跑工具时，她会翻开笔记。等你确认时，她会捧起咖啡。关闭 Codex 后，桌面分身仍能用本机 pi 和你聊天，记下想继续的话题，过一阵再来问一句。
+Q-PET 是 Windows 上的蓝发小鲸鱼桌宠。在你切换窗口时，她会把 Codex、pi、Claude 正在做的事显示在角色旁。任务卡滚动显示最新命令，点击可看完整任务和状态。角色可以在屏幕上拖动，宽和高最多到当前屏幕的四分之一。八组互动使用 4K 姿势和带位移的中间帧。她也能在获授权的 QQ 群里判断什么时候接话、发贴图，或在冷场时接续本群的旧话题。
 
 ![Q-PET 在工作、等待、验收和受阻时的四种表现](previews/states.gif)
 
-**平台与交付**　Windows 源码安装，当前用户级运行。仓库包含原生图集、动作源图、Q-PET 的 Cubism 模型、Electron 分身、.NET 本机服务、安装器和测试。角色公开再分发与商用授权尚未核实，仓库保持私有。[下载主分支源码](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [全部上游与素材授权](CREDITS.md) · [QQ、记忆与模型配置](SOCIAL.md)
+**平台与交付**　Windows 源码安装，当前用户级运行。仓库包含原生图集、动作源图、Q-PET 的 Cubism 模型、Electron 分身、.NET 本机服务、安装器和测试。原素材公开再分发与商用授权尚未核实，仓库保持私有。[下载主分支源码](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [全部上游与素材授权](CREDITS.md) · [QQ、记忆与模型配置](SOCIAL.md)
+
+![三种智能体同时工作时的桌面分身。示例任务来自本地测试数据。](previews/tasks.png)
+
+**动作实拍与制作资料**　[4K／60 FPS 动作样片](previews/motion-4k60.mp4) · [动图](previews/motion.webp) · [原稿、生成脚本、完整验收与重建步骤](process/README.md)
 
 ## 一、选你的运行方式
 
@@ -34,7 +38,7 @@ node --version
 npm --version
 ```
 
-构建本机服务需要 **.NET 10 SDK**，分身的首次依赖安装需要 Node.js、npm 和联网。选择 pi 时请确认 `pi --version` 能运行。需要 Codex 集成或 Codex CLI Agent 时可用 `codex --version` 确认。安装器按锁文件取得 Electron。Python 和 Rust 用于开发复验、重建素材。[.NET SDK](https://dotnet.microsoft.com/download/dotnet/10.0) · [Node.js](https://nodejs.org/) · [pi](https://github.com/earendil-works/pi) · [Codex CLI](https://developers.openai.com/codex/cli/)
+构建本机服务需要 **.NET 10 SDK**，分身的首次依赖安装需要 Node.js、npm 和联网。选择 pi 时请确认 `pi --version` 能运行。需要 Codex 集成或 Codex CLI Agent 时可用 `codex --version` 确认。安装器按锁文件取得 Electron。一键导入及使用 CC Switch 接口需要 Python 3.11 或更新版本。角色素材已预制，日常运行无需 PyTorch。[.NET SDK](https://dotnet.microsoft.com/download/dotnet/10.0) · [Node.js](https://nodejs.org/) · [pi](https://github.com/earendil-works/pi) · [Codex CLI](https://developers.openai.com/codex/cli/)
 
 ### A. 独立 pi 桌宠，登录 Windows 后自动出现
 
@@ -42,7 +46,7 @@ npm --version
 .\tools\Install-Standalone.ps1 -Agent pi -StartOnLogin
 ```
 
-安装完成会打开桌面分身。点击对话栏的 **设置**，或右键托盘图标选 **Agent、记忆与启动设置**。在「连接与记忆」可看到当前 Agent、回复模型和登录启动项。省略 `-StartOnLogin` 可按需从开始菜单打开，已有的启动偏好也可在界面单独关闭。
+安装完成会打开桌面分身。左击角色头部或右击角色，选择 **设置**，也可从托盘打开 **伙伴、记忆与启动设置**。在「连接与记忆」可看到当前 Agent、回复模型和登录启动项。省略 `-StartOnLogin` 可按需从开始菜单打开，已有的启动偏好也可在界面单独关闭。
 
 ### B. 同时安装 Codex 面板和桌面分身
 
@@ -64,6 +68,14 @@ npm --version
 
 没有 Core 时可使用随仓库提供的透明精灵图。导入其他有授权的模型时，对已安装的 `QPet.Panel.dll` 运行 `dotnet <程序集路径> --use-model <模型.model3.json>`。[官方 SDK 下载](https://www.live2d.com/en/sdk/download/web/) · [Live2D 发行许可](https://www.live2d.com/en/sdk/license/)
 
+### D. 桌宠操作与画质
+
+桌宠首次启动默认置顶，记住最后一次选择、位置和大小。按住角色可拖到屏幕任意位置或相邻显示器。滚轮缩放，角色菜单里也有大小滑块和拖动手柄。上限按角色宽、高各不超过所在显示器可用宽、高的四分之一计算。旧版保存过的超大尺寸在下次打开时自动收回。左击头部或右击角色可打开菜单，按 Esc 收起。系统托盘可以找回隐藏或移出视野的角色。Windows 安全桌面、锁屏和独占全屏由系统管理。
+
+桌面分身与 Codex 内的本地面板共用 105 个高清姿势。73 帧来自原生角色与 16 向视线，32 帧来自八组互动。每个姿势有 384×416、960×1040、1920×2080 和 3840×4160 四档。素材由本机 PyTorch 和 Real-ESRGAN AnimeVideo V3 对已有角色超分，透明边缘与脚底位置保留。渲染器按角色的物理像素取最近的一档。Codex 自带浮宠继续使用宿主规定的 192×208 单格。超分方法、精确权重散列和预制结果均在仓库内。[超分构建脚本](tools/build-hd-poses.py) · [全部姿势清单](art/hd/poses.json)
+
+桌宠同时展示最近三项活动。卡片宽度独立于角色大小，每张分两行显示任务名、智能体、阶段与最新工具活动。较长的标题和命令会滚动，鼠标悬停可暂停。点任意任务卡，或打开角色菜单中的「智能体任务」，可查看全部已追踪的会话和换行详情。Codex 优先采用会话索引中的名称；pi 和 Claude 使用各自日志里的会话名与工具事件。隐藏窗口或开启减少动效时可停用滚动。命令中的敏感参数在本机过滤，工具输出与个人任务日志不随仓库发布。
+
 ## 三、上游分别做了什么，Q-PET 融合了什么
 
 这里列出设计来源和对应实现。固定提交、许可证和素材原作者的分项署名见 [CREDITS.md](CREDITS.md)。
@@ -81,7 +93,11 @@ npm --version
 | [Mieksido/surfcore](https://github.com/Mieksido/surfcore) | 让群友 Agent 自主决定是否接话、如何收尾，以衰减记忆、档案和近期意图延续交流 | 本机 OneBot 连接支持观察、潜水、分条、引用与续聊。近期意图可触发 QQ 私聊或桌宠气泡 |
 | [Mieksido/surfpet](https://github.com/Mieksido/surfpet) | SurfCore 的独立桌面分身，支持文字、语音、气泡与主动搭话 | 桌面端可打字、录一句话、修改转写和回复气泡，与 QQ 本人私聊共用本人卡 |
 | [oceanbase/powercontext](https://github.com/oceanbase/powercontext) | 按 Scope 管理会话与记忆，将当前上下文关联到可追溯的证据 | 用本机文件分别保存本人、每个群和模拟群的近期卡及来源消息 ID。全量档案单独留存 |
-| [farion1231/cc-switch](https://github.com/farion1231/cc-switch) | 管理多个 AI 工具的服务商配置，支持读取模型目录和选择模型 | **获取模型列表** 从绑定代理刷新可选项，保留已选模型。安装器自动匹配本机 pi 配置并复用凭据 |
+| [farion1231/cc-switch](https://github.com/farion1231/cc-switch) | 管理多个 AI 工具的服务商配置，支持读取模型目录和选择模型 | 从本机 CC Switch 一键导入 Codex、pi、Claude 的服务配置，按来源切换。后端按已选配置取凭据、刷新模型并测试真实回答 |
+| [MaiBot](https://github.com/Mai-with-u/MaiBot) | 判断回复目标是否明确，在回复和等待之间选择 | 对象含糊时等待，开着的群话题优先接原发言者，用户可调整参与度 |
+| [NoneBot OneBot 适配器](https://github.com/nonebot/adapter-onebot) | 识别回复、提及自己和普通群消息 | 原生数组及 CQ 字符串均可用，分清引用本人、引用他人和单独点名 |
+| [OneBot 11](https://github.com/botuniverse/onebot-11) | 群及私聊消息段、通知、回复和图片 | 接收拍一拍，文本和本地角色贴图分开发送，按回执确认 |
+| [OpenCV](https://github.com/opencv/opencv) 与 [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) | 稠密光流和动漫超分 | 保留原角色，在本机生成 4K 透明纹理与空间插值网格 |
 
 ### 本项目自己完成的部分
 
@@ -94,18 +110,37 @@ npm --version
 | 功能 | 怎么用，数据从哪里来 |
 | --- | --- |
 | 状态与养成 | 读取本机 Codex Session、Tool Call 的状态和 token 计数，可关闭读取。摸头、投喂、每日签到积累经验，解锁四项成就。最近 180 条互动留在成长日记 |
-| 动作与省电 | 打盹、伸懒腰、喝咖啡、记笔记、吃小鱼干、害羞、玩魔方、惊讶。内置 Cubism 模型使用 33 个 ArtMesh、7 个参数与 3 个表情。可设视线跟随、主题和减少动效。可见时最高 24 FPS，减少动效时最高 8 FPS，隐藏时暂停绘制 |
+| 动作与省电 | 打盹、伸懒腰、喝咖啡、记笔记、吃小鱼干、害羞、玩魔方、惊讶。内置 Cubism 模型使用 33 个 ArtMesh、7 个参数与 3 个表情。可设视线跟随、主题和减少动效。每次切换经过 36 步位移插值，含首尾共 37 个姿势采样。常规动作目标 60 FPS，支持实时连按并顺序接续。空闲降频，隐藏时暂停，开启减少动效可关闭过渡 |
 | 记忆与遗忘 | 普通记录的权重约每 3 天减半，明确偏好或事实约每 10 天减半。「遗忘」移除对应近期内容及关联意图。完整档案按事件留存，不回填提示词。本人 QQ 私聊、面板与桌面分身共用本人卡，各个群独立 |
 | QQ 与主动搭话 | 连接经授权的本机 OneBot v11 正向 WebSocket，填入允许的群号及本人 QQ。可回复 0–3 条并引用本群消息。被点名时角色会回应。主动搭话取自本人近期意图，受时段、空闲和冷却约束，可选桌宠或 QQ 本人私聊。模拟群在本机即可使用 |
 | 语音 | Windows 本机识别语音，转写可修改后发送。SAPI 可在互动和任务完成时播报，默认关闭。音量 0–100，默认安静时段 22:00–08:00 |
 | 余额与用量 | 「看余额」「看今日消耗」「看本轮用量」分别生成反馈。账单默认关闭，本机代理默认地址为 `http://127.0.0.1:3020/balance`。面板将服务商金额与会话日志里的 token 计数分别显示 |
 | 常驻 | 关闭 QQ 和主动搭话后，服务连续 15 分钟没有请求就会退出。启用任一功能可以继续后台活动。Windows 登录启动属于当前用户，可在「连接与记忆」单独关闭 |
 
+其他程序也能接入任务卡。向当前用户 Q-PET 数据目录的 activity 子目录写 JSONL 事件，字段为 sessionId、agent、title、phase、tool、timestamp 和可选 command。timestamp 使用带时区的 ISO 8601 时间。录入 working、waiting、completed 或 failed 即可驱动状态切换。
+
+### 复验桌面任务卡
+
+原生窗口测试使用临时目录和合成会话，可重现三种智能体同时工作、第四项进入任务列表、缩放角色后卡片继续完整显示，以及鼠标悬停时暂停滚动的交互。先完成桌面分身安装，然后在仓库根目录运行。
+
+```powershell
+dotnet publish .\panel\QPet.Panel.csproj -c Release -o .\panel\bin\verify
+python .\panel\tests\desktop_window.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\window-test
+```
+
+### 本机实测
+
+在 RTX 3050 Ti Laptop GPU 上，真实 Electron 的 3840×4160 Live2D 画布连续换动作平均为 **54.2 FPS**。三次快速点播各绘制了 **37 个连续姿势采样**。几何验证覆盖全部 **10,920 种有方向的姿势切换**。另提供经 FFmpeg 复核的 4K／60 FPS 样片。消息卡、模型接口和 QQ 分别有独立的验收记录。[测试条件与数据](process/verification.json)
+
+### QQ 对话
+
+在「连接与记忆」填入本机 OneBot 网关、群白名单或本人 QQ。可选择安静、适中、活跃三种参与度，设置每群主动接话间隔，以及是否回应拍一拍、按要求发角色贴图。指定允许主动开口的群后，她只用本群的近期兴趣续聊。本人私聊、其他群和只存档的全量卡分别保存。[设置与模拟验收](SOCIAL.md)
+
 ### 模型、凭据与目录
 
-随库预设 `http://127.0.0.1:8317`，协议 `anthropic-messages`。默认模型是 **glm-5.4**，另有 `kimi-k3.1-pro`、`step-5-preview`、`hy4std`。以后在 **连接与记忆 → 获取模型列表 → 选择模型 → 保存设置** 更换。刷新使用 `GET /v1/models`，只读取元数据。[预设及四个模型的完整参数](profiles/local-pi.json)
+进入 **连接与记忆 → 一键导入 CC Switch 配置 → 使用所选接口**。三个来源的配置一次列出。选定接口后，可直接用原有模型，也可点 **获取模型列表**。选中模型后点 **测试所选模型回答**，启用实时模型并保存，可在对话中使用。首次导入优先采用已有 pi 配置中的 **glm-5.4**。只有你点测试或实际交谈时才请求回答。
 
-安装器优先匹配已有 pi Provider，也支持本机环境变量 `Q_PET_MODEL_KEY`。GitHub 可以保存同名加密 Actions Secret，源码下载只含预设。换电脑时，先在新电脑上运行自己的回环代理并配置本机凭据。当模型服务通过代理连接上游时，模型会收到这次对话的当前范围上下文。[连接、授权群与记忆说明](SOCIAL.md)
+换电脑后，从新电脑的 CC Switch 导入即可。接口凭据在本机后端按所选配置读取。真实对话会把本轮和当前范围内的活动记忆发给所选服务。测试按钮使用固定算术题和空记忆。[连接、授权群与记忆说明](SOCIAL.md)
 
 | 位置 | 内容 |
 | --- | --- |
@@ -126,7 +161,7 @@ npm --version
 | 社交与本机 Agent | 27 项模拟 QQ 与记忆检查。pi 另有 13 项检查（含独立 PATH、登录项和主动搭话），Codex CLI 有 9 项检查 |
 | Live2D | 使用本机官方 Core 检查 33 个姿势、相邻姿势插值和六个独立的动作参数 |
 
-- **分身已打开，模型选项为空。** 先确认本机代理与 pi 配置匹配，再点「获取模型列表」。多套 Provider 指向同一端点时，可按 [手动绑定方法](SOCIAL.md) 指定。
+- **模型选项为空。** 在「连接与记忆」先导入 CC Switch，再选可用接口并点「获取模型列表」。需原客户端登录的条目会显示原因。
 - **只看到精灵图。** 核对本机 Core 授权文件、渲染方式和此窗口的 WebGL 支持。只使用原生浮宠时，宿主直接播放图集。
 - **没有 QQ 回复、语音或账单数值。** 在「连接与记忆」查看网关状态和授权群。在「设置」检查语音总开关、安静时段及账单代理。模型地址与账单地址分别配置。
 

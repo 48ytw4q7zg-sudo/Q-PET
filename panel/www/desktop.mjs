@@ -1,12 +1,13 @@
 // Q-PET desktop avatar renderer. Same-origin API only; no storage of messages.
 import { createStage } from '/renderer.mjs';
+import { bindTaskCards } from '/task-cards.mjs';
 
 const $ = (id) => document.getElementById(id);
 const hostApi = () => window.qPetDesktop || {};
 
 const state = {
   expanded: false,
-  pinned: false,
+  pinned: true,
   snapshot: null,
   lastBubbleId: null,
   voice: 'idle', // idle | recording | processing | review | error
@@ -50,22 +51,26 @@ function setVoice(next, label) {
   $('cancelBtn').hidden = next !== 'recording' && next !== 'processing' && next !== 'review' && next !== 'error';
 }
 
-function setExpandedUI(open) {
+function setExpandedUI(open,kind='chat',notify=true) {
+  showMenu(false);
   state.expanded = open;
   const drawer = $('drawer');
-  drawer.dataset.open = open ? 'true' : 'false';
-  drawer.setAttribute('aria-hidden', open ? 'false' : 'true');
+  const chat=open&&kind==='chat';state.drawerMode=kind;
+  drawer.dataset.open = chat ? 'true' : 'false';
+  drawer.setAttribute('aria-hidden',String(!chat));
+  $('taskDrawer').hidden=!(open&&kind==='tasks');document.body.classList.toggle('expanded',open);
   const btn = $('expandBtn');
   btn.textContent = open ? '收起' : '展开';
   btn.title = open ? '收起' : '展开';
-  if (open) $('utterance').focus();
-  try { if (typeof hostApi().setExpanded === 'function') hostApi().setExpanded(open); } catch (e) { console.warn(e); }
+  if(chat&&notify)$('utterance').focus();
+  if(notify)hostApi().setExpanded?.(open,kind);
 }
 
-function setPinnedUI(pinned) {
+function setPinnedUI(pinned,notify=true) {
   state.pinned = pinned;
   $('pinBtn').setAttribute('aria-pressed', pinned ? 'true' : 'false');
-  try { if (typeof hostApi().setPinned === 'function') hostApi().setPinned(pinned); } catch (e) { console.warn(e); }
+  $('menuPin').setAttribute('aria-pressed',String(pinned));$('menuPin').textContent=pinned?'取消置顶':'保持置顶';
+  if(notify)hostApi().setPinned?.(pinned);
 }
 
 function applySnapshot(snap) {
@@ -73,9 +78,7 @@ function applySnapshot(snap) {
   state.snapshot = snap;
   try { stage.update(snap); } catch (e) { console.warn('stage update failed', e); }
 
-  const line = typeof snap.phaseLine === 'string' ? snap.phaseLine.trim() : '';
-  $('roleBubble').hidden = !line;
-  if (line) setLine('roleText', line);
+  taskCards.update(snap.tasks||[],snap.settings?.reducedMotion);
 
   if (typeof snap.feedback === 'string' && snap.feedback.trim()) {
     if(Array.isArray(snap.conversationLines)&&snap.conversationLines.length){for(const l of snap.conversationLines)addHistory('pet',l.text);}
@@ -131,9 +134,10 @@ async function pollBubble() {
       if (b.id === state.lastBubbleId) return;
       state.lastBubbleId = b.id;
     }
-    if (typeof b.text !== 'string' || !b.text.trim()) return;
+    if (typeof b.text !== 'string' || !b.text.trim() || !Number.isFinite(Date.parse(b.at)) || Date.now()-Date.parse(b.at)>120000) return;
     setLine('miniText', b.text.trim());
     $('miniBubble').hidden = false;
+    clearTimeout(state.dismissBubble);state.dismissBubble=setTimeout(()=>{$('miniBubble').hidden=true;},12000);
   } catch (e) {
     console.warn('bubble poll failed', e);
   }
@@ -201,11 +205,43 @@ function cancelVoice() {
 }
 
 // ---------- events ----------
-$('roleBubble').addEventListener('click', () => {
-  // Clicking the role bubble means "I'm here / reply to me": open text input focused.
-  setExpandedUI(true);
-  $('utterance').focus();
-});
+const petMenu=$('petMenu'), avatar=$('stage');
+let windowState={width:240,pinned:true},pointer=null;
+function showMenu(open){petMenu.hidden=!open;avatar.setAttribute('aria-expanded',String(open));
+  document.body.classList.toggle('menu-open',open);if(open)$('textBtn').focus({preventScroll:true});}
+function hostState(s){if(!s)return;windowState=s;setPinnedUI(s.pinned,false);const slider=$('petWidth');
+  slider.min=s.minWidth;slider.max=s.maxWidth;slider.value=s.width;$('widthLabel').textContent=s.width+' / '+s.maxWidth;
+  slider.title='当前屏幕的上限为 '+s.maxWidth+' 逻辑像素，角色宽和高各不超过可用屏幕的四分之一';
+  const style=document.documentElement.style;
+  for(const [key,v] of Object.entries({avatarX:s.avatarLeft,avatarY:s.avatarTop,avatarW:s.width,avatarH:Math.round(s.width*13/12),cardX:s.cardLeft,cardY:s.cardTop,cardW:s.cardWidth})){
+    if(Number.isFinite(v))style.setProperty('--'+key,v+'px');}
+  if(s.expanded!==state.expanded||s.expanded&&state.drawerMode!==s.drawerMode)setExpandedUI(s.expanded,s.drawerMode||'chat',false);
+}
+const taskCards=bindTaskCards($('taskCards'),$('allTasks'),$('menuTasks'),()=>setExpandedUI(true,'tasks'),n=>hostApi().setTaskCount?.(n));
+$('closeTasks').addEventListener('click',()=>setExpandedUI(false));
+function gestureStart(e,mode){
+  if(e.button!==0||pointer)return;const rect=avatar.getBoundingClientRect();pointer={id:e.pointerId,x:e.screenX,y:e.screenY,mode,moved:false,
+    head:(e.clientY-rect.top)/rect.height<=.48&&(e.clientX-rect.left)/rect.width>.12&&(e.clientX-rect.left)/rect.width<.88};
+  e.currentTarget.setPointerCapture(e.pointerId);hostApi().startPointer?.(mode);
+}
+function gestureMove(e){if(!pointer||pointer.id!==e.pointerId)return;
+  if(Math.hypot(e.screenX-pointer.x,e.screenY-pointer.y)>=4)pointer.moved=true;
+  if(pointer.moved)hostApi().updatePointer?.();}
+function gestureEnd(e){if(!pointer||pointer.id!==e.pointerId)return;
+  const last=pointer;pointer=null;if(last.moved)hostApi().updatePointer?.();hostApi().endPointer?.();
+  if(e.type==='pointerup'&&last.mode==='move'&&!last.moved)showMenu(last.head?petMenu.hidden:false);}
+for(const [el,mode] of [[avatar,'move'],[$('resizeGrip'),'resize']]){
+  el.addEventListener('pointerdown',e=>gestureStart(e,mode));el.addEventListener('pointermove',gestureMove);
+  for(const end of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(end,gestureEnd);
+}
+avatar.addEventListener('contextmenu',e=>{e.preventDefault();showMenu(true);});
+avatar.addEventListener('keydown',e=>{if(['Enter',' ','ContextMenu'].includes(e.key)){e.preventDefault();showMenu(true);}});
+avatar.addEventListener('wheel',e=>{e.preventDefault();hostApi().setSize?.(Math.round(windowState.width*(e.deltaY<0?1.08:1/1.08)));},{passive:false});
+$('petWidth').addEventListener('input',e=>hostApi().setSize?.(Number(e.target.value)));
+$('menuPin').addEventListener('click',()=>setPinnedUI(!state.pinned));
+$('menuSettings').addEventListener('click',()=>{showMenu(false);hostApi().openSettings?.();});
+$('menuPat').addEventListener('click',async()=>{showMenu(false);const r=await postJson('/api/action',{action:'pat'});if(r.ok)applySnapshot(r.data);});
+window.addEventListener('blur',()=>showMenu(false));document.addEventListener('pointerdown',e=>{if(!petMenu.contains(e.target)&&!avatar.contains(e.target))showMenu(false);});
 $('miniReply').addEventListener('click', () => { setExpandedUI(true); $('utterance').focus(); });
 $('miniOpen').addEventListener('click', () => { setExpandedUI(true); $('utterance').focus(); });
 $('miniClose').addEventListener('click', () => { $('miniBubble').hidden = true; });
@@ -232,6 +268,7 @@ $('compose').addEventListener('submit', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  if(!petMenu.hidden){showMenu(false);avatar.focus();return;}
   if (state.voice === 'recording' || state.voice === 'processing') { cancelVoice(); return; }
   if (state.expanded) {
     e.preventDefault();
@@ -248,25 +285,13 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('beforeunload', () => {
   clearTimeout(state.pollTimer);
   clearInterval(state.bubbleTimer);
+  taskCards.dispose();
   try { stage.dispose(); } catch (e) { console.warn(e); }
-});
-
-// Head click = pat. Only the stage (no-drag) triggers; drag strip/handle do not.
-let patTimer = null;
-$('stage').addEventListener('pointerup', () => {
-  clearTimeout(patTimer);
-  patTimer = setTimeout(async () => {
-    try {
-      const r = await postJson('/api/action', { action: 'pat' });
-      if (r.ok && r.data) applySnapshot(r.data);
-    } catch (e) { console.warn('pat failed', e); }
-  }, 150);
 });
 
 // ---------- boot ----------
 setVoice('idle', '录音');
-setExpandedUI(false);
-setPinnedUI(false);
+hostApi().onWindowState?.(hostState);hostApi().getWindowState?.().then(hostState);
 pollState();
 pollBubble();
 schedule();

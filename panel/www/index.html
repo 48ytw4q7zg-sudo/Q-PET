@@ -57,11 +57,15 @@
         <dt>活跃会话</dt><dd id="activeSessions">—</dd>
         <dt>活跃工具</dt><dd id="activeTools">—</dd>
         <dt>工具状态</dt><dd id="lastTool">—</dd>
-        <dt>今日本地 token</dt><dd id="todayTokens">—</dd>
-        <dt>本轮本地 token</dt><dd id="turnTokens">—</dd>
+        <dt>今日本地词元</dt><dd id="todayTokens">—</dd>
+        <dt>本轮本地词元</dt><dd id="turnTokens">—</dd>
         <dt>用量来源</dt><dd id="sourceAvailable">—</dd>
       </dl>
       <p class="hint" id="partialHint" hidden>用量数据不完整，仅显示已收集部分。</p>
+
+      <h2>智能体任务</h2>
+      <ul class="achievements" id="agentTasks" aria-label="本机智能体任务"><li>加载中</li></ul>
+      <p class="hint" id="agentTasksHint" hidden></p>
 
       <h2>账单</h2>
       <dl class="facts">
@@ -69,10 +73,10 @@
         <dt>余额</dt><dd id="balance">—</dd>
         <dt>今日花费</dt><dd id="spentToday">—</dd>
         <dt>上轮费用</dt><dd id="lastTurnCost">—</dd>
-        <dt>上轮服务商 token</dt><dd id="lastTurnTokens">—</dd>
+        <dt>上轮服务商词元</dt><dd id="lastTurnTokens">—</dd>
         <dt>心情</dt><dd id="mood">—</dd>
       </dl>
-      <p class="hint" id="amountsHint">金额已隐藏，可在设置中开启。本地 token 统计不代表服务商计费。</p>
+      <p class="hint" id="amountsHint">金额已隐藏，可在设置中开启。本地词元统计不代表服务商计费。</p>
       <div class="actions billing-actions" aria-label="角色报账"><button type="button" data-action="balance">看余额</button><button type="button" data-action="daily">看今日消耗</button><button type="button" data-action="turn">看本轮用量</button></div>
     </section>
 
@@ -106,7 +110,7 @@
           <label class="row check"><input type="checkbox" name="reducedMotion"><span>减少动效</span></label>
           <label class="row check"><input type="checkbox" name="followPointer"><span>跟随指针</span></label>
           <label class="row check"><input type="checkbox" name="idleGestures"><span>闲置时自发小动作</span></label>
-          <label class="row check"><input type="checkbox" name="watchCodex"><span>感知 Codex 会话状态</span></label>
+          <label class="row check"><input type="checkbox" name="watchCodex"><span>感知本机智能体任务（Codex、pi、Claude）及本地会话词元数</span></label>
         </fieldset>
 
         <fieldset>
@@ -125,7 +129,7 @@
           <label class="row check"><input type="checkbox" name="billingEnabled"><span>启用</span></label>
           <label class="row"><span>端点</span><input type="url" name="billingEndpoint" placeholder="http://127.0.0.1:…" autocomplete="off"></label>
           <label class="row check"><input type="checkbox" name="showAmounts"><span>显示金额</span></label>
-          <p class="hint">token 数来自本地会话统计，服务商费用以账单端点返回为准，二者分开显示。</p>
+          <p class="hint">词元数来自本地会话统计，服务商费用以账单端点返回为准，二者分开显示。</p>
         </fieldset>
 
         <div class="form-actions">
@@ -171,14 +175,31 @@
         </div>
         <div class="row">
           <label class="check"><input type="checkbox" id="social-qq-enabled"> 启用 QQ 连接</label>
+          <label for="qq-group-mode">群聊参与度</label>
+          <select id="qq-group-mode"><option value="quiet">只在被叫到或接续对话时说话</option><option value="balanced">适中，遇到熟悉或面向群里的问题再接话</option><option value="lively">活跃，更多参与群里的提问</option></select>
+          <label for="qq-group-cooldown">主动接话间隔（秒）</label>
+          <input type="number" id="qq-group-cooldown" min="0" max="3600" step="1">
+          <label class="check"><input type="checkbox" id="qq-poke"> 回应点名给我的拍一拍</label>
+          <label class="check"><input type="checkbox" id="qq-stickers"> 被点名要表情时发送角色贴图</label>
+          <label for="qq-proactive-groups">允许冷场时主动开口的群</label>
+          <textarea id="qq-proactive-groups" rows="2" placeholder="可从群白名单中填写，留空则关闭"></textarea>
+          <span class="hint">需启用主动发言。每个群只接续本群的话题，遵守下方的允许时段、空闲与冷却设置。</span>
         </div>
       </fieldset>
 
       <fieldset>
-        <legend>本机 Agent</legend>
+        <legend>本机智能体</legend>
         <p class="note">选择谁来参与对话和主动搭话。保存后从下一次需要回复时生效。</p>
         <div class="row">
-          <label for="social-agent-backend">对话 Agent</label>
+          <label for="cc-provider">接口配置</label>
+          <button type="button" id="cc-import">一键导入 CC Switch 配置</button>
+          <select id="cc-provider" aria-label="已导入的接口"></select>
+          <button type="button" id="cc-choose">使用所选接口</button>
+          <button type="button" id="cc-clear">清空本桌宠的接口配置</button>
+          <span class="hint" id="cc-note" role="status"></span>
+        </div>
+        <div class="field">
+          <label for="social-agent-backend">对话智能体</label>
           <select id="social-agent-backend">
             <option value="proxy">本机代理</option>
             <option value="pi">pi（本机）</option>
@@ -198,6 +219,8 @@
           <label for="social-model-id">模型</label>
           <select id="social-model-id"></select>
           <button type="button" id="social-fetch-models">获取模型列表</button>
+          <button type="button" id="cc-test">测试所选模型回答</button>
+          <span class="hint" id="cc-answer" role="status"></span>
           <span class="hint" id="social-model-note" role="status"></span>
         </div>
         <div class="row">

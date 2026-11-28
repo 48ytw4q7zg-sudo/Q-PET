@@ -9,6 +9,7 @@ public sealed class CodexMonitor : IAsyncDisposable
     private const int SeedFileLimit = 64;
     private const int SliceLimit = 4 * 1024 * 1024;
     private readonly string root;
+    private readonly CodexSessionTitles sessionTitles;
     private readonly TimeProvider time;
     private readonly CancellationTokenSource stop = new();
     private readonly ConcurrentDictionary<string, byte> pending = new(StringComparer.OrdinalIgnoreCase);
@@ -17,15 +18,20 @@ public sealed class CodexMonitor : IAsyncDisposable
     private int needsRescan = 1;
     private bool seedLimited;
     private ActivitySnapshot current = ActivitySnapshot.Empty;
+    private IReadOnlyList<AgentTaskRow> tasks = Array.Empty<AgentTaskRow>();
 
     public CodexMonitor(string root, TimeProvider? time = null)
     {
         this.root = Path.GetFullPath(root);
+        sessionTitles=new(this.root);
         this.time = time ?? TimeProvider.System;
         task = Task.Run(WatchAsync);
     }
 
     public ActivitySnapshot Current => Volatile.Read(ref current);
+
+    // Per-session task rows derived from the same incremental tails; no second Codex-wide scan.
+    internal IReadOnlyList<AgentTaskRow> CurrentTasks => Volatile.Read(ref tasks);
 
     private async Task WatchAsync()
     {
@@ -85,6 +91,8 @@ public sealed class CodexMonitor : IAsyncDisposable
                 }
                 Volatile.Write(ref current, Describe(now, available, seedLimited || pending.Count != 0,
                     active.Values.Select(tail => tail.Session)));
+                sessionTitles.Refresh(now);
+                Volatile.Write(ref tasks, DescribeTasks(now, active));
             }
             while (await timer.WaitForNextTickAsync(stop.Token));
         }
@@ -195,6 +203,31 @@ public sealed class CodexMonitor : IAsyncDisposable
         await stop.CancelAsync();
         await task;
         stop.Dispose();
+    }
+
+    private const int TaskLimit = 64;
+
+    private IReadOnlyList<AgentTaskRow> DescribeTasks(DateTimeOffset now, Dictionary<string, RolloutTail> active)
+    {
+        var rows = new List<AgentTaskRow>();
+        foreach (var (path, tail) in active)
+        {
+            var session = tail.Session;
+            var phase = session.Status(now);
+            if (phase == AgentPhase.Idle)
+                continue;
+            rows.Add(new AgentTaskRow("codex:" + TaskText.PublicId(Path.GetFileName(path)), "codex",
+                sessionTitles.Get(path)??session.TitleCandidate??TaskText.Generic,TaskText.PhaseOf(phase, session.Tool),
+                session.Tool, session.LastSeen,session.Detail));
+        }
+        rows.Sort((a, b) =>
+        {
+            int order = TaskText.Priority(b.Phase).CompareTo(TaskText.Priority(a.Phase));
+            return order != 0 ? order : b.UpdatedAt.CompareTo(a.UpdatedAt);
+        });
+        if (rows.Count > TaskLimit)
+            rows.RemoveRange(TaskLimit, rows.Count - TaskLimit);
+        return rows;
     }
 
     private sealed class RolloutTail(SessionActivity session)

@@ -7,15 +7,8 @@
 </head>
 <body>
   <div id="app">
-    <div class="drag-strip" aria-hidden="true"></div>
-    <div class="drag-handle" title="按住拖动窗口">拖动</div>
-
-    <div id="stage" class="stage" aria-label="桌面宠物"></div>
-
-    <button id="roleBubble" class="role-bubble" type="button" hidden>
-      <span id="roleText"></span>
-      <span class="hint">点一下回我一句</span>
-    </button>
+    <div id="taskCards" aria-live="polite"></div>
+    <div id="stage" class="stage" tabindex="0" role="button" aria-label="Q-PET，点击头部打开菜单，按住角色拖动" aria-haspopup="dialog" aria-expanded="false"></div>
 
     <div id="miniBubble" class="mini-bubble" role="status" hidden>
       <span id="miniText" class="text"></span>
@@ -27,6 +20,10 @@
     </div>
 
     <div id="status" class="status" aria-live="polite"></div>
+    <section id="taskDrawer" class="task-drawer" aria-label="全部智能体任务" hidden>
+      <header><h1>智能体任务</h1><button id="closeTasks" type="button">收起</button></header>
+      <div id="allTasks"></div>
+    </section>
 
     <section id="drawer" class="drawer" data-open="false" aria-label="对话面板" aria-hidden="true">
       <div class="head">
@@ -53,12 +50,19 @@
       <div id="meta" class="meta"></div>
     </section>
 
-    <div class="dock">
+    <section id="petMenu" class="pet-menu" role="dialog" aria-label="角色菜单" hidden>
       <button id="textBtn" type="button" title="文字输入">文字</button>
       <button id="micDockBtn" type="button" title="开始录音">麦克风</button>
-      <button id="expandBtn" type="button" title="展开">展开</button>
+      <button id="expandBtn" type="button" title="对话面板">对话面板</button>
+      <button id="menuPat" type="button">摸头</button>
+      <button id="menuSettings" type="button">设置</button>
+      <button id="menuTasks" type="button">智能体任务</button>
+      <button id="menuPin" type="button" aria-pressed="true">保持置顶</button>
+      <label for="petWidth">角色大小 <output id="widthLabel"></output></label>
+      <input type="range" id="petWidth" min="64" max="240" step="1" value="120" title="最大占当前屏幕可用宽、高的四分之一">
+      <button id="resizeGrip" type="button" title="按住拖动以调整大小">拖动缩放</button>
       <button id="hideBtn" type="button" title="暂时隐藏">隐藏</button>
-    </div>
+    </section>
   </div>
   <script type="module" src="/desktop.mjs"></script>
 </body>

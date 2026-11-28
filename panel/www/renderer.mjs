@@ -1,3 +1,4 @@
+import {createHdStage} from '/hd-stage.mjs';
 const gestures = ['doze', 'stretch', 'coffee', 'inspect', 'snack', 'blush', 'cube', 'surprise'];
 const names = {pat:'blush', feed:'snack', checkin:'stretch', working:'inspect', waiting:'coffee', completed:'blush', failed:'surprise'};
 const rows = {idle:[0,6],working:[7,6],waiting:[6,6],completed:[8,6],failed:[5,8]};
@@ -17,6 +18,44 @@ function loadScript(path) {
 }
 
 export function createStage(mount) {
+  let child,mode='',revision='',epoch=0,lastSnapshot=null,visible=true;
+  const show=()=>child?.visible?.(visible&&!document.hidden);
+  const observer=new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;show();});
+  observer.observe(mount);document.addEventListener('visibilitychange',show);
+  function update(snap){
+    lastSnapshot=snap;
+    const useCore=snap.settings?.renderer==='live2d'&&snap.live2dReady;
+    const next=useCore&&!snap.builtInModel?'imported':'hd';
+    if(next!==mode){epoch++;child?.dispose();mount.replaceChildren();mode=next;revision='';
+      if(next==='imported')child=createImportedStage(mount);
+      else{const canvas=document.createElement('canvas');canvas.style.cssText='display:block;width:100%;height:100%;pointer-events:none';
+        mount.append(canvas);
+        // createHdStage drops a failed WebGL setup and continues on a clean 2D canvas, so the
+        // panel always keeps a live stage instead of an undefined child.
+        child=createHdStage(mount,canvas);mount.dataset.renderer='sprite';delete mount.dataset.modelReady;show();}}
+    if(next==='imported'){child.update(snap);return;}
+    child.snapshot(snap);
+    const wanted=useCore?String(snap.modelRevision||'built-in'):'';
+    if(!wanted&&revision){epoch++;child.dispose();mode='';child=null;update(snap);return;}
+    if(wanted&&revision!==wanted){
+      revision=wanted;const token=++epoch;
+      (async()=>{await loadScript('/vendor/live2dcubismcore.min.js?v='+encodeURIComponent(wanted));
+        const res=await fetch('/live/q-pet.moc3?v='+encodeURIComponent(wanted));if(!res.ok)throw new Error('角色加载失败。');
+        const bytes=await res.arrayBuffer();
+        // A newer revision, a mode change or dispose() supersedes this attempt; the stage also
+        // rejects a stale generation, so the model already drawing is never replaced by an old one.
+        if(token!==epoch||!child)return;
+        if(await child.useCore(window.Live2DCubismCore,bytes)&&token===epoch){mount.dataset.renderer='live2d';mount.dataset.modelReady='true';}
+      })().catch(()=>{if(token===epoch){mount.dataset.renderer='sprite';delete mount.dataset.modelReady;}});
+    }
+  }
+  function recover(){if(!lastSnapshot)return;child?.dispose();child=null;mode='';epoch++;update(lastSnapshot);}
+  mount.addEventListener('qpet-render-recover',recover);
+  return {update,play(a){child?.play(mode==='hd'?(names[a]||a):a);},dispose(){epoch++;child?.dispose();observer.disconnect();
+    mount.removeEventListener('qpet-render-recover',recover);document.removeEventListener('visibilitychange',show);}};
+}
+
+function createImportedStage(mount) {
   const sprite = document.createElement('canvas');
   sprite.width=192; sprite.height=208;
   const ctx=sprite.getContext('2d');
@@ -63,7 +102,7 @@ export function createStage(mount) {
   }
   function stopLive(){
     if(!live)return;
-    live.app.stop();live.app.destroy(true,{children:true,texture:true,baseTexture:true});live=null;
+    live.resize?.disconnect();live.app.stop();live.app.destroy(true,{children:true,texture:true,baseTexture:true});live=null;
     sprite.hidden=false;lastFrame='';
   }
   async function mountModel(snapshot,token){
@@ -76,7 +115,7 @@ export function createStage(mount) {
     sdk.config.sound=false;
     const canvas=document.createElement('canvas');
     const app=new P.Application({view:canvas,width:240,height:260,backgroundAlpha:0,antialias:true,autoDensity:true,
-      resolution:Math.min(window.devicePixelRatio||1,1.5),autoStart:false,sharedTicker:false,powerPreference:'low-power'});
+      resolution:window.devicePixelRatio||1,autoStart:false,sharedTicker:false,powerPreference:'low-power'});
     canvas.style.width='100%';canvas.style.height='100%';
     let model;
     try{
@@ -122,10 +161,14 @@ export function createStage(mount) {
         }
         model.update(app.ticker.deltaMS);
       });
-      app.ticker.maxFPS=settings.reducedMotion?8:24;
+      app.ticker.maxFPS=settings.reducedMotion?8:60;
       model.update(0);app.render();
       mount.insertBefore(canvas,message);sprite.hidden=true;clearTimeout(spriteTimer);
-      live={app,model};mount.dataset.renderer='live2d';mount.dataset.modelReady='true';message.textContent='';
+      const originalW=model.width/model.scale.x,originalH=model.height/model.scale.y;
+      const resize=new ResizeObserver(()=>{const box=mount.getBoundingClientRect(),w=Math.max(1,box.width),h=Math.max(1,box.height);
+        app.renderer.resolution=window.devicePixelRatio||1;app.renderer.resize(w,h);canvas.style.width='100%';canvas.style.height='100%';
+        model.scale.set(.96*Math.min(w/originalW,h/originalH));model.position.set(w/2,h/2);});
+      resize.observe(mount);live={app,model,resize};mount.dataset.renderer='live2d';mount.dataset.modelReady='true';message.textContent='';
       if(showing())app.start();
     }catch(error){if(model&&!model.destroyed)model.destroy();app.destroy(true);throw error;}
   }
@@ -144,7 +187,7 @@ export function createStage(mount) {
       if(key!==liveKey){liveKey=key;const token=++generation;stopLive();mount.dataset.renderer='sprite';delete mount.dataset.modelReady;
         message.textContent='';if(key!=='sprite') void mountModel(snap,token).catch(()=>{if(token===generation){message.textContent='模型未载入，已显示图集。';paint();}});
       }
-      if(live)live.app.ticker.maxFPS=settings.reducedMotion?8:24;
+      if(live)live.app.ticker.maxFPS=settings.reducedMotion?8:60;
       paint();
     },
     play(action){const gesture=names[action]||action;if(!gestures.includes(gesture))return;

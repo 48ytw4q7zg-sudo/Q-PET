@@ -1,0 +1,22 @@
+{
+  "s-0-0": {
+    "premultipliedMAE": 2.77,
+    "straightMAE": 77.88,
+    "edgeSamples": 54120
+  },
+  "g-2-1": {
+    "premultipliedMAE": 3.37,
+    "straightMAE": 19.68,
+    "edgeSamples": 22169
+  },
+  "g-6-1": {
+    "premultipliedMAE": 2.46,
+    "straightMAE": 10.77,
+    "edgeSamples": 19247
+  },
+  "s-10-7": {
+    "premultipliedMAE": 2.94,
+    "straightMAE": 77.77,
+    "edgeSamples": 47972
+  }
+}

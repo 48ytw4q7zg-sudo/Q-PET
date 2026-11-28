@@ -10,6 +10,11 @@ internal sealed record SocialSettings
     public string Gateway {get;init;}="ws://127.0.0.1:6700/";
     public string OwnerQq {get;init;}="";
     public string[] Groups {get;init;}=[];
+    public string QqGroupMode {get;init;}="balanced";
+    public int QqGroupCooldownSeconds {get;init;}=90;
+    public bool QqPoke {get;init;}=true;
+    public bool QqStickers {get;init;}
+    public string[] ProactiveGroups {get;init;}=[];
     public bool ModelEnabled {get;init;}
     public string AgentBackend {get;init;}="proxy";
     public string ModelId {get;init;}="";
@@ -37,7 +42,13 @@ internal sealed class SocialEngine : IAsyncDisposable
     private volatile string modelStatus="就绪";
     private volatile string lastRoute="";
     private long ownerChanges;
-    private sealed record Delivery(Dictionary<string,List<string>> Sent,PetBubble? LastBubble,DateTimeOffset? LastProactive,Dictionary<string,DateTimeOffset> OpenRound);
+    private sealed record Delivery(Dictionary<string,List<string>> Sent,PetBubble? LastBubble,DateTimeOffset? LastProactive,Dictionary<string,DateTimeOffset> OpenRound){
+        public Dictionary<string,string> RoundSpeakers{get;init;}=new();
+        public Dictionary<string,DateTimeOffset> LastInterjection{get;init;}=new();
+        public Dictionary<string,DateTimeOffset> LastGroupShare{get;init;}=new();
+    }
+    private readonly ConcurrentDictionary<string,QPet.Core.AgentTaskRow> liveTurns=new();
+    internal IEnumerable<QPet.Core.AgentTaskRow> AgentTasks=>liveTurns.Values.Where(t=>t.Phase=="running"||DateTimeOffset.UtcNow-t.UpdatedAt<TimeSpan.FromSeconds(25));
     private Delivery delivery;
     internal bool RequiresResidency=>config.QqEnabled || config.ProactiveEnabled;
     internal SocialSettings Settings=>config;
@@ -50,7 +61,7 @@ internal sealed class SocialEngine : IAsyncDisposable
         config=Load("settings.json",new SocialSettings{ModelEnabled=catalog.Available,ModelId=catalog.DefaultModel});
         Validate(config,catalog,loading:true);
         delivery=Load("delivery.json",new Delivery(new(),null,null,new()));
-        qq=new(()=>config,(m,ct)=>DecideAsync(m,false,ct,fromQq:true),WasSelf,RememberSent);
+        qq=new(()=>config,(m,ct)=>DecideAsync(m,false,ct,fromQq:true),WasSelf,RememberSent,CommitRound);
     }
 
     private T Load<T>(string name,T fallback)
@@ -67,6 +78,9 @@ internal sealed class SocialEngine : IAsyncDisposable
     private static void Validate(SocialSettings c,ModelCatalog catalog,bool loading=false)
     {
         if(c.AgentBackend is not ("proxy" or "pi" or "codex"))throw new ArgumentException("请选择有效的本机 Agent。");
+        if(c.QqGroupMode is not ("quiet" or "balanced" or "lively")||c.QqGroupCooldownSeconds is <0 or >3600||
+            c.ProactiveGroups is null||c.ProactiveGroups.Length>32||c.ProactiveGroups.Any(g=>c.Groups==null||!c.Groups.Contains(g)))
+            throw new ArgumentException("群聊参与度或冷却设置无效；主动群聊只能选已授权的群。");
         if(!QqBridge.ValidEndpoint(c.Gateway)||c.Groups is null||c.Groups.Length>32||c.Groups.Any(g=>!QqBridge.AccountId(g))||
             c.OwnerQq is null||c.OwnerQq.Length>0&&!QqBridge.AccountId(c.OwnerQq)||c.QqEnabled&&c.OwnerQq.Length==0&&c.Groups.Length==0)
             throw new ArgumentException("请使用本机 OneBot WebSocket，并指定授权群或本人 QQ。");
@@ -108,6 +122,28 @@ internal sealed class SocialEngine : IAsyncDisposable
     }
     internal PetBubble? Bubble(){lock(meta)return delivery.LastBubble;}
     internal Task<(int Count,ModelCatalog Catalog)> RefreshModelsAsync(CancellationToken ct)=>models.RefreshDirectoryAsync(ct);
+    internal object Providers()=>models.SwitchState();
+    internal async Task<object> ImportProvidersAsync(CancellationToken ct){
+        await models.ImportSwitchAsync(ct);lock(meta){AlignSelection(models.Describe());return models.SwitchState();}
+    }
+    private void AlignSelection(ModelCatalog catalog){
+        var next=config with{ModelId=catalog.Models.Contains(config.ModelId)?config.ModelId:catalog.DefaultModel,
+            ModelEnabled=config.ModelEnabled&&catalog.Available&&catalog.Models.Length>0};
+        if(next!=config){Save("settings.json",next);config=next;}
+    }
+    internal object SelectProvider(string key){
+        lock(meta){var catalog=models.SelectSwitch(key);AlignSelection(catalog);return models.SwitchState();}
+    }
+    internal object ClearProviders(){
+        lock(meta){models.ClearSwitch();AlignSelection(models.Describe());modelStatus="尚未导入接口";return models.SwitchState();}
+    }
+    internal async Task<object> TestProviderAsync(string id,CancellationToken ct){
+        if(!models.Describe().Models.Contains(id,StringComparer.Ordinal))throw new ArgumentException("请选择已导入的模型。");
+        var backend=config.AgentBackend;
+        var (plan,status)=await RunModelAsync(new("diagnostic","1","测试","三加四等于几？请直接给出数字。",true,true,false,false,null,DateTimeOffset.UtcNow),
+            new([],[],null,[],null),id,384,ct,backend);
+        return new{ok=plan?.Lines.Count>0,model=id,backend,status,reply=plan==null?"":string.Join(" ",plan.Lines.Select(l=>l.Text))};
+    }
     private string AllowedScope(string? scope)=>scope is null or "" or "owner"?Owner:scope=="simulation"||config.Groups.Any(g=>scope=="qq-group:"+g)?scope:throw new ArgumentException("请选择当前授权的记忆范围。");
     internal bool Forget(string id,string? scope=null)
     {
@@ -124,6 +160,17 @@ internal sealed class SocialEngine : IAsyncDisposable
     internal Task<SocialPlan> SimulateAsync(string text,bool addressed,bool quoteOther,CancellationToken ct)=>
         DecideAsync(new("simulation","sim-"+Guid.NewGuid().ToString("N"),"模拟群友",text,false,addressed,false,quoteOther,quoteOther?"another":null,DateTimeOffset.UtcNow),true,ct);
 
+    private async Task<(SocialPlan? Plan,string Status)> RunModelAsync(Incoming m,MemorySnapshot card,string id,int budget,CancellationToken ct,string backend,bool proactive=false){
+        var source=backend=="proxy"?"Q-PET":backend;
+        var key=source+":"+Guid.NewGuid().ToString("N");
+        foreach(var old in liveTurns.Where(p=>p.Value.Phase!="running"&&DateTimeOffset.UtcNow-p.Value.UpdatedAt>=TimeSpan.FromSeconds(25)))liveTurns.TryRemove(old.Key,out _);
+        var title=m.Scope=="diagnostic"?"测试模型连接":proactive?"主动聊起近期话题":m.Scope.StartsWith("qq-group:")?"回复群聊":"和桌宠对话";
+        var row=new QPet.Core.AgentTaskRow(key,source,title,"running",null,DateTimeOffset.UtcNow,"正在等待 "+id+" 回答");liveTurns[key]=row;
+        var ok=false;
+        try{var r=await models.DecideAsync(m,card,id,budget,ct,backend,proactive);ok=r.Plan!=null;return r;}
+        finally{liveTurns[key]=row with{Phase=ok?"completed":"failed",Detail=ok?"模型已回答":"模型没有完成本轮",UpdatedAt=DateTimeOffset.UtcNow};}
+    }
+
     private async Task<SocialPlan> DecideAsync(Incoming incoming,bool forceOffline,CancellationToken ct,bool fromQq=false)
     {
         var queue=queues.GetOrAdd(incoming.Scope,_=>new(1,1));await queue.WaitAsync(ct);
@@ -131,9 +178,14 @@ internal sealed class SocialEngine : IAsyncDisposable
             var now=DateTimeOffset.UtcNow;var before=memory.Snapshot(incoming.Scope,now);
             var clean=CompanionMemory.Sanitize(incoming.Text);var m=incoming with{Text=clean};
             var named=m.Addressed||m.ReplyToSelf||m.Text.Contains("小鲸鱼",StringComparison.Ordinal)||m.Text.Contains("Q-PET",StringComparison.OrdinalIgnoreCase)||m.Text.Contains("D指导",StringComparison.OrdinalIgnoreCase)||m.Text.Contains("DeepSeek",StringComparison.OrdinalIgnoreCase);
-            bool ongoing;lock(meta)ongoing=delivery.OpenRound.TryGetValue(m.Scope,out var until)&&until>=now;
-            bool groupTopic=m.Text.Contains("有人知道",StringComparison.Ordinal)||m.Text.Contains("谁也",StringComparison.Ordinal)||m.Text.Contains("想弄明白",StringComparison.Ordinal);
-            bool watch=m.Direct||named||(!m.QuotesOther && (ongoing||groupTopic));
+            if((named||m.Poke)&&clean.Length==0){clean=m.Poke?"[拍了拍你]":"[点名]";m=m with{Text=clean};}
+            var cfg=config;bool ongoing,cooled;
+            lock(meta){ongoing=delivery.OpenRound.TryGetValue(m.Scope,out var until)&&until>=now&&
+                (!delivery.RoundSpeakers.TryGetValue(m.Scope,out var speaker)||speaker==m.Speaker);
+                cooled=!delivery.LastInterjection.TryGetValue(m.Scope,out var last)||now-last>=TimeSpan.FromSeconds(cfg.QqGroupCooldownSeconds);}
+            bool groupTopic=GroupOpportunity(m.Text,before,cfg.QqGroupMode);
+            bool watch=m.Direct||named||m.Poke||(!m.QuotesOther&&!m.MentionsOther&&(ongoing||groupTopic&&cooled));
+            if(m.Poke&&!cfg.QqPoke)watch=false;
             if(clean.Length==0||clean=="[敏感内容已省略]")watch=false;
             bool forgetRequest=watch && (m.Direct || m.Speaker==config.OwnerQq) && (clean.StartsWith("忘掉",StringComparison.Ordinal)||clean.StartsWith("忘记",StringComparison.Ordinal));
             if(memory.HasEvent(m.Scope,m.Id))return new(false,[],true,null,"idle","silent");
@@ -147,7 +199,7 @@ internal sealed class SocialEngine : IAsyncDisposable
             SocialPlan? result=null;
             try{
                 var current=config;
-                if(!forceOffline&&current.ModelEnabled){var response=await models.DecideAsync(m,before,current.ModelId,384,ct,current.AgentBackend);result=response.Plan;modelStatus=response.Status;}
+                if(!forceOffline&&current.ModelEnabled){var response=await RunModelAsync(m,before,current.ModelId,384,ct,current.AgentBackend);result=response.Plan;modelStatus=response.Status;}
                 else if(!forceOffline)modelStatus="本地角色规则已处理本轮。";
                 if(result is null)result=LocalReply(m,before,named,ongoing,groupTopic);
                 else if((m.Direct||named)&&result.Lines.Count==0){
@@ -161,15 +213,38 @@ internal sealed class SocialEngine : IAsyncDisposable
             if(!result.Watched)return new(false,[],true,null,"idle",result.Route);
             if(fromQq && !m.Direct && m.ReplyToSelf && result.Lines.Count>0 && result.Lines[0].ReplyTo is null)
                 result=result with {Lines=[result.Lines[0] with {ReplyTo=m.Id},..result.Lines.Skip(1)]};
-            if(result.EndRound)memory.SetCue(m.Scope,result.NextCue,now);
-            lock(meta){if(result.EndRound)delivery.OpenRound.Remove(m.Scope);else delivery.OpenRound[m.Scope]=now.AddMinutes(3);Save("delivery.json",delivery);}
+            if(fromQq&&cfg.QqStickers&&(named||m.Direct)&&result.Lines.Count>0&&
+                new[]{"发个表情","来张表情","来个表情","发张表情","发个贴纸"}.Any(clean.Contains))
+                result=result with{Sticker=result.Gesture=="idle"?"blush":result.Gesture};
+            if(!fromQq)CommitRound(m,result);
             if(!fromQq)for(int i=0;i<result.Lines.Count;i++)memory.Record(m.Scope,"out:"+m.Id+":"+i,"Q-PET",result.Lines[i].Text,true,now,true);
             return result;
         }finally{queue.Release();}
     }
 
+    private void CommitRound(Incoming m,SocialPlan plan){
+        var now=DateTimeOffset.UtcNow;
+        if(plan.EndRound)memory.SetCue(m.Scope,plan.NextCue,now);
+        lock(meta){
+            if(plan.EndRound){delivery.OpenRound.Remove(m.Scope);delivery.RoundSpeakers.Remove(m.Scope);}
+            else{delivery.OpenRound[m.Scope]=now.AddMinutes(3);delivery.RoundSpeakers[m.Scope]=m.Speaker;}
+            if(!m.Direct&&!m.Addressed&&!m.ReplyToSelf&&!m.Poke&&plan.Lines.Count>0)delivery.LastInterjection[m.Scope]=now;
+            Save("delivery.json",delivery);
+        }
+    }
+    private static bool GroupOpportunity(string text,MemorySnapshot history,string mode){
+        if(mode=="quiet")return false;
+        if(new[]{"有人知道","有人遇到","谁知道","想弄明白","谁也","大伙有","大家有","谁有空"}.Any(text.Contains))return true;
+        var asks=text.Contains('？')||text.Contains('?');
+        if(!asks)return false;
+        if(mode=="lively"&&text.Length>=5)return true;
+        return history.Card.Take(6).Any(n=>Enumerable.Range(0,Math.Max(0,Math.Min(n.Text.Length,80)-3))
+            .Any(i=>text.Contains(n.Text.Substring(i,4),StringComparison.Ordinal)));
+    }
     private SocialPlan LocalReply(Incoming m,MemorySnapshot memoryCard,bool named,bool ongoing,bool groupTopic)
     {
+        if(m.Poke)return new(true,[new("嗯？戳我干嘛")],true,null,"surprise","offline");
+        if(m.Text=="[点名]")return new(true,[new("在，怎么了")],false,null,"inspect","offline");
         if(!m.Direct&&!named&&!ongoing&&!groupTopic)return new(true,[],true,null,"idle","offline");
         if(!m.Direct&&!named&&ongoing&&m.Text.Trim() is "嗯" or "好" or "哈哈" or "收到")return new(true,[],true,"等对方下次接着说","idle","offline");
         if(m.Text.Contains("先到这")||m.Text.Contains("回头聊")||m.Text.Contains("明天再聊"))return new(true,[new("行，回头接着聊")],true,"接着问："+Clip(m.Text,48),"doze","offline");
@@ -194,6 +269,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     {
         var c=config;if(!c.ProactiveEnabled || c.Channel=="qq"&&!qq.Ready)return;
         if(!InProactiveWindow(c,now))return;
+        if(c.QqEnabled&&qq.Ready&&c.ProactiveGroups.Length>0)await ShareGroupIntentAsync(c,now,ct);
         lock(meta)if(delivery.LastProactive is { } prior&&now-prior<TimeSpan.FromMinutes(c.CooldownMinutes))return;
         var ownerRevision=Interlocked.Read(ref ownerChanges);
         var card=memory.Snapshot(Owner,now);var intent=card.Intents.FirstOrDefault();
@@ -203,7 +279,7 @@ internal sealed class SocialEngine : IAsyncDisposable
         string text=IntentionText(intent);
         if(c.ModelEnabled){
             var prompt=new Incoming(Owner,"intent-"+intent.Id,"Q-PET",intent.Text,true,false,false,false,null,now);
-            var answer=await models.DecideAsync(prompt,card,c.ModelId,192,ct,c.AgentBackend,proactive:true);
+            var answer=await RunModelAsync(prompt,card,c.ModelId,192,ct,c.AgentBackend,proactive:true);
             modelStatus=answer.Status;
             if(answer.Plan is { } plan){
                 lastRoute=plan.Route=="model"?"proxy":plan.Route;
@@ -213,9 +289,30 @@ internal sealed class SocialEngine : IAsyncDisposable
         }
         if(config!=c || ownerRevision!=Interlocked.Read(ref ownerChanges) || !InProactiveWindow(c,DateTimeOffset.UtcNow) || c.Channel=="qq"&&!qq.Ready)return;
         var bubble=new PetBubble(Guid.NewGuid().ToString("N"),text,now);
+        if(c.Channel=="qq"&&!await qq.SendLineAsync(Owner,new(text),ct)){modelStatus="主动私聊未获网关确认";return;}
         lock(meta){delivery=delivery with{LastProactive=now,LastBubble=c.Channel=="desktop"?bubble:delivery.LastBubble};Save("delivery.json",delivery);}
-        if(c.Channel=="qq"){await qq.SendLineAsync(Owner,new(text),ct);return;}
+        if(c.Channel=="qq")return;
         memory.Record(Owner,"proactive:"+bubble.Id,"Q-PET",text,true,now,true);
+    }
+    private async Task ShareGroupIntentAsync(SocialSettings c,DateTimeOffset now,CancellationToken ct){
+        foreach(var group in c.ProactiveGroups.Distinct()){
+            if(!c.Groups.Contains(group))continue;var scope="qq-group:"+group;
+            lock(meta){if(delivery.LastGroupShare.TryGetValue(scope,out var last)&&now-last<TimeSpan.FromMinutes(c.CooldownMinutes))continue;
+                if(delivery.OpenRound.TryGetValue(scope,out var open)&&open>=now)continue;}
+            var card=memory.Snapshot(scope,now);var intent=card.Intents.FirstOrDefault();
+            if(intent==null||card.LastInteraction is not {} at||now-at<TimeSpan.FromMinutes(c.IdleMinutes))continue;
+            if(!memory.MarkIntentUsed(scope,intent.Id,now))continue;
+            var line=IntentionText(intent);
+            if(c.ModelEnabled){
+                var m=new Incoming(scope,"intent-"+intent.Id,"Q-PET",intent.Text,false,false,false,false,null,now);
+                var response=await RunModelAsync(m,card,c.ModelId,192,ct,c.AgentBackend,true);
+                if(response.Plan is {} plan){if(!plan.Watched||plan.Lines.Count==0)return;line=plan.Lines[0].Text;}
+            }
+            if(config!=c||!qq.Ready||!InProactiveWindow(c,DateTimeOffset.UtcNow)||memory.Snapshot(scope,DateTimeOffset.UtcNow).LastInteraction!=at)return;
+            if(!await qq.SendLineAsync(scope,new(line),ct)){modelStatus="主动群消息未获网关确认";return;}
+            lock(meta){delivery.LastGroupShare[scope]=now;delivery.OpenRound[scope]=now.AddMinutes(3);delivery.RoundSpeakers.Remove(scope);Save("delivery.json",delivery);}
+            return;
+        }
     }
     public async ValueTask DisposeAsync(){await qq.DisposeAsync();models.Dispose();foreach(var gate in queues.Values)gate.Dispose();}
 }

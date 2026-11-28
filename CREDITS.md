@@ -34,3 +34,17 @@ DeepSeek-Pet 将参考角色设计署名给 **@ZipZipPipe**，将原版 dsh-pet 
 - Live2D Cubism Core 为用户另行取得的官方文件，按其 SDK 条款使用。本机开发验证使用了官方 Core，Hiyori 样例另用于兼容性测试。分发本项目时应按角色、SDK 及各组件自己的授权处理。 [官方 SDK](https://www.live2d.com/en/sdk/download/web/) · [Live2D 发行许可](https://www.live2d.com/en/sdk/license/) · [Hiyori 样例许可](https://github.com/Live2D/CubismWebSamples/blob/b1de66b0b1f1cb881d95fb6158622aeb6a2827bd/LICENSE.md)
 - 语音由用户电脑的 Windows SAPI 音色实时合成。仓库不含录音或音色包，也没有可转授的语音商用或再分发许可。对外分发或商用合成音频须取得所用音色允许该用途的授权。 [Microsoft SAPI](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ms723602(v=vs.85))
 - Electron 使用官方 `45.5.0` 发行版及其随附的第三方声明。OneBot 的群消息按 v11 消息段发送，文中提到的 SurfCore 配套服务与第三方 QQ 登录器均由各自作者维护。 [Electron 发行版](https://github.com/electron/electron/releases/tag/v45.5.0) · [OneBot v11 协议](https://11.onebot.dev/)
+
+## 高清姿势与桌面渲染
+
+Q-PET 使用 Real-ESRGAN AnimeVideo V3 离线处理自有姿势。推理网络对应 Real-ESRGAN 提交 `a4abfb2979a7bbff3f69f58f58ae324608821e27` 的 SRVGGNetCompact，权重来自官方 v0.2.5.0 发布，SHA-256 为 `b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d`。运行桌宠使用预制的透明 WebP。BSD-3-Clause 授权文本随源码提供，角色素材沿用本文件上方的署名和使用范围。[模型与发行记录](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) · [上游许可证](sources/Real-ESRGAN-LICENSE.txt)
+
+## QQ 与动作流程参考（2026-11-29）
+
+| 上游 | 核对的实现 | Q-PET 中的应用 |
+| --- | --- | --- |
+| [SurfCore 收尾规划](https://github.com/Mieksido/surfcore/blob/0ce8580048d3dddb21860114edb8b115d5d79d1e/src/action-planner.js) | 区分发送结果与结束一轮的决定 | 分条消息经网关确认后再保存续聊线索，各群独立处理 |
+| [MaiBot 焦点决策](https://github.com/Mai-with-u/MaiBot/blob/edf42446f123149c57fc79765dd5a8b004b8524c/prompts/en-US/instructions/planner/focus/planner_action_judge_focus.prompt) | 用会话来源约束回复目标，目标不清楚时等待 | 同群说话人、点名与引用决定本轮是否加入，本人和群记忆各自取用 |
+| [NoneBot OneBot 11](https://github.com/nonebot/adapter-onebot/blob/8e0d1145a7106f0c4e2b383e39e5bcf1dfd1d86d/nonebot/adapters/onebot/v11/bot.py) | 回复与提及识别 | 同群已确认发送的消息可识别为引用自己，数组和 CQ 码分别处理 |
+| [OneBot 通知规范](https://github.com/botuniverse/onebot-11/blob/d4456ee706f9ada9c2dfde56a2bcfc69752600e4/event/notice.md) · [消息段规范](https://github.com/botuniverse/onebot-11/blob/d4456ee706f9ada9c2dfde56a2bcfc69752600e4/message/segment.md) | 拍一拍事件、回复与图片消息段 | 核对账号与目标，八张本地角色贴图可单独发送 |
+| [OpenCV DIS 光流](https://docs.opencv.org/4.x/de/d4f/classcv_1_1DISOpticalFlow.html) | 稠密位移场估算 | 离线双向追踪原稿，检查每对姿势过渡中的三角形，驱动 4K 中间帧 |
