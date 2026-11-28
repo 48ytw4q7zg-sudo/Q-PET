@@ -14,6 +14,7 @@ internal static class Program
 {
     private static readonly string DataDirectory = Path.GetFullPath(Environment.GetEnvironmentVariable("Q_PET_DATA_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Q-PET"));
     private static readonly string AppDirectory = AppContext.BaseDirectory;
+    private static readonly string BuildIdentity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(AppDirectory.ToUpperInvariant()))) + " ";
     private static readonly string PipeName = "QPet.Codex." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(DataDirectory.ToUpperInvariant())))[..20];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -23,6 +24,7 @@ internal static class Program
         {
             if (args is ["--serve"]) { await ServeAsync(); return 0; }
             if (args is ["--url"]) { Console.WriteLine(await OpenAsync()); return 0; }
+            if (args is ["--activate-build"]) { Console.WriteLine(await ActivateBuildAsync()); return 0; }
             if (args is ["--desktop"]) return DesktopLauncher.Open()?0:2;
             if (args is ["--stop-panel"]) { await StopPanelAsync(); return 0; }
             if (args is ["--model-smoke"]) {
@@ -55,7 +57,28 @@ internal static class Program
     private static async Task<string?> FindPanelAsync(int milliseconds)
     {
         var text = await PipeRequestAsync("OPEN", milliseconds);
-        return Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme == "http" && uri.Host == "127.0.0.1" && uri.Port > 0 && uri.PathAndQuery == "/" && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 ? uri.AbsoluteUri : null;
+        return PanelAddress(text);
+    }
+
+    private static string? PanelAddress(string? text) =>
+        Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme == "http" && uri.Host == "127.0.0.1" &&
+        uri.Port > 0 && uri.PathAndQuery == "/" && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 ? uri.AbsoluteUri : null;
+
+    // Called by the installer after every persistent entry point points at the new directory.
+    // A live desktop window can reopen a server during handover, so verify the serving build itself.
+    private static async Task<string> ActivateBuildAsync()
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(18))
+        {
+            var active = await PipeRequestAsync("BUILD", 400);
+            if (active?.StartsWith(BuildIdentity, StringComparison.Ordinal) == true &&
+                PanelAddress(active[BuildIdentity.Length..]) is { } url) return url;
+            if (active is not null) await PipeRequestAsync("STOP", 950);
+            else if (!PanelExists()) await OpenAsync();
+            await Task.Delay(125);
+        }
+        throw new TimeoutException("安装后未能验证正在运行的 Q-PET 版本。");
     }
 
     private static bool PanelExists()
@@ -105,7 +128,7 @@ internal static class Program
             {
                 using var reader = new StreamReader(pipe, Encoding.ASCII, leaveOpen: true);
                 var command = await reader.ReadLineAsync(readTime.Token);
-                var reply = command switch { "OPEN" => url, "STOP" => "STOPPED", _ => "UNKNOWN" };
+                var reply = command switch { "OPEN" => url, "BUILD" => BuildIdentity + url, "STOP" => "STOPPED", _ => "UNKNOWN" };
                 await pipe.WriteAsync(Encoding.UTF8.GetBytes(reply + "\n"), ct); await pipe.FlushAsync(ct);
                 if (command == "STOP") lifetime.StopApplication();
             }

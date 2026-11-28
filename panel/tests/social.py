@@ -22,8 +22,14 @@ def wait(predicate,limit=10):
 class FakeModel(BaseHTTPRequestHandler):
     def do_GET(self):
         server=self.server
-        if self.headers.get('x-api-key')!=server.key or self.headers.get('Authorization')!='Bearer '+server.key:
-            self.send_error(403);return
+        bearer=self.headers.get('Authorization')=='Bearer '+server.key
+        keyed=self.headers.get('x-api-key')==server.key
+        auth='mixed' if bearer and keyed else 'bearer' if bearer else 'anthropic' if keyed else 'none'
+        server.catalog_auth.append(auth)
+        if auth not in ('bearer','anthropic') or (server.catalog_mode=='require-key' and auth!='anthropic'):
+            self.send_error(401);return
+        if (auth=='anthropic')!=(self.headers.get('anthropic-version')=='2023-06-01'):
+            self.send_error(400);return
         if self.path not in ['/v1/models','/v1/models?after_id=fixture']:
             self.send_error(404);return
         if server.catalog_mode=='redirect':
@@ -32,6 +38,7 @@ class FakeModel(BaseHTTPRequestHandler):
             self.send_error(503);return
         page={'data':[{'id':'fixture'}],'last_id':'fixture','has_more':True} if '?' not in self.path else {
             'data':[{'id':'glm-5.4'},{'id':'glm-5.4'},{'id':server.key},{'id':'bad\nid'}],'has_more':False}
+        if auth=='anthropic' and server.catalog_mode!='require-key':page={'data':[{'id':'other-catalog'}]}
         body=json.dumps(page).encode()
         self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
     def do_POST(self):
@@ -57,7 +64,7 @@ class FakeModel(BaseHTTPRequestHandler):
 def exercise(channel,full):
     with tempfile.TemporaryDirectory(dir=args.scratch,prefix='social-') as temp:
         root=Path(temp);account=root/'profile';soc=account/'social';soc.mkdir(parents=True);(root/'sessions').mkdir()
-        fake=ThreadingHTTPServer(('127.0.0.1',0),FakeModel);fake.key=secrets.token_hex(18);fake.requests=[];fake.selections=[];fake.catalog_mode='ok'
+        fake=ThreadingHTTPServer(('127.0.0.1',0),FakeModel);fake.key=secrets.token_hex(18);fake.requests=[];fake.selections=[];fake.catalog_mode='ok';fake.catalog_auth=[]
         threading.Thread(target=fake.serve_forever,daemon=True).start()
         config={'name':'fixture','baseUrl':f'http://127.0.0.1:{fake.server_port}','api':'anthropic-messages','credentialRef':{'source':'env','id':'Q_PET_MODEL_KEY'},'defaultModel':'fixture','models':[{'id':'fixture'}]}
         (soc/'model-provider.json').write_text(json.dumps(config),encoding='utf-8')
@@ -93,6 +100,11 @@ def exercise(channel,full):
                 code,found=api('/api/social/models/refresh',{})
                 check(code==200 and found['count']==2 and found['model']['models']==['fixture','glm-5.4'] and not fake.requests,
                       'paged model directory authenticates, filters non-IDs and consumes no generation')
+                check(fake.catalog_auth==['bearer','bearer'],'directory prefers the provider-wide Bearer catalog across all pages')
+                fake.catalog_mode='require-key';fake.catalog_auth.clear()
+                code,fallback=api('/api/social/models/refresh',{})
+                check(code==200 and fallback['count']==2 and fake.catalog_auth==['bearer','anthropic','anthropic'],
+                      'a key-only provider retries once after an authentication rejection and paginates consistently')
                 for mode in ('redirect','partial'):
                     fake.catalog_mode=mode
                     check(api('/api/social/models/refresh',{})[0]==502 and 'glm-5.4' in api('/api/social/state')[1]['model']['models'],

@@ -39,6 +39,18 @@ internal sealed partial class LocalModel
         return new(true,ids,p.Api,p.DefaultModel);
     }
 
+    private async Task<HttpResponseMessage> GetDirectoryPageAsync(string url,string credential,bool anthropicAuth,CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Get,url);
+        if(anthropicAuth)
+        {
+            request.Headers.Add("x-api-key",credential);
+            request.Headers.Add("anthropic-version","2023-06-01");
+        }
+        else request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",credential);
+        return await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
+    }
+
     internal async Task<(int Count,ModelCatalog Catalog)> RefreshDirectoryAsync(CancellationToken ct)
     {
         var provider=Read()??throw new InvalidDataException("请先绑定本机模型服务。");
@@ -50,14 +62,20 @@ internal sealed partial class LocalModel
         var ids=new HashSet<string>(StringComparer.Ordinal);
         var cursors=new HashSet<string>(StringComparer.Ordinal);
         string? cursor=null;
+        bool anthropicAuth=false;
         do
         {
             var url=cursor is null?endpoint:endpoint+"?after_id="+Uri.EscapeDataString(cursor);
-            using var request=new HttpRequestMessage(HttpMethod.Get,url);
-            request.Headers.Add("x-api-key",credential);
-            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",credential);
-            request.Headers.Add("anthropic-version","2023-06-01");
-            using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,budget.Token);
+            // An aggregate proxy can route x-api-key and Bearer to different catalogs.
+            // Query the OpenAI-compatible directory first, using one authentication scheme per request.
+            var pageResponse=await GetDirectoryPageAsync(url,credential,anthropicAuth,budget.Token);
+            if(cursor is null && pageResponse.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+            {
+                pageResponse.Dispose();
+                anthropicAuth=true;
+                pageResponse=await GetDirectoryPageAsync(url,credential,anthropicAuth,budget.Token);
+            }
+            using var response=pageResponse;
             if(!response.IsSuccessStatusCode)throw new InvalidDataException($"本机代理返回 HTTP {(int)response.StatusCode}。");
             using var stream=await response.Content.ReadAsStreamAsync(budget.Token);
             var buffer=new byte[1024*1024+1];

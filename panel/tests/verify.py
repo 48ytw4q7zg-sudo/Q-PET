@@ -5,6 +5,7 @@ import datetime as dt
 import http.client
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -114,6 +115,23 @@ with tempfile.TemporaryDirectory(dir=args.scratch,prefix='q-pet-') as temp:
             check(call('/live/not-a-resource.txt')[0]==404,'model file allowlist')
         cli('--stop-panel');time.sleep(.6);root=urlsplit(cli('--url'));origin=f'http://127.0.0.1:{root.port}'
         again=call('/api/state')[1];check(again['growth']['experience']==27 and again['settings']['theme']=='light' and not again['settings']['watchCodex'],'settings and growth persist through real server restart')
+        replacement=Path(temp)/'next-release'
+        replacement.mkdir()
+        for resource in ('www','model','voice','persona'):
+            shutil.copytree(Path(dll).parent/resource,replacement/resource)
+        for assembly_part in Path(dll).parent.glob('QPet.Panel.*'):
+            if assembly_part.is_file():shutil.copy2(assembly_part,replacement)
+        with (replacement/'www'/'index.html').open('ab') as f:f.write(b'<!-- q-pet-fixture-next-release -->')
+        def next_release(*options):
+            return subprocess.run(['dotnet',str((replacement/Path(dll).name).resolve()),*options],env=env,check=True,
+                                  capture_output=True,text=True,encoding='utf-8',timeout=30).stdout.strip()
+        previous_url=origin+'/'
+        check(next_release('--url')==previous_url,'an already-open panel is shared across program directories')
+        root=urlsplit(next_release('--activate-build'));origin=f'http://127.0.0.1:{root.port}'
+        check(b'q-pet-fixture-next-release' in call('/')[1] and call('/api/state')[1]['growth']['experience']==27,
+              'upgrading an open panel hands off to the requested build and keeps user data')
+        check(next_release('--activate-build')==origin+'/' and cli('--url')==origin+'/',
+              'repeated installation and old launchers resolve the active release')
     finally:
         cli('--stop-panel');proxy.shutdown();proxy.server_close();time.sleep(.4)
 print(json.dumps({'passed':len(passed),'checks':passed},ensure_ascii=False,indent=2))

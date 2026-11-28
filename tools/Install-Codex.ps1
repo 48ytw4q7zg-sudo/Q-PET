@@ -66,14 +66,11 @@ foreach($file in @('spritesheet.webp','pet.json')) {
     [IO.File]::Copy($src,$pending)
     if(Test-Path -LiteralPath $dst){[IO.File]::Replace($pending,$dst,[NullString]::Value)}else{[IO.File]::Move($pending,$dst)}
 }
-if ($hadRegistration -and $oldDll -ne $dll) {
-    # The new launcher speaks the existing per-user pipe protocol and checks mutex release.
-    & $dotnet $dll --stop-panel
-    if($LASTEXITCODE -ne 0){throw 'Previous Q-PET panel is still running.'}
-}
 if (!$hadRegistration -or $oldDll -ne $dll -or $previous.transport.command -ne $dotnet) {
     & $codex mcp add q-pet -- $dotnet $dll --mcp
     if($LASTEXITCODE -ne 0){throw 'Codex MCP registration failed.'}
 }
 if($Desktop -or (Test-Path -LiteralPath (Join-Path $data 'desktop\runtime.json'))){& (Join-Path $PSScriptRoot 'Install-Desktop.ps1')}
+& $dotnet $dll --activate-build | Out-Null
+if($LASTEXITCODE -ne 0){throw 'The installed Q-PET build did not become the active server.'}
 [pscustomobject]@{Pet='Q-PET';NativeDirectory=$destination;PanelAssembly=$dll;McpServer='q-pet'}
