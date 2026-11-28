@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Q-PET</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/social.css">
 </head>
 <body>
   <header class="topbar">
@@ -18,7 +18,7 @@
     <div role="tablist" aria-label="功能分区" class="tabs">
       <button type="button" role="tab" id="tab-companion" aria-controls="panel-companion" aria-selected="true">陪伴</button>
       <button type="button" role="tab" id="tab-growth" aria-controls="panel-growth" aria-selected="false" tabindex="-1">成长</button>
-      <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">设置</button>
+      <button type="button" role="tab" id="tab-social" aria-controls="panel-social" aria-selected="false" tabindex="-1">连接与记忆</button><button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">设置</button>
     </div>
 
     <section id="panel-companion" role="tabpanel" aria-labelledby="tab-companion">
@@ -49,6 +49,7 @@
         <label for="sayToPet">和小鲸鱼说句话</label>
         <div><input id="sayToPet" name="text" type="text" maxlength="120" autocomplete="off" required placeholder="小鲸鱼，今天好累"><button type="submit">说一句</button></div>
       </form>
+      <button type="button" id="openDesktop">打开桌面分身</button>
 
       <h2>当前状态</h2>
       <dl class="facts">
@@ -136,6 +137,132 @@
         <p class="form-status" id="settingsStatus" role="status" aria-live="polite"></p>
       </form>
     </section>
+  <section id="panel-social" role="tabpanel" aria-labelledby="tab-social" hidden>
+
+  <div class="social-status" id="social-status">
+    <span class="dot" id="social-dot" aria-hidden="true"></span>
+    <span id="social-status-text">未加载</span>
+    <span class="spacer"></span>
+    <button type="button" id="social-refresh">刷新</button>
+  </div>
+
+  <p class="social-error" id="social-error" role="alert" hidden></p>
+
+  <div class="social-grid">
+    <form id="social-settings" autocomplete="off" novalidate>
+      <fieldset>
+        <legend>QQ 网关</legend>
+        <div class="row">
+          <span class="note">网关地址形如 ws://127.0.0.1:port，仅连接本机。</span>
+        </div>
+        <div class="row">
+          <label for="social-gateway">网关地址</label>
+          <input type="text" id="social-gateway" placeholder="ws://127.0.0.1:2536" spellcheck="false">
+        </div>
+        <div class="row">
+          <label for="social-groups">群白名单</label>
+          <textarea id="social-groups" rows="3" placeholder="每行一个群号，也可用逗号分隔"></textarea>
+          <span class="hint">仅白名单内的群会被读取和回复。</span>
+        </div>
+        <div class="row">
+          <label for="social-owner">主人 QQ</label>
+          <input type="text" id="social-owner" inputmode="numeric" placeholder="主人 QQ 号">
+          <span class="hint">主人私聊单独授权，与群聊范围互不覆盖。</span>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="social-qq-enabled"> 启用 QQ 连接</label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>记忆与主动发言</legend>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="social-model-enabled"> 使用实时模型</label>
+          <span class="hint">关闭时使用本地规则回复，不请求模型。</span>
+        </div>
+        <div class="row">
+          <label for="social-model-id">模型</label>
+          <select id="social-model-id"></select>
+          <button type="button" id="social-fetch-models">获取模型列表</button>
+          <span class="hint" id="social-model-note" role="status"></span>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="social-proactive-enabled"> 启用主动发言</label>
+        </div>
+        <div class="row">
+          <label for="social-channel">承载渠道</label>
+          <select id="social-channel">
+            <option value="desktop">桌面</option>
+            <option value="qq">QQ</option>
+          </select>
+        </div>
+        <div class="row">
+          <label for="social-idle">空闲分钟</label>
+          <input type="number" id="social-idle" min="1" max="1440" step="1">
+        </div>
+        <div class="row">
+          <label for="social-from">允许时段</label>
+          <input type="time" id="social-from"> <span>至</span> <input type="time" id="social-until">
+        </div>
+        <div class="row">
+          <label for="social-cooldown">冷却分钟</label>
+          <input type="number" id="social-cooldown" min="1" max="10080" step="1">
+        </div>
+        <div class="row">
+          <button type="submit" class="primary" id="social-save">保存设置</button>
+          <button type="button" id="social-reset">重置</button>
+        </div>
+      </fieldset>
+    </form>
+
+    <fieldset>
+      <legend>记忆证据</legend>
+      <label for="social-memory-scope">记忆范围</label><select id="social-memory-scope"><option value="owner">本人和桌宠</option></select>
+      <p class="note" id="social-archive-count">完整档案仅保存在本机。</p>
+      <p class="note">
+        此处的激活记忆会进入提示词。
+        范围说明：QQ 群记忆按群分别生效，主人私聊记忆单独生效，互不串用。
+      </p>
+      <div id="social-memory" class="list" aria-live="polite"></div>
+      <div class="row" id="social-resume-row" hidden><span class="note">此范围的续聊提示</span><span id="social-resume-cue"></span></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>意图</legend>
+      <div id="social-intents" class="list" aria-live="polite"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>给本人的主动搭话</legend>
+      <div class="row">
+        <button type="button" id="social-preview">预览主动搭话</button>
+        <span class="note">预览使用本人近期卡中的意图，实际发送由时段和空闲设置决定。</span>
+      </div>
+      <div class="bubble" id="social-preview-out" hidden></div>
+      <div class="row"><span class="note">最近发言</span></div>
+      <div class="bubble" id="social-last-bubble"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>本机模拟群</legend>
+      <p class="note" id="social-sim-note">
+        模拟完全在本机进行，不会发送到 QQ；无需真实 QQ 号。
+        当前 QQ 未启用，模拟只验证行为，不代表线上 QQ 效果。
+      </p>
+      <div class="row">
+        <label for="social-sim-text">输入</label>
+        <textarea id="social-sim-text" rows="2" placeholder="模拟一条消息"></textarea>
+      </div>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="social-sim-addressed"> @了宠物</label>
+        <label class="check"><input type="checkbox" id="social-sim-quote"> 引用他人</label>
+        <button type="button" id="social-simulate">模拟</button>
+      </div>
+      <div id="social-sim-out" class="sim-lines" aria-live="polite"></div>
+    </fieldset>
+  </div>
+</section>
+
   </main>
 
   <script type="module" src="app.mjs"></script>

@@ -12,6 +12,10 @@ Q-PET 的基础角色来自用户提供的 `deepseek-chibi`。`deepseek-standard
 | nanonocturne-altago/DeepSeek-Pet | `addffb8b60a4953faa94fe1e0b6d28db1c832b75` | 将余额、当日消费和单轮使用量分别呈现，参考其交互与上游署名。 [项目与许可证](https://github.com/nanonocturne-altago/DeepSeek-Pet/tree/addffb8b60a4953faa94fe1e0b6d28db1c832b75) |
 | MeteorNOX/DeepSeek-Balance-Whale-Widget | `5247dd6813d6e4430728f39ccc63d43cda046022` | 借鉴按余额、今日消耗、单轮用量选择气泡，以及低余额时的表情反馈。Q-PET 的金额由本机代理提供。 [原项目与 MIT 许可](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget/tree/5247dd6813d6e4430728f39ccc63d43cda046022) |
 | kibsmdadah-lgtm/dafeiyu-character-cards | `005e178da3ba4ca84a4aa084b749cfff1a85b18a` | 参考其分项标注的群聊短句、贪吃和轻傲娇语气，以及对社区卡片与原创内容的出处区分。 [角色卡目录与授权说明](https://github.com/kibsmdadah-lgtm/dafeiyu-character-cards/tree/005e178da3ba4ca84a4aa084b749cfff1a85b18a) |
+| Mieksido/surfcore | `0ce8580048d3dddb21860114edb8b115d5d79d1e` | 参考群友决定、结束后留下续聊线索、衰减卡与全量卡分离，以及主动意图选择 QQ 或桌宠载体。本项目独立实现 OneBot 协议连接。 [仓库与许可说明](https://github.com/Mieksido/surfcore/tree/0ce8580048d3dddb21860114edb8b115d5d79d1e) |
+| oceanbase/powercontext | `901247c5ffc5876501f316e9a90fd3890fc53bd6` | 参考按 Scope 拆分记忆、从有效记忆回到来源证据，以及只给模型相关的当前上下文。Q-PET 使用本机文件保存每个范围的工作卡与来源记录。 [项目与 Apache-2.0 许可](https://github.com/oceanbase/powercontext/tree/901247c5ffc5876501f316e9a90fd3890fc53bd6) |
+| Mieksido/surfpet | `d825d236a2afb760c15b9332eee3a8ccad1958a4` | 补充参考 SurfCore 所列外置 Electron 分身的文字、语音和气泡回复方式。Q-PET 自己的 Electron 主进程与界面包含在本仓库。 [分身项目](https://github.com/Mieksido/surfpet/tree/d825d236a2afb760c15b9332eee3a8ccad1958a4) |
+| farion1231/cc-switch | `2932fb412c671f57380f452ade32222011cc8862` | 参考获取模型目录按钮及选中模型的交互。Q-PET 后端从绑定的本机代理读取模型 ID，并保留当前选择。 [模型获取与选择实现](https://github.com/farion1231/cc-switch/tree/2932fb412c671f57380f452ade32222011cc8862/src/components/providers/forms) |
 
 DeepSeek-Pet 将参考角色设计署名给 **@ZipZipPipe**，将原版 dsh-pet 相关成果署名给 **@宇宙之外的浩瀚宇／PC2005-cloud**，将余额挂件相关成果署名给 **@月匠**。 [上游的分项署名](https://github.com/nanonocturne-altago/DeepSeek-Pet/blob/addffb8b60a4953faa94fe1e0b6d28db1c832b75/README.md)
 
@@ -27,3 +31,4 @@ DeepSeek-Pet 将参考角色设计署名给 **@ZipZipPipe**，将原版 dsh-pet 
 - 面板渲染采用 PixiJS 6.5.10 和 pixi-live2d-display 0.4.0。对应的 MIT 许可文本与浏览器运行库保存在 `panel/www/vendor/`。 [PixiJS](https://github.com/pixijs/pixijs/tree/v6.5.10) · [pixi-live2d-display](https://github.com/guansss/pixi-live2d-display/tree/v0.4.0)
 - Live2D Cubism Core 为用户另行取得的官方文件，按其 SDK 条款使用。本机开发验证使用了官方 Core，Hiyori 样例另用于兼容性测试。分发本项目时应按角色、SDK 及各组件自己的授权处理。 [官方 SDK](https://www.live2d.com/en/sdk/download/web/) · [Live2D 发行许可](https://www.live2d.com/en/sdk/license/) · [Hiyori 样例许可](https://github.com/Live2D/CubismWebSamples/blob/b1de66b0b1f1cb881d95fb6158622aeb6a2827bd/LICENSE.md)
 - 语音由用户电脑的 Windows SAPI 音色实时合成。仓库不含录音或音色包，也没有可转授的语音商用或再分发许可。对外分发或商用合成音频须取得所用音色允许该用途的授权。 [Microsoft SAPI](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ms723602(v=vs.85))
+- Electron 使用官方 `45.5.0` 发行版及其随附的第三方声明。OneBot 的群消息按 v11 消息段发送，文中提到的 SurfCore 配套服务与第三方 QQ 登录器均由各自作者维护。 [Electron 发行版](https://github.com/electron/electron/releases/tag/v45.5.0) · [OneBot v11 协议](https://11.onebot.dev/)

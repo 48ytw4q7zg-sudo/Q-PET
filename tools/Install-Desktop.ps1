@@ -1,0 +1,33 @@
+[CmdletBinding()]
+param([switch]$Launch)
+$ErrorActionPreference='Stop'
+$repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$assets=Join-Path $repo 'desktop'
+$base=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET'
+$desk=Join-Path $base 'desktop'
+$codex=(Get-Command codex.cmd).Source
+$entry=(& $codex mcp get q-pet --json|ConvertFrom-Json).transport
+$dll=[IO.Path]::GetFullPath($entry.args[0]);$builds=Join-Path $base 'builds'
+if(!$dll.StartsWith($builds+'\',[StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $dll)){throw 'Install Q-PET in Codex first.'}
+[void][IO.Directory]::CreateDirectory($desk)
+foreach($file in @('package.json','package-lock.json','main.cjs','preload.cjs','icon.png','icon.ico')){Copy-Item -LiteralPath (Join-Path $assets $file) -Destination (Join-Path $desk $file) -Force}
+$utf8=[Text.UTF8Encoding]::new($false)
+[IO.File]::WriteAllText((Join-Path $desk 'runtime.json'),(@{assembly=$dll}|ConvertTo-Json),$utf8)
+$electron=Join-Path $desk 'node_modules\electron\dist\electron.exe'
+$wanted=([IO.File]::ReadAllText((Join-Path $desk 'package.json'))|ConvertFrom-Json).dependencies.electron
+$version=Join-Path $desk 'node_modules\electron\dist\version'
+if(!(Test-Path -LiteralPath $electron) -or !(Test-Path -LiteralPath $version) -or ([IO.File]::ReadAllText($version).Trim().TrimStart('v') -ne $wanted)){
+    Push-Location -LiteralPath $desk
+    try{
+        & (Get-Command npm.cmd).Source ci --ignore-scripts --no-fund --no-audit
+        if($LASTEXITCODE -ne 0){throw 'Electron dependency installation failed.'}
+        & (Get-Command node.exe).Source (Join-Path $desk 'node_modules\electron\install.js')
+        if($LASTEXITCODE -ne 0){throw 'Official Electron runtime download failed.'}
+    }finally{Pop-Location}
+}
+if(!(Test-Path -LiteralPath $electron) -or ([IO.File]::ReadAllText($version).Trim().TrimStart('v') -ne $wanted)){throw 'Electron version check failed.'}
+$shell=New-Object -ComObject WScript.Shell
+$linkPath=Join-Path ([Environment]::GetFolderPath('Programs')) 'Q-PET Desktop.lnk'
+$link=$shell.CreateShortcut($linkPath);$link.TargetPath=$electron;$link.Arguments='"'+$desk+'"';$link.WorkingDirectory=$desk;$link.IconLocation=Join-Path $desk 'icon.ico';$link.Save()
+if($Launch){Start-Process -FilePath $electron -ArgumentList ('"'+$desk+'"') -WorkingDirectory $desk}
+[pscustomobject]@{DesktopDirectory=$desk;Electron=$wanted;Shortcut=$linkPath}

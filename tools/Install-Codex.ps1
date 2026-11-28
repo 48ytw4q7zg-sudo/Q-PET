@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$CubismCore)
+param([string]$CubismCore,[switch]$Desktop)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
@@ -75,4 +75,5 @@ if (!$hadRegistration -or $oldDll -ne $dll -or $previous.transport.command -ne $
     & $codex mcp add q-pet -- $dotnet $dll --mcp
     if($LASTEXITCODE -ne 0){throw 'Codex MCP registration failed.'}
 }
+if($Desktop -or (Test-Path -LiteralPath (Join-Path $data 'desktop\runtime.json'))){& (Join-Path $PSScriptRoot 'Install-Desktop.ps1')}
 [pscustomobject]@{Pet='Q-PET';NativeDirectory=$destination;PanelAssembly=$dll;McpServer='q-pet'}

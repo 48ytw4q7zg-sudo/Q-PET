@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using QPet.Core;
+using QPet.Social;
 
 string testParent = Path.GetFullPath(Path.Combine(Environment.CurrentDirectory, ".test-work"));
 string root = Path.Combine(testParent, "QPetCoreTests-" + Guid.NewGuid().ToString("N"));
@@ -134,6 +135,21 @@ try
     try { CubismPackage.Load(Path.Combine(fake, "live2dcubismcore.min.js"), Path.Combine(fake, "test.model3.json")); }
     catch (InvalidDataException) { denied = true; }
     Check(denied, "Cubism model cannot reference a file outside its own folder");
+    var cards = new CompanionMemory(Path.Combine(root,"memory-suite"));
+    var dummy = new string('a',24);
+    var sensitiveShapes = new[]{"sk-"+dummy,"ghp_"+dummy,"github_pat_"+dummy,"AKIA"+new string('Z',16),
+        "eyJ"+dummy+"."+dummy+"."+dummy,"Bearer "+dummy};
+    Check(sensitiveShapes.All(s=>CompanionMemory.Sanitize("我的"+s+"在这")=="[敏感内容已省略]"),
+        "credential shapes adjoining Chinese are masked");
+    Check(CompanionMemory.Sanitize("我喜欢简短的 sk-绘本")=="我喜欢简短的 sk-绘本","ordinary Chinese and short model-like names survive");
+    cards.Record("group:a","1","群友","我喜欢蓝尾鲸",false,now,true);
+    var initial = cards.Snapshot("group:a",now).Card.Single();
+    var decayed = cards.Snapshot("group:a",now.AddDays(5)).Card.Single();
+    Check(decayed.Score < initial.Score && initial.SourceId=="1", "active memory decays without source or revision loss");
+    Check(cards.Snapshot("group:b",now).Card.Count==0,"memory scopes stay isolated");
+    Check(cards.Snapshot("group:a",now.AddDays(180)).Card.Count==0,"expired card never enters a later prompt on read alone");
+    var retained=Directory.EnumerateFiles(Path.Combine(root,"memory-suite","memory","archive"),"*.json",SearchOption.AllDirectories).Count();
+    Check(retained==1&&!cards.Record("group:a","1","群友","我喜欢蓝尾鲸",false,now.AddDays(181),true),"full archive survives forgetting and replay is deduplicated");
     Console.WriteLine($"PASS {assertions} assertions");
 }
 finally

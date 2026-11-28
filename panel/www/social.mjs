@@ -1,0 +1,428 @@
+// Q-PET social panel binding. Same-origin API only; X-Q-Pet: panel on mutations.
+// Never uses innerHTML; all dynamic text goes through textContent.
+
+const HEADER = { 'Content-Type': 'application/json', 'X-Q-Pet': 'panel' };
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function str(v) {
+  return v === undefined || v === null ? '' : String(v);
+}
+
+function fmtTime(v) {
+  return str(v);
+}
+
+export function initSocial(doc = document) {
+  const root = doc.getElementById('panel-social');
+  const scopeControl=doc.getElementById('social-memory-scope');
+  if (!root) throw new Error('缺少 #panel-social');
+  if (root.dataset.socialBound === '1') return () => {};
+  root.dataset.socialBound = '1';
+
+  const $ = (id) => {
+    const node = doc.getElementById(id);
+    if (!node) throw new Error(`缺少 #${id}`);
+    return node;
+  };
+
+  const ui = {
+    dot: $('social-dot'),
+    statusText: $('social-status-text'),
+    refresh: $('social-refresh'),
+    error: $('social-error'),
+    form: $('social-settings'),
+    gateway: $('social-gateway'),
+    groups: $('social-groups'),
+    owner: $('social-owner'),
+    qqEnabled: $('social-qq-enabled'),
+    modelEnabled: $('social-model-enabled'),
+    modelId: $('social-model-id'),
+    fetchModels: $('social-fetch-models'),
+    modelNote: $('social-model-note'),
+    proactiveEnabled: $('social-proactive-enabled'),
+    channel: $('social-channel'),
+    idle: $('social-idle'),
+    from: $('social-from'),
+    until: $('social-until'),
+    cooldown: $('social-cooldown'),
+    save: $('social-save'),
+    reset: $('social-reset'),
+    memory: $('social-memory'),
+    intents: $('social-intents'),
+    preview: $('social-preview'),
+    previewOut: $('social-preview-out'),
+    lastBubble: $('social-last-bubble'),
+    resumeRow: $('social-resume-row'),
+    resumeCue: $('social-resume-cue'),
+    simText: $('social-sim-text'),
+    simAddressed: $('social-sim-addressed'),
+    simQuote: $('social-sim-quote'),
+    simulate: $('social-simulate'),
+    simOut: $('social-sim-out'),
+    simNote: $('social-sim-note'),
+    archive: $('social-archive-count'),
+  };
+
+  let state = null;
+  let formPopulated = false;
+  let busy = false;
+
+  function showError(message) {
+    if (!message) {
+      ui.error.hidden = true;
+      ui.error.textContent = '';
+      return;
+    }
+    ui.error.textContent = message;
+    ui.error.hidden = false;
+  }
+
+  async function request(path, options) {
+    const response = await fetch(path, { ...options, credentials: 'same-origin', cache: 'no-store' });
+    let body = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = null;
+    }
+    if (!response.ok) {
+      const detail = body && body.error ? body.error : `HTTP ${response.status}`;
+      throw new Error(`${path} 失败：${typeof detail === 'string' ? detail : JSON.stringify(detail)}`);
+    }
+    return body;
+  }
+
+  function setBusy(flag) {
+    busy = flag;
+    for (const node of [ui.save, ui.preview, ui.simulate, ui.refresh, ui.fetchModels, scopeControl]) node.disabled = flag;
+  }
+
+  function fillModelList(model, selected = state?.settings?.modelId || '') {
+    ui.modelId.textContent = '';
+    const models = model && Array.isArray(model.models) ? model.models : [];
+    if (!models.length) {
+      ui.modelId.append(new Option('无可用模型', ''));
+      ui.modelId.disabled = true;
+    } else {
+      ui.modelId.disabled = false;
+      for (const m of models) ui.modelId.append(new Option(str(m), str(m)));
+    }
+    if (selected) {
+      if (!models.includes(selected)) {
+        const unavailable = new Option(selected + '（已不在目录中）', selected);
+        unavailable.disabled = true;
+        ui.modelId.append(unavailable);
+      }
+      ui.modelId.value = selected;
+    }
+    const parts = [];
+    parts.push(model && model.available ? '模型可用' : '模型不可用');
+    if (model && model.protocol) parts.push(`协议 ${str(model.protocol)}`);
+    if (model && model.available === false) parts.push('将回退到本地规则');
+    ui.modelNote.textContent = parts.join('；');
+  }
+
+  async function fetchModels() {
+    if (busy) return;
+    setBusy(true);
+    showError('');
+    ui.modelNote.textContent = '正在读取本机代理的模型目录…';
+    try {
+      const result = await request('/api/social/models/refresh', {method:'POST', headers:HEADER, body:'{}'});
+      state.model = result.model;
+      fillModelList(result.model, ui.modelId.value || state.settings.modelId);
+      ui.modelNote.textContent = `代理返回 ${result.count} 个模型。选好后点「保存设置」。`;
+    } catch (err) {
+      ui.modelNote.textContent = '已保留上次可用的模型列表。';
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function populateForm(settings) {
+    if (!settings) return;
+    ui.gateway.value = str(settings.gateway);
+    ui.groups.value = Array.isArray(settings.groups) ? settings.groups.join('\n') : '';
+    ui.owner.value = str(settings.ownerQq);
+    ui.qqEnabled.checked = !!settings.qqEnabled;
+    ui.modelEnabled.checked = !!settings.modelEnabled;
+    fillModelList(state?.model, str(settings.modelId));
+    ui.proactiveEnabled.checked = !!settings.proactiveEnabled;
+    ui.channel.value = str(settings.channel) === 'qq' ? 'qq' : 'desktop';
+    ui.idle.value = settings.idleMinutes === undefined || settings.idleMinutes === null ? '' : String(settings.idleMinutes);
+    ui.from.value = str(settings.from);
+    ui.until.value = str(settings.until);
+    ui.cooldown.value = settings.cooldownMinutes === undefined || settings.cooldownMinutes === null ? '' : String(settings.cooldownMinutes);
+    formPopulated = true;
+  }
+
+  function parseGroups(text) {
+    const seen = new Set();
+    const out = [];
+    for (const raw of String(text || '').split(/[\n,，]+/)) {
+      const v = raw.trim();
+      if (v && !seen.has(v)) {
+        seen.add(v);
+        out.push(v);
+      }
+    }
+    return out;
+  }
+
+  function readForm() {
+    const idle = ui.idle.value === '' ? NaN : Number(ui.idle.value);
+    const cooldown = ui.cooldown.value === '' ? NaN : Number(ui.cooldown.value);
+    const gateway = ui.gateway.value.trim();
+    if (gateway && !/^wss?:\/\/\S+$/.test(gateway)) throw new Error('网关地址需以 ws:// 或 wss:// 开头');
+    if (!Number.isInteger(idle) || idle < 1 || idle > 1440) throw new Error('空闲时长须为 1 至 1440 分钟');
+    if (!Number.isInteger(cooldown) || cooldown < 1 || cooldown > 10080) throw new Error('冷却间隔须为 1 至 10080 分钟');
+    const from = ui.from.value || '00:00';
+    const until = ui.until.value || '00:00';
+    return {
+      qqEnabled: ui.qqEnabled.checked,
+      gateway,
+      ownerQq: ui.owner.value.trim(),
+      groups: parseGroups(ui.groups.value),
+      modelEnabled: ui.modelEnabled.checked,
+      modelId: ui.modelId.disabled ? str(state?.settings?.modelId) : ui.modelId.value,
+      proactiveEnabled: ui.proactiveEnabled.checked,
+      channel: ui.channel.value === 'qq' ? 'qq' : 'desktop',
+      idleMinutes: idle,
+      from,
+      until,
+      cooldownMinutes: cooldown,
+    };
+  }
+
+  function renderStatus(s) {
+    const enabled = !!s.qqEnabled;
+    ui.dot.classList.toggle('on', enabled);
+    const parts = [];
+    parts.push(enabled ? 'QQ 已启用' : 'QQ 未启用');
+    if (s.gateway) parts.push(s.gateway);
+    if (state.gatewayStatus) parts.push(str(state.gatewayStatus));
+    if (s.modelEnabled) parts.push(s.proactiveEnabled ? `主动发言 → ${s.channel === 'qq' ? 'QQ' : '桌面'}` : '主动发言关闭');
+    ui.statusText.textContent = parts.join(' · ');
+    ui.simNote.textContent = '模拟使用独立的「本机模拟群」记忆和离线回复。可在上方记忆范围中查看模拟记录。';
+  }
+
+  function renderMemory(memory) {
+    ui.memory.textContent = '';
+    const card = memory && Array.isArray(memory.card) ? memory.card : [];
+    if (!card.length) {
+      ui.memory.append(el('div', 'empty', '暂无激活记忆'));
+      return;
+    }
+    for (const item of card) {
+      const box = el('div', 'card');
+      box.append(el('div', 'text', str(item.text)));
+      const meta = el('div', 'meta');
+      meta.append(el('span', '', str(item.kind)));
+      meta.append(el('span', 'score', `衰减分 ${item.score === undefined || item.score === null ? '—' : item.score}`));
+      meta.append(el('span', '', `更新于 ${fmtTime(item.updatedAt)}`));
+      meta.append(el('span', 'grow'));
+      const forget = el('button', 'danger', '遗忘');
+      forget.type = 'button';
+      forget.addEventListener('click', () => forgetMemory(item.id));
+      meta.append(forget);
+      box.append(meta);
+      if (item.sourceId !== undefined && item.sourceId !== null && str(item.sourceId) !== '') {
+        const det = doc.createElement('details');
+        det.append(el('summary', '', '来源'));
+        det.append(el('div', '', str(item.sourceId)));
+        box.append(det);
+      }
+      ui.memory.append(box);
+    }
+  }
+
+  function renderIntents(intents) {
+    ui.intents.textContent = '';
+    const list = intents && Array.isArray(intents.intents) ? intents.intents : [];
+    if (!list.length) {
+      ui.intents.append(el('div', 'empty', '暂无意向'));
+      return;
+    }
+    for (const it of list) {
+      const box = el('div', 'card');
+      box.append(el('div', 'text', str(it.text)));
+      const meta = el('div', 'meta');
+      meta.append(el('span', '', str(it.kind)));
+      meta.append(el('span', '', `创建于 ${fmtTime(it.createdAt)}`));
+      meta.append(el('span', 'grow'));
+      if (it.sourceId !== undefined && it.sourceId !== null && str(it.sourceId) !== '') {
+        const det = doc.createElement('details');
+        det.append(el('summary', '', '来源'));
+        det.append(el('div', '', str(it.sourceId)));
+        box.append(det);
+      }
+      box.append(meta);
+      ui.intents.append(box);
+    }
+  }
+
+  function renderBubble(bubble) {
+    if (bubble && bubble.text) {
+      ui.lastBubble.textContent = `${bubble.text}${bubble.at ? `（${fmtTime(bubble.at)}）` : ''}`;
+    } else {
+      ui.lastBubble.textContent = '暂无发言';
+    }
+  }
+
+  function render(s) {
+    if(Array.isArray(s.scopes)){
+      const names=s.scopes.map(id=>{const opt=doc.createElement('option');opt.value=id;opt.textContent=id==='owner'?'本人和桌宠':id==='simulation'?'本机模拟群':id.replace('qq-group:','QQ 群 ');return opt;});
+      scopeControl.replaceChildren(...names);scopeControl.value=s.scope||'owner';
+    }
+    state = s;
+    renderStatus(s.settings || {});
+    if (!formPopulated) populateForm(s.settings);
+    renderMemory(s.memory || {});
+    renderIntents(s.memory || {});
+    renderBubble(s.lastBubble);
+    if (s.memory && s.memory.resumeCue) {
+      ui.resumeCue.textContent = str(s.memory.resumeCue);
+      ui.resumeRow.hidden = false;
+    } else {
+      ui.resumeCue.textContent = '';
+      ui.resumeRow.hidden = true;
+    }
+    if (s.archiveCount === undefined || s.archiveCount === null) ui.archive.textContent = '完整档案仅保存在本机。';
+    else ui.archive.textContent = `完整档案仅保存在本机（${s.archiveCount} 条），不会通过接口返回。`;
+  }
+
+  async function load() {
+    if (busy) return;
+    setBusy(true);
+    showError('');
+    try {
+      const s = await request('/api/social/state?scope='+encodeURIComponent(scopeControl.value||'owner'));
+      render(s);
+    } catch (err) {
+      ui.dot.classList.remove('on');
+      ui.statusText.textContent = '加载失败';
+      showError(`无法读取社交状态：${err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveSettings() {
+    let body;
+    try {
+      body = readForm();
+    } catch (err) {
+      showError(err.message);
+      return;
+    }
+    setBusy(true);
+    showError('');
+    try {
+      const s = await request('/api/social/settings', { method: 'POST', headers: HEADER, body: JSON.stringify(body) });
+      formPopulated = false;
+      render(s);
+      showError('');
+    } catch (err) {
+      showError(`保存失败：${err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function forgetMemory(id) {
+    if (busy) return;
+    setBusy(true);
+    showError('');
+    try {
+      const s = await request('/api/social/forget', { method: 'POST', headers: HEADER, body: JSON.stringify({ id,scope:scopeControl.value||'owner' }) });
+      render(s);
+    } catch (err) {
+      showError(`遗忘失败：${err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function preview() {
+    if (busy) return;
+    setBusy(true);
+    showError('');
+    try {
+      const r = await request('/api/social/preview', { method: 'POST', headers: HEADER, body: '{}' });
+      ui.previewOut.textContent = `${r && r.kind ? `[${str(r.kind)}] ` : ''}${str(r && r.text)}`;
+      ui.previewOut.hidden = false;
+    } catch (err) {
+      showError(`预览失败：${err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function simulate() {
+    if (busy) return;
+    const text = ui.simText.value.trim();
+    if (!text) {
+      showError('请输入模拟消息');
+      return;
+    }
+    setBusy(true);
+    showError('');
+    ui.simOut.textContent = '';
+    try {
+      const r = await request('/api/social/simulate', {
+        method: 'POST',
+        headers: HEADER,
+        body: JSON.stringify({ text, addressed: ui.simAddressed.checked, quoteOther: ui.simQuote.checked }),
+      });
+      const lines = r && Array.isArray(r.lines) ? r.lines : [];
+      for (const line of lines) {
+        const row = el('div', 'line');
+        row.append(doc.createTextNode(str(line.text)));
+        if (line.replyTo) {
+          row.append(el('div', 'rt', `回复 ${str(line.replyTo)}`));
+        }
+        ui.simOut.append(row);
+      }
+      if (!lines.length) ui.simOut.append(el('div', 'empty', '本轮无回复'));
+      const tail = [];
+      if (r && r.watched) tail.push('已观察该消息');
+      if (r && r.endRound) tail.push('本轮结束');
+      ui.simOut.append(el('div', 'note', tail.join('；') || '继续本轮'));
+      if (r && r.nextCue) ui.simOut.append(el('div', 'note', `下一提示：${str(r.nextCue)}`));
+    } catch (err) {
+      showError(`模拟失败：${err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  ui.refresh.addEventListener('click', load);
+  ui.fetchModels.addEventListener('click', fetchModels);
+  scopeControl.addEventListener('change',load);
+  ui.form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveSettings();
+  });
+  ui.reset.addEventListener('click', () => {
+    formPopulated = false;
+    populateForm(state && state.settings);
+    showError('');
+  });
+  ui.preview.addEventListener('click', preview);
+  ui.simulate.addEventListener('click', simulate);
+
+  // Load when the tab is selected; no polling while hidden.
+  const tab = doc.getElementById('tab-social');
+  if (tab) tab.addEventListener('click', load);
+
+  return { load };
+}
+
+export default initSocial;

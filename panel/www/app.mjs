@@ -1,4 +1,5 @@
 import { createStage } from './renderer.mjs';
+import { initSocial } from './social.mjs';
 
 const PHASE_TEXT = { idle: '闲置', working: '工作中', waiting: '等待中', completed: '已完成', failed: '失败' };
 const DIARY_TEXT = { pat: '摸摸', feed: '喂食', checkin: '签到', doze: '打盹', stretch: '伸懒腰', coffee: '喝咖啡', snack: '吃点心', blush: '害羞', cube: '方块', surprise: '惊喜' };
@@ -16,6 +17,7 @@ const state = {
   editDirty: false,
   pollTimer: 0,
   actionError: '',
+  lastBubble: '',
 };
 
 function fmtInt(v) {
@@ -95,6 +97,7 @@ function applySnapshot(snap) {
   render();
   if (typeof snap.feedback === 'string' && snap.feedback) text('feedback', snap.feedback);
   else if(phaseChanged && snap.phaseLine) text('feedback',snap.phaseLine);
+  if(snap.socialBubble?.id && snap.socialBubble.id!==state.lastBubble){state.lastBubble=snap.socialBubble.id;text('feedback',snap.socialBubble.text);}
   stage.update(snap);
   if (toolFailed) stage.play('surprise');
   if (snap.gesture) stage.play(snap.gesture);
@@ -363,8 +366,13 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('beforeunload', () => { try { stage.dispose(); } catch { /* ignore */ } });
 
 initTabs();
+initSocial();
 initActions();
 initSettings();
+$('openDesktop').addEventListener('click',async()=>{
+  try{await request('/api/desktop/open',{});text('feedback','桌面分身已打开。');}
+  catch(e){showNotice(e.message,'error');}
+});
 $('talkForm').addEventListener('submit',async event=>{
   event.preventDefault();
   if(state.busy)return;

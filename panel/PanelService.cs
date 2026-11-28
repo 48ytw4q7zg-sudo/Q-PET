@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using QPet.Core;
+using QPet.Social;
 
 namespace QPet;
 
@@ -20,6 +21,7 @@ internal sealed class PanelService : IAsyncDisposable
     private AgentPhase? lastPhase;
     private string phaseLine = "";
     internal readonly ModelLibrary Models;
+    internal readonly SocialEngine Social;
     private static readonly HashSet<string> Gestures = ["doze","stretch","coffee","inspect","snack","blush","cube","surprise"];
 
     internal PanelService(string stateDirectory, string sessionDirectory, ModelLibrary models)
@@ -28,6 +30,7 @@ internal sealed class PanelService : IAsyncDisposable
         data = store.Load();
         sessions = sessionDirectory;
         Models = models;
+        Social = new SocialEngine(stateDirectory);
         if (data.Settings.WatchCodex) monitor = new(sessions);
     }
 
@@ -37,7 +40,7 @@ internal sealed class PanelService : IAsyncDisposable
         try { return View(); } finally { changes.Release(); }
     }
 
-    private object View(string? feedback = null, string? gesture = null)
+    private object View(string? feedback = null, string? gesture = null, IReadOnlyList<SocialLine>? conversationLines=null)
     {
         var s = data.Settings;
         var g = data.Growth;
@@ -107,7 +110,9 @@ internal sealed class PanelService : IAsyncDisposable
             modelRevision = Models.Revision,
             notice = store.LoadNotice ?? (s.UseCubism ? Models.Notice : null),
             phaseLine,
+            socialBubble=Social.Bubble(),
             feedback,
+            conversationLines,
             gesture
         };
     }
@@ -158,12 +163,13 @@ internal sealed class PanelService : IAsyncDisposable
 
     internal async Task<object> TalkAsync(string input,CancellationToken ct)
     {
+        var plan=await Social.TalkAsync(input,ct);
         await changes.WaitAsync(ct);
         try
         {
-            var reply=persona.Reply(input);
-            if(data.Settings.AllowsSpeech(TimeOnly.FromDateTime(DateTime.Now))) await voice.SayAsync(reply.Line,data.Settings.Volume);
-            return View(reply.Line,reply.Gesture);
+            var response=string.Join(" ",plan.Lines.Select(l=>l.Text));
+            if(response.Length>0 && data.Settings.AllowsSpeech(TimeOnly.FromDateTime(DateTime.Now))) await voice.SayAsync(response,data.Settings.Volume);
+            return View(response.Length>0?response:"这条不记。",plan.Gesture,plan.Lines);
         }
         finally {changes.Release();}
     }
@@ -246,5 +252,5 @@ internal sealed class PanelService : IAsyncDisposable
         finally { changes.Release(); }
     }
 
-    public async ValueTask DisposeAsync() { if (monitor is not null) await monitor.DisposeAsync(); voice.Dispose(); proxy.Dispose(); changes.Dispose(); }
+    public async ValueTask DisposeAsync() { await Social.DisposeAsync(); if (monitor is not null) await monitor.DisposeAsync(); voice.Dispose(); proxy.Dispose(); changes.Dispose(); }
 }

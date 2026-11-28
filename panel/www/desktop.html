@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Q-PET</title>
+  <link rel="stylesheet" href="/desktop.css" />
+</head>
+<body>
+  <div id="app">
+    <div class="drag-strip" aria-hidden="true"></div>
+    <div class="drag-handle" title="按住拖动窗口">拖动</div>
+
+    <div id="stage" class="stage" aria-label="桌面宠物"></div>
+
+    <button id="roleBubble" class="role-bubble" type="button" hidden>
+      <span id="roleText"></span>
+      <span class="hint">点一下回我一句</span>
+    </button>
+
+    <div id="miniBubble" class="mini-bubble" role="status" hidden>
+      <span id="miniText" class="text"></span>
+      <div class="row">
+        <button id="miniReply" type="button">回复</button>
+        <button id="miniOpen" type="button">打开输入</button>
+        <button id="miniClose" type="button">收起</button>
+      </div>
+    </div>
+
+    <div id="status" class="status" aria-live="polite"></div>
+
+    <section id="drawer" class="drawer" data-open="false" aria-label="对话面板" aria-hidden="true">
+      <div class="head">
+        <span class="title">和它说说话</span>
+        <div class="actions">
+          <button id="pinBtn" class="icon-btn" type="button" aria-pressed="false" title="置顶">置顶</button>
+          <button id="closeDrawer" class="close-x" type="button" title="收起 (Esc)" aria-label="收起">×</button>
+        </div>
+      </div>
+      <div id="history" class="history" aria-label="对话记录"></div>
+      <form id="compose" class="compose" autocomplete="off">
+        <div class="row">
+          <input id="utterance" type="text" maxlength="200" placeholder="想说点什么" aria-label="对它说的话" />
+          <button id="submitBtn" class="submit primary" type="submit">发送</button>
+        </div>
+        <div class="voice-row">
+          <button id="micBtn" class="icon-btn" type="button" aria-label="录音" title="录音">录音</button>
+          <span id="voiceState" class="state"></span>
+          <button id="cancelBtn" class="cancel" type="button" hidden>取消</button>
+        </div>
+        <span class="hint-line">录音只在本机进行，识别后先给你看，确认后再发送。</span>
+      </form>
+      <div id="meta" class="meta"></div>
+    </section>
+
+    <div class="dock">
+      <button id="textBtn" type="button" title="文字输入">文字</button>
+      <button id="micDockBtn" type="button" title="开始录音">麦克风</button>
+      <button id="expandBtn" type="button" title="展开">展开</button>
+      <button id="hideBtn" type="button" title="暂时隐藏">隐藏</button>
+    </div>
+  </div>
+  <script type="module" src="/desktop.mjs"></script>
+</body>
+</html>

@@ -9,10 +9,12 @@
     <RootNamespace>QPet</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="CoreChecks" />
     <Compile Remove="tests/**" />
     <Content Remove="tests/**;www/**" />
     <Content Include="www/**" CopyToOutputDirectory="PreserveNewest" />
     <Content Update="persona/q-pet.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="voice/Listen.ps1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../pets/q-pet/spritesheet.webp;../art/gestures.webp" Link="www/assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../model/**" Link="model/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

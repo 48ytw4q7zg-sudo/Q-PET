@@ -1,0 +1,67 @@
+/* Q-PET social panel styles. Scoped to #panel-social. Theme vars: --text,--text-dim,--line,--bg-elev,--accent. */
+#panel-social { display: grid; gap: 16px; padding: 16px; color: var(--text); }
+#panel-social[hidden] { display: none; }
+
+#panel-social .social-status {
+  display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg-elev); font-size: 13px;
+}
+#panel-social .social-status .dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); flex: none;
+}
+#panel-social .social-status .dot.on { background: var(--accent); }
+#panel-social .social-status .spacer { flex: 1; }
+
+#panel-social .social-error {
+  margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent);
+  border-radius: 6px; background: var(--bg-elev); color: var(--text); font-size: 13px; white-space: pre-wrap;
+}
+#panel-social .social-error[hidden] { display: none; }
+
+#panel-social .social-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+#panel-social fieldset {
+  margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px;
+  display: grid; gap: 10px; min-width: 0;
+}
+#panel-social legend { padding: 0 6px; font-size: 13px; font-weight: 600; color: var(--text); }
+#panel-social .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+#panel-social .row > label:first-child { min-width: 112px; color: var(--text-dim); }
+#panel-social .row .hint { flex-basis: 100%; color: var(--text-dim); font-size: 12px; }
+#panel-social label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+#panel-social input[type="text"], #panel-social input[type="password"], #panel-social input[type="time"], #panel-social input[type="number"], #panel-social select, #panel-social textarea {
+  font: inherit; font-size: 13px; color: var(--text); background: var(--bg-elev);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-width: 0; width: 100%; box-sizing: border-box;
+}
+#panel-social textarea { resize: vertical; min-height: 64px; }
+#panel-social input:focus, #panel-social select:focus, #panel-social textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+#panel-social button {
+  font: inherit; font-size: 13px; color: var(--text); background: var(--bg-elev);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer;
+}
+#panel-social button.primary { border-color: var(--accent); color: var(--accent); }
+#panel-social button.danger { color: var(--text); border-color: var(--line); opacity: 0.85; }
+#panel-social button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+#panel-social .list { display: grid; gap: 8px; }
+#panel-social .card {
+  display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg-elev); font-size: 13px;
+}
+#panel-social .card .meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--text-dim); font-size: 12px; }
+#panel-social .card .meta .grow { flex: 1; }
+#panel-social .card .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#panel-social .card details { font-size: 12px; color: var(--text-dim); }
+#panel-social .card details summary { cursor: pointer; }
+#panel-social .empty { color: var(--text-dim); font-size: 13px; }
+#panel-social .score { font-variant-numeric: tabular-nums; }
+#panel-social .bubble { padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--bg-elev); border-radius: 6px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#panel-social .note { color: var(--text-dim); font-size: 12px; }
+#panel-social .sim-lines { display: grid; gap: 6px; }
+#panel-social .sim-lines .line { padding: 6px 10px; border-radius: 12px; background: var(--bg-elev); border: 1px solid var(--line); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#panel-social .sim-lines .line .rt { color: var(--text-dim); font-size: 12px; }
+
+@media (max-width: 640px) {
+  #panel-social { padding: 10px; gap: 12px; }
+  #panel-social .row > label:first-child { min-width: 100%; }
+}

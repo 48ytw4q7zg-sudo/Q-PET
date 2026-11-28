@@ -2,7 +2,7 @@ const gestures = ['doze', 'stretch', 'coffee', 'inspect', 'snack', 'blush', 'cub
 const names = {pat:'blush', feed:'snack', checkin:'stretch', working:'inspect', waiting:'coffee', completed:'blush', failed:'surprise'};
 const rows = {idle:[0,6],working:[7,6],waiting:[6,6],completed:[8,6],failed:[5,8]};
 const gestureMs=1400;
-const expressions={doze:'sleepy',inspect:'curious',working:'curious',cube:'curious',surprise:'curious',blush:'proud',completed:'proud',checkin:'proud'};
+const expressions={doze:'sleepy',inspect:'curious',cube:'curious',surprise:'curious',blush:'proud',stretch:'proud'};
 const scripts = new Map();
 
 function loadScript(path) {
@@ -107,7 +107,7 @@ export function createStage(mount) {
         const k=1-Math.exp(-app.ticker.deltaMS/125);
         x+=((follow?targetX:0)-x)*k;y+=((follow?targetY:0)-y)*k;
         if(own){
-          const name=expressions[activeGesture()||phase]||'';
+          const name=expressions[activeGesture()||names[phase]]||'';
           if(name!==lastExpression){lastExpression=name;
             if(name){void model.expression(name).then(ok=>{if(ok&&lastExpression===name)mount.dataset.expression=name;}).catch(()=>{});}
             else {model.internalModel.motionManager.expressionManager?.resetExpression();delete mount.dataset.expression;}

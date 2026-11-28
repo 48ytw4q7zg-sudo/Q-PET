@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory(dir=args.scratch,prefix='q-pet-') as temp:
         for words,gesture in [('小鲸鱼在吗','stretch'),('蓝色大肥鱼','surprise'),('今天好累','doze'),('你偷吃 token 了','blush')]:
             code,reply=call('/api/talk',{'text':words});check(code==200 and reply['gesture']==gesture and 0<len(reply['feedback'])<=12,'local persona response '+gesture)
         check(call('/api/talk',{'text':'a'*121})[0]==400 and call('/api/action',{'action':'other'})[0]==400,'invalid local dialogue and actions rejected')
-        check(call('/api/settings',{'theme':'other'})[0]==400 and '今天好累' not in (state/'pet-state.json').read_text(encoding='utf-8'),'dialogue is not persisted and settings are validated')
+        check(call('/api/settings',{'theme':'other'})[0]==400 and '今天好累' not in (state/'pet-state.json').read_text(encoding='utf-8'),'social memory is separate from care data and settings are validated')
         check('静音' in action('testVoice')['feedback'],'voice master control')
         t=dt.datetime.now(); start=(t-dt.timedelta(minutes=4)).strftime('%H:%M'); end=(t+dt.timedelta(minutes=4)).strftime('%H:%M')
         configure(voiceEnabled=True,quietStart=start,quietEnd=end,volume=52)

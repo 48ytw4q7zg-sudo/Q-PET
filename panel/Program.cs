@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using QPet.Social;
 
 namespace QPet;
 
@@ -22,7 +23,13 @@ internal static class Program
         {
             if (args is ["--serve"]) { await ServeAsync(); return 0; }
             if (args is ["--url"]) { Console.WriteLine(await OpenAsync()); return 0; }
+            if (args is ["--desktop"]) return DesktopLauncher.Open()?0:2;
             if (args is ["--stop-panel"]) { await StopPanelAsync(); return 0; }
+            if (args is ["--model-smoke"]) {
+                using var model=new LocalModel(Path.Combine(DataDirectory,"social"));var id=model.Describe().DefaultModel;
+                var (plan,status)=await model.DecideAsync(new("test","1","测试","你好，只回一句短句",true,true,false,false,null,DateTimeOffset.UtcNow),new([],[],null,[],null),id,256,CancellationToken.None);
+                Console.WriteLine(JsonSerializer.Serialize(new{model=id,maxOutputTokens=256,validDecision=plan?.Lines.Count>0,status},Json)); return plan?.Lines.Count>0?0:1;
+            }
             if (args is ["--use-core" or "--use-model", var path]) { new ModelLibrary(DataDirectory, AppDirectory).Select(args[0], path); Console.WriteLine("Q-PET model configuration saved."); return 0; }
             if (args is [] or ["--mcp"]) { await McpAsync(); return 0; }
             Console.Error.WriteLine("QPet.Panel --mcp | --url | --use-core FILE | --use-model FILE"); return 2;
@@ -160,8 +167,38 @@ internal static class Program
                 throw new ArgumentException("请输入一句话。");
             return Results.Json(await service.TalkAsync(value.GetString()!,ct),Json);
         });
+        app.MapGet("/api/social/state",(HttpRequest req)=>Results.Json(service.Social.State(req.Query["scope"].FirstOrDefault()??SocialEngine.Owner),Json));
+        app.MapPost("/api/social/models/refresh",async(CancellationToken ct)=>{
+            try{
+                var (count,catalog)=await service.Social.RefreshModelsAsync(ct);
+                return Results.Json(new{count,model=catalog},Json);
+            }catch(InvalidDataException e){return Results.Json(new{error=e.Message},statusCode:502);}
+            catch(OperationCanceledException) when(!ct.IsCancellationRequested){return Results.Json(new{error="获取模型列表超时。"},statusCode:504);}
+            catch(Exception e) when(e is HttpRequestException or IOException or JsonException or UnauthorizedAccessException or FormatException or InvalidOperationException)
+            {return Results.Json(new{error="无法读取本机代理的模型目录。"},statusCode:502);}
+        });
+        app.MapPost("/api/voice-input",(CancellationToken ct)=>VoiceInput.ListenAsync(ct));
+        app.MapPost("/api/desktop/open",()=>DesktopLauncher.Open()?Results.Ok(new{opened=true}):Results.UnprocessableEntity(new{error="本机尚未安装 Q-PET 桌面分身。"}));
+        app.MapGet("/api/social/bubble",()=>Results.Text(JsonSerializer.Serialize(service.Social.Bubble(),Json),"application/json"));
+        app.MapPost("/api/social/settings",async(HttpRequest req,CancellationToken ct)=>{
+            using var doc=await JsonDocument.ParseAsync(req.Body,cancellationToken:ct);service.Social.Configure(doc.RootElement);return Results.Json(service.Social.State(),Json);
+        });
+        app.MapPost("/api/social/forget",async(HttpRequest req,CancellationToken ct)=>{
+            using var doc=await JsonDocument.ParseAsync(req.Body,cancellationToken:ct);
+            if(doc.RootElement.ValueKind!=JsonValueKind.Object||!doc.RootElement.TryGetProperty("id",out var id)||id.ValueKind!=JsonValueKind.String)throw new ArgumentException("请选择一条当前记忆。");
+            string? scope=doc.RootElement.TryGetProperty("scope",out var sc)&&sc.ValueKind==JsonValueKind.String?sc.GetString():null;
+            service.Social.Forget(id.GetString()!,scope);return Results.Json(service.Social.State(scope??SocialEngine.Owner),Json);
+        });
+        app.MapPost("/api/social/preview",()=>Results.Json(service.Social.Preview(),Json));
+        app.MapPost("/api/social/simulate",async(HttpRequest req,CancellationToken ct)=>{
+            using var doc=await JsonDocument.ParseAsync(req.Body,cancellationToken:ct);var obj=doc.RootElement;
+            if(obj.ValueKind!=JsonValueKind.Object || !obj.TryGetProperty("text",out var t)||t.ValueKind!=JsonValueKind.String||t.GetString() is not {Length:>0 and <=500} text) throw new ArgumentException("模拟消息须为 1 至 500 个字符。");
+            bool Flag(string key)=>obj.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.True;
+            return Results.Json(await service.Social.SimulateAsync(text,Flag("addressed"),Flag("quoteOther"),ct),Json);
+        });
         var assets = new Dictionary<string, string>(StringComparer.Ordinal)
         {
+            ["desktop.html"]="text/html; charset=utf-8", ["desktop.mjs"]="text/javascript", ["desktop.css"]="text/css", ["social.mjs"]="text/javascript", ["social.css"]="text/css",
             ["index.html"] = "text/html; charset=utf-8",
             ["style.css"] = "text/css; charset=utf-8",
             ["app.mjs"] = "text/javascript",
@@ -174,6 +211,7 @@ internal static class Program
         app.MapGet("/{**path}", (HttpContext ctx, string? path) =>
         {
             var key = string.IsNullOrEmpty(path) ? "index.html" : path;
+            if(key=="desktop")key="desktop.html";
             if (assets.TryGetValue(key, out var type)) return Results.File(Path.Combine(AppDirectory, "www", key), type);
             var route = "/" + key;
             if (models.Package?.Resources.TryGetValue(route, out var resource) == true)
@@ -194,8 +232,9 @@ internal static class Program
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
             while (await timer.WaitForNextTickAsync(ct))
             {
-                if (Stopwatch.GetElapsedTime(Interlocked.Read(ref lastRequest)) > TimeSpan.FromMinutes(15)) break;
+                if (!service.Social.RequiresResidency && Stopwatch.GetElapsedTime(Interlocked.Read(ref lastRequest)) > TimeSpan.FromMinutes(15)) break;
                 models.Refresh(); await service.TickAsync(ct);
+                await service.Social.TickAsync(DateTimeOffset.UtcNow,ct);
                 if (announcement.IsFaulted) await announcement;
             }
         }
@@ -218,8 +257,9 @@ internal static class Program
                 {
                     "initialize" => new { protocolVersion = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("protocolVersion", out var ver) && ver.GetString() is "2024-11-05" or "2025-03-26" or "2025-06-18" or "2025-11-25" ? ver.GetString() : "2025-11-25", capabilities = new { tools = new { } }, serverInfo = new { name = "q-pet", version = "1.1.0" } },
                     "ping" => new { },
-                    "tools/list" => new { tools = new[] { new { name = "open_q_pet", description = "打开本机 Q-PET 面板。将返回的回环地址打开在当前 Codex 聊天内的浏览器中。", inputSchema = new { type = "object", properties = new { }, additionalProperties = false } } } },
+                    "tools/list" => new { tools = new[]{Tool("open_q_pet","打开本机 Q-PET 面板。将返回的回环地址打开在当前聊天的 Codex 浏览器。"),Tool("open_q_pet_desktop","在用户要求时显示本机安装的 Q-PET Electron 桌面分身。")}},
                     "tools/call" when args.ValueKind == JsonValueKind.Object && args.TryGetProperty("name", out var n) && n.GetString() == "open_q_pet" => new { content = new[] { new { type = "text", text = await OpenAsync() } } },
+                    "tools/call" when args.ValueKind==JsonValueKind.Object && args.TryGetProperty("name",out var dn) && dn.GetString()=="open_q_pet_desktop" => new{content=new[]{new{type="text",text=DesktopLauncher.Open()?"Q-PET 桌面分身已打开。":"请先安装桌面分身。"}}},
                     _ => null
                 };
                 answer = result is null ? new { jsonrpc = "2.0", id, error = new { code = -32601, message = "Unknown method or tool" } } : new { jsonrpc = "2.0", id, result };
@@ -229,4 +269,5 @@ internal static class Program
             await Console.Out.WriteLineAsync(JsonSerializer.Serialize(answer, Json)); await Console.Out.FlushAsync();
         }
     }
+    private static object Tool(string name,string description)=>new{name,description,inputSchema=new{type="object",properties=new{},additionalProperties=false}};
 }
