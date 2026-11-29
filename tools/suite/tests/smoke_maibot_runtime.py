@@ -202,10 +202,9 @@ def run(python: Path, keep=False, load_only=False):
             'cooperation':{'enabled':True,'dialogueAgent':'maibot','toolAgent':'astrbot'}})
         private=json.loads((root/'config/suite.json').read_text())
         shutil.copytree(REPOSITORY/'integrations/maibot-qpet-bridge',instance/'plugins/qpet-cooperation-bridge',ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
-        probe_code = "from src.plugin_runtime.runner.plugin_loader import PluginLoader; import os,json; loader=PluginLoader(host_version='1.4.8'); loaded=loader.discover_and_load([os.path.join(os.environ['MAIBOT_INSTANCE_DIR'],'plugins')]); assert not loader._failed_plugins, loader._failed_plugins; bridge=next(p for p in loaded if p.plugin_id=='qpet.cooperation-bridge'); names={x['name'] for x in bridge.instance.get_components()}; assert {'qpet_lookup','qpet_cooperation_gateway','qpet_desktop_gateway'}.issubset(names); print('Q-PET REAL HOST LOADER PASSED')"
-        probe=subprocess.run([str(python),'-c',probe_code],cwd=instance,env=env,capture_output=True,timeout=60)
+        probe=subprocess.run([str(python),str(REPOSITORY/'tools/suite/tests/check_maibot_host_contract.py')],cwd=instance,env=env,capture_output=True,timeout=60)
         (directory/'host-loader.log').write_bytes(probe.stdout+probe.stderr)
-        if probe.returncode: raise RuntimeError('Actual MaiBot Host plugin manifest/lifecycle/component validation failed; inspect private host-loader.log.')
+        if probe.returncode: raise RuntimeError('Actual MaiBot Host registration/schema/Runner validation failed; inspect private host-loader.log.')
         if load_only:
             return {'ok':True,'runtime':'MaiBot 1.4.8 local wheel','actualHostPluginLoader':True,'realSdkComponents':True,
                     'hostRuntimeStarted':False,'qqStarted':False,'realProviderCalled':False,

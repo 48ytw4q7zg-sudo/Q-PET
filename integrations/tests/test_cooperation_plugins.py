@@ -276,6 +276,20 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             PLUGIN.outgoing_segments([{"type": "at", "data": {"target_user_id": "all"}}])
 
+    async def test_sdk_emoji_uses_llbot_image_subtype_contract(self) -> None:
+        encoded = base64.b64encode(b"fixture animated emoji").decode()
+        result = await self.plugin.send_qq({
+            "session_id": "actual-host-stream-12001", "message_id": "mai-emoji-14",
+            "raw_message": [{"type": "emoji", "data": "", "binary_data_base64": encoded}],
+        }, {"scope": PLUGIN.ROUTE_SCOPE})
+        self.assertTrue(result["success"])
+        payload = [body for path, body in self.qpet_calls if path == "deliveries"][-1]
+        # Pinned LLBot OB11MessageImage uses subType, unlike face.sub_type.
+        # This also matches Q-PET's intentionally strict image field whitelist.
+        self.assertEqual(payload["segments"], [{
+            "type": "image", "data": {"file": "base64://" + encoded, "subType": 1},
+        }])
+
     async def test_actual_maisaka_entry_ignores_managed_idle_timer(self) -> None:
         source = ROOT / "vendor/maibot/src/maisaka/reasoning_engine.py"
         tree = ast.parse(source.read_text(encoding="utf-8-sig"))

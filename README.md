@@ -8,8 +8,8 @@
 
 1. 在 **Windows x64** 上把整个仓库解压到短路径，例如 `D:\Q-PET`。不要直接在压缩包预览里运行脚本。
 2. 双击 **`Install-QPetSuite.cmd`**。安装器自动准备私有 .NET 10、Node 24、uv、Python 3.12/3.13、Yarn、pnpm、Bun，构建仓库内源码和前端，再安装桌宠。首次安装需要联网下载工具、依赖和已校验的 NTQQ 原生资源。
-3. 进入桌宠设置的 **统一组件**。填写 OpenAI 兼容 API 根地址和 API Key，点击 **获取模型列表**，选完整模型 ID，再点 **测试模型**。可用本机代理，也可直接用远端 HTTPS 服务；不必额外安装 CLIProxyAPI 或 CC Switch。
-4. 启用协作，选择 **MaiBot / AstrBot / Q-PET** 对话引擎。MaiBot 可以把工具任务交给 AstrBot；AstrBot 可调用 Q-PET 的角色状态、当前会话上下文和动作。保存配置后由统一控制器重新启动组件。
+3. 进入桌宠设置的 **统一组件**，先勾选 **启用实时模型**。填写 OpenAI 兼容 API 根地址和 API Key，点击 **获取模型列表**，选完整模型 ID，再点 **测试所选模型**。测试不会自动开启实时模型。可用本机代理，也可直接用远端 HTTPS 服务；不必额外安装 CLIProxyAPI 或 CC Switch。
+4. 在 **运行方式** 中选择 **统一协作（推荐）**，选择 **MaiBot / AstrBot / Q-PET** 对话引擎。MaiBot 可以把工具任务交给 AstrBot；AstrBot 可调用 Q-PET 的角色状态、当前会话上下文和动作。点击 **保存设置并启动**，由统一控制器应用配置并重新启动组件。
 5. 先在桌面聊天。需要 QQ 时，再填机器人 QQ、主人 QQ、允许的协作群，并在 LLBot 管理页完成上游 Auth Token 与 QQ 登录。**模型 API Key 不能代替 QQ 登录或 LLBot 授权。**
 6. 以后双击 **`Start-QPetSuite.cmd`**。整套登录自启、状态、重启和三个原生管理页都在统一组件页。
 

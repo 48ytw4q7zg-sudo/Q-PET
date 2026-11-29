@@ -111,7 +111,7 @@ def outgoing_segments(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
             base64.b64decode(encoded, validate=True)
             field: dict[str, Any] = {"file": "base64://" + encoded}
             if kind == "emoji":
-                field["sub_type"] = 1
+                field["subType"] = 1
             result.append({"type": "record" if kind == "voice" else "image", "data": field})
         elif kind in {"imageurl", "voiceurl", "videourl"}:
             uri = urlparse(str(data or ""))

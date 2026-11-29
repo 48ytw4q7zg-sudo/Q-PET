@@ -86,6 +86,29 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./tools/tests/suite-installer.tests.ps1 -WindowsLifecycle
+  maibot-runtime:
+    name: Actual MaiBot source backend and SDK runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Build the actual backend with its pinned runtime dependencies
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.13.10
+          python -c "import shutil; shutil.copytree('vendor/maibot', '.runtime/maibot-backend-ci/source', ignore=shutil.ignore_patterns('.git', 'node_modules', '.venv', '__pycache__', '*.pyc'))"
+          uv build --no-config --python 3.13 --wheel --out-dir "$PWD/.runtime/maibot-backend-ci/wheels" "$PWD/.runtime/maibot-backend-ci/source"
+          uv venv --python 3.13 .runtime/maibot-backend-ci/venv
+          uv pip install --python .runtime/maibot-backend-ci/venv/bin/python .runtime/maibot-backend-ci/wheels/maibot-1.4.8-py3-none-any.whl 'maibot-dashboard==1.10.8' 'maibot-plugin-sdk==2.23.0' 'silk-python>=0.2.8'
+      - name: Exercise real Host, Planner, tool discovery and gateway callbacks
+        run: python tools/suite/tests/smoke_maibot_runtime.py --python .runtime/maibot-backend-ci/venv/bin/python
+        # This fast backend check uses the pinned published Dashboard. The full
+        # Windows source-install job below builds and verifies the local frontend.
   source-install:
     name: Build and install the complete Windows source suite
     runs-on: windows-latest
@@ -112,6 +135,12 @@ jobs:
           ./tools/Get-QPetSuiteStatus.ps1 -Root "$PWD/.runtime/suite" -Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Output ("Installed source build: " + $state.sourceBuild.buildId)
+      - name: Exercise installed LLBot manager and local plugins without QQ login
+        shell: powershell
+        run: |
+          $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          & $state.paths.python ./tools/suite/tests/smoke_llbot_runtime.py --node $state.paths.llbotExecutable --core (Split-Path -Parent $state.paths.llbot)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise installed AstrBot Agent, generated credentials and Q-PET tools
         shell: powershell
         run: |

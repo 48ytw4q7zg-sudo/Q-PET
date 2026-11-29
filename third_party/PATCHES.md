@@ -19,6 +19,13 @@
 - 原因：统一页面的允许时段、空闲与冷却设置由 Q-PET 执行，MaiBot 的另一套静默定时器不能绕过这些设置。
 - 验证：固定源码的调度入口测试与真实 SDK 主动调用测试；桌面和 QQ 均使用同一受管范围标识。
 
+## MaiBot 延迟工具的参数 Schema
+
+- 文件：`vendor/maibot/src/maisaka/chat_loop_service.py`。
+- 改动：工具清单查询和延迟工具 Schema 恢复使用宿主已经登记的真实会话，保留平台、群与用户范围；找不到会话时继续采用没有平台权限的上下文。
+- 原因：Windows 真实 Host/Planner 测试发现，`tool_search` 能发现 `qpet_lookup`，随后恢复 Schema 的代码却遗漏平台。受平台限制的工具因此被排除，参数过滤器把模型的必填 `query` 清空，插件最终收到缺少参数的调用。修复没有取消平台检查，也没有为缺失查询伪造默认内容。
+- 验证：`check_maibot_host_contract.py` 使用实际安装的 Host、组件注册表、参数过滤器和 Runner RPC 信封，检查正确平台保留 `query`、不相关平台拒绝、模型伪造身份被移除，以及真实 Runner 将调用传入插件；完整运行仍由真实 MaiBot 和三进程协作 smoke 验证。
+
 ## 构建与分发
 
 - `vendor/maibot/src/A_memorix/.gitattributes` 为自动识别的文本指定 `eol=lf`。该子目录的上游属性覆盖根目录规则，Windows 的 `core.autocrlf=true` 原本会改写 155 个检出文件，导致同一源码的校验不一致。保留逐字节校验，并用真实 Git 检出回归测试确认 LF 与发布 ZIP 一致。

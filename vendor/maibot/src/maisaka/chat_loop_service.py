@@ -686,6 +686,24 @@ class MaisakaChatLoopService:
         self.planner_request_snapshot: PlannerRequestSnapshot | None = None
         self.passive_replyer_override: Optional[bool] = None
 
+    def _build_tool_availability_context(self) -> ToolAvailabilityContext:
+        """从宿主已有会话恢复工具筛选范围，不从模型参数推断平台。"""
+        session = chat_manager.get_session_by_session_id(self._session_id)
+        if session is not None:
+            return ToolAvailabilityContext(
+                session_id=session.session_id,
+                stream_id=session.session_id,
+                is_group_chat=session.is_group_session,
+                platform=session.platform,
+                group_id=session.group_id,
+                user_id=session.user_id,
+            )
+        return ToolAvailabilityContext(
+            session_id=self._session_id,
+            stream_id=self._session_id,
+            is_group_chat=self._is_group_chat,
+        )
+
     @property
     def behavior_style_prompt(self) -> str:
         """返回 Planner 使用的行为风格提示词。"""
@@ -1229,11 +1247,7 @@ class MaisakaChatLoopService:
             # 由调用方直接给出的定义无法追溯工具来源
             tool_provider_types = [""] * len(all_tools)
         elif self._tool_registry is not None:
-            availability_context = ToolAvailabilityContext(
-                session_id=self._session_id,
-                stream_id=self._session_id,
-                is_group_chat=self._is_group_chat,
-            )
+            availability_context = self._build_tool_availability_context()
             tool_specs = await self._tool_registry.list_tools(availability_context)
             tool_specs = [
                 spec for spec in tool_specs if spec.provider_name != "maisaka_builtin"
@@ -1242,11 +1256,7 @@ class MaisakaChatLoopService:
             all_tools = [tool_spec.to_llm_definition() for tool_spec in tool_specs]
             tool_provider_types = [tool_spec.provider_type for tool_spec in tool_specs]
         else:
-            availability_context = ToolAvailabilityContext(
-                session_id=self._session_id,
-                stream_id=self._session_id,
-                is_group_chat=self._is_group_chat,
-            )
+            availability_context = self._build_tool_availability_context()
             builtin_definitions = get_builtin_tools(
                 availability_context, passive_replyer=self._get_chat_prompt_name() in {"planner_passive_group", "planner_passive_private"},
             )
@@ -1412,9 +1422,7 @@ class MaisakaChatLoopService:
             if call.func_name not in tool_schemas
         }
         if missing_tool_names and self._tool_registry is not None:
-            for spec in await self._tool_registry.list_tools(ToolAvailabilityContext(
-                session_id=self._session_id, stream_id=self._session_id, is_group_chat=self._is_group_chat,
-            )):
+            for spec in await self._tool_registry.list_tools(self._build_tool_availability_context()):
                 if spec.name in missing_tool_names:
                     tool_schemas[spec.name] = spec.parameters_schema
         final_output_items = filter_tool_call_items(final_output_items, tool_schemas)

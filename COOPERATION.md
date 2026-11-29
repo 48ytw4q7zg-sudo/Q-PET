@@ -79,6 +79,8 @@ python -m unittest discover -s .\integrations\tests -p "test_*.py" -v
 
 CoreChecks 使用真实生产协调器和独立 HTTP/WebSocket 对端测试完整协议、实际 OneBot 回执、SSE、去重、失败和权限；Python 测试导入真实固定 SDK 和真实 aiohttp 服务，宿主 RPC 对端使用可控测试实例。
 
-Windows 完整安装任务还执行三个运行测试：实际安装的 AstrBot Agent、实际安装的 MaiBot Host，以及 `tools/suite/tests/smoke_cooperative_runtime.py` 的三进程桌面链路。最后一项只用本机服务模拟模型供应商，Q-PET、MaiBot、AstrBot、内部接口、会话绑定和出站记录均为实际实现；从 `/api/talk` 输入，要求查询工具经过 AstrBot 返回 MaiBot，最终写入真实桌面气泡和发送记录。命令及分层测试范围见 [integrations/README.md](integrations/README.md)。
+Windows 完整安装任务还执行四个运行测试：未配置 QQ 账号的实际 LLBot 管理页和本地插件、实际安装的 AstrBot Agent、实际安装的 MaiBot Host，以及 `tools/suite/tests/smoke_cooperative_runtime.py` 的三进程桌面链路。最后一项只用本机服务模拟模型供应商，Q-PET、MaiBot、AstrBot、内部接口、会话绑定和出站记录均为实际实现；从 `/api/talk` 输入，要求查询工具经过 AstrBot 返回 MaiBot，最终写入真实桌面气泡和发送记录。命令及分层测试范围见 [integrations/README.md](integrations/README.md)。
+
+独立的 Ubuntu 任务提前验证实际 MaiBot 后端、Host 与 SDK 调用，避免等所有前端构建完才发现工具参数不匹配。该任务构建本地后端 wheel，并使用固定版本的已发布 Dashboard；完整 Windows 安装任务仍负责验证本地 Dashboard 的构建与安装。
 
 这些测试不使用 QQ 登录态，不证明维护者账号已发送消息，也不替代你的真实供应商与 Windows 登录重启验收。`--load-only` 和 `--prepare-only` 只检查加载或准备步骤，不代表完整运行链已通过。

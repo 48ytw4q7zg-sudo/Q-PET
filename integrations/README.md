@@ -77,15 +77,16 @@ python -m unittest discover -s integrations/tests -p 'test_*.py' -v
 
 CoreChecks 使用真实的本机 HTTP/WebSocket 服务、生产客户端、AstrBot SSE 帧和 OneBot 回执模拟端。Python 测试导入实际固定版本 SDK，通过其装饰器、PluginContext 和能力代理运行真实的 aiohttp 插件监听器；只有 Host RPC 与平台回复是测试端。
 
-源码安装完成后，还可以运行三个独立的进程测试：
+源码安装完成后，还可以运行四个独立的进程测试：
 
 | 脚本 | 实际运行的部分 | 使用测试端的部分 |
 | --- | --- | --- |
+| `tools/suite/tests/smoke_llbot_runtime.py` | 本地构建 LLBot 管理进程、WebUI、NTQQ 与 OneBot11 插件的加载和共享 SDK | 无 QQ 账号、无 Auth Token，关闭 OneBot 连接，检查未登录状态 |
 | `tools/suite/tests/smoke_astrbot_runtime.py` | 本地构建 AstrBot、真实 Agent、SDK 工具注册、SSE、自动生成的 API Key | 模型供应商、Q-PET 状态接口 |
 | `tools/suite/tests/smoke_maibot_runtime.py` | 本地构建 MaiBot、真实 Host/Planner、工具发现、SDK 双工网关与回调 | 模型供应商、Q-PET/AstrBot 接口 |
 | `tools/suite/tests/smoke_cooperative_runtime.py` | Q-PET 本机服务、MaiBot Host/Planner、AstrBot 完整 Agent、实际角色状态工具、桌面气泡和持久化发送回执 | 仅模型供应商 |
 
-第三项从真实 Q-PET `/api/talk` 输入，要求 MaiBot 调用 `qpet_lookup`、AstrBot 再调用真实 Q-PET 状态工具，随后 MaiBot 继续回复，并检查 Q-PET 实际保存的会话映射与出站记录。测试不会启动 LLBot、登录 QQ 或调用真实模型供应商；它证明桌面协作链路，不冒充 QQ 实机验收。
+最后一项从真实 Q-PET `/api/talk` 输入，要求 MaiBot 调用 `qpet_lookup`、AstrBot 再调用真实 Q-PET 状态工具，随后 MaiBot 继续回复，并检查 Q-PET 实际保存的会话映射与出站记录。这个链路测试不会启动 LLBot、登录 QQ 或调用真实模型供应商；它证明桌面协作链路，不冒充 QQ 实机验收。独立的 LLBot 测试只加载组件和管理页，账号保持未配置。
 
 默认安装目录下，在仓库根目录用 PowerShell 执行：
 
