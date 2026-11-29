@@ -2,13 +2,13 @@
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const heightOf = width => Math.round(width * 13 / 12);
 
-// 以 2K（2560 × 1600）为基准：角色宽度 300～831 物理像素。其他分辨率按物理宽高比例中较小者换算。
-// 返回值为 DIP（= 物理像素 ÷ Windows 缩放），2K@150% 即 200～554 DIP。
+// 以 2K（2560 × 1600）为基准：角色宽度 217～831 物理像素。其他分辨率按物理宽高比例中较小者换算。
+// 返回值为 DIP（= 物理像素 ÷ Windows 缩放），同一分辨率在任何缩放下角色物理大小一致；2K@150% 即 145～554 DIP。
 // 不设屏幕四分之一上限；角色由 reachable() 保证头部位置在屏幕内。
 // displayBounds 为 Electron DIP 坐标；scaleFactor 为该显示器的 Windows 缩放（1.5 即 150%）。
 const BASE_WIDTH = 2560;
 const BASE_HEIGHT = 1600;
-const BASE_MIN_WIDTH = 300;
+const BASE_MIN_WIDTH = 217;
 const BASE_MAX_WIDTH = 831;
 
 function limits(displayBounds, scaleFactor = 1) {
