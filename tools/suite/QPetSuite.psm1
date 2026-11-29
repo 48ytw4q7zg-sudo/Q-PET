@@ -48,20 +48,9 @@ function Initialize-QPetSuiteRoot {
         }
     }
     [void][IO.Directory]::CreateDirectory($Root)
-    $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $acl = New-Object Security.AccessControl.DirectorySecurity
-    $acl.SetOwner($currentUser)
-    $acl.SetAccessRuleProtection($true, $false)
-    $inheritance = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
-    $principals = @($currentUser, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
-        [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
-    foreach ($principal in $principals) {
-        $rule = [Security.AccessControl.FileSystemAccessRule]::new($principal,
-            [Security.AccessControl.FileSystemRights]::FullControl, $inheritance,
-            [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
-        [void]$acl.AddAccessRule($rule)
-    }
-    Set-Acl -LiteralPath $Root -AclObject $acl
+    # The installer inherits the current user's ACL. Granting explicit ACLs is
+    # unnecessary here and Set-Acl can require SeSecurityPrivilege on Windows
+    # when the inherited descriptor carries a SACL.
     if (!$marker) {
         Write-QPetSuiteJson $markerPath @{ schemaVersion = 1; application = 'Q-PET Suite'; createdAt = [DateTime]::UtcNow.ToString('o') }
     }

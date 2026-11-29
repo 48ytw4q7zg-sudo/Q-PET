@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([string]$CubismCore,[switch]$Desktop,[switch]$Standalone,[switch]$StartOnLogin,
       [ValidateSet('proxy','pi','codex')][string]$Agent)
 $ErrorActionPreference = 'Stop'
