@@ -264,6 +264,9 @@ button, input { font-family: inherit; font-size: inherit; }
 .pet-menu button:focus-visible,.pet-menu input:focus-visible { outline:2px solid var(--accent); }
 .pet-menu label,.pet-menu input { grid-column:1/-1; width:100%; }
 .pet-menu label { display:flex; justify-content:space-between; }
+.pet-menu .startup-option { justify-content:flex-start;align-items:center;gap:7px;min-height:28px;cursor:pointer; }
+.pet-menu .startup-option input { grid-column:auto;width:auto;margin:0; }
+.startup-note { grid-column:1/-1;color:var(--muted);font-size:11px;line-height:1.45;overflow-wrap:anywhere; }
 #resizeGrip { cursor:nwse-resize; touch-action:none; }
 .drawer { bottom:0; padding-top:12px; }
 .drawer .icon-btn { width:auto; padding:0 7px; }

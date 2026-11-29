@@ -62,7 +62,7 @@ if (!(Test-Path -LiteralPath $dll)) {
     if (!(Test-Path -LiteralPath (Join-Path $staging 'model\q-pet.moc3'))) {throw 'Q-PET model missing from build.'}
     [IO.Directory]::Move($staging,$app)
 }
-foreach($part in @('www\app.mjs','www\renderer.mjs','www\hd-stage.mjs','www\desktop.html','www\desktop.css','www\desktop.mjs','www\task-cards.mjs','www\assets\spritesheet.webp','model\q-pet.moc3','hd\poses.json','providers\cc-switch.py')) {
+foreach($part in @('www\app.mjs','www\renderer.mjs','www\hd-stage.mjs','www\hit-test.mjs','www\desktop.html','www\desktop.css','www\desktop.mjs','www\task-cards.mjs','www\assets\spritesheet.webp','model\q-pet.moc3','hd\poses.json','providers\cc-switch.py')) {
     if (!(Test-Path -LiteralPath (Join-Path $app $part))) {throw "Missing panel resource $part"}
 }
 if ($CubismCore) {

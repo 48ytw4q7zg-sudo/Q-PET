@@ -4,7 +4,28 @@
 
 ## 群友怎样接话
 
-QQ 使用已有的本机 OneBot v11 正向 WebSocket。先在「连接与记忆」填写回环地址、允许收发的群号及本人 QQ，再开启连接。有鉴权的网关从 Q-PET 进程环境读取 `Q_PET_ONEBOT_TOKEN`。请在本机配置令牌。浏览器没有令牌输入框。没有 QQ 网关时，面板内的模拟群仍可使用。
+QQ 使用已有的本机 OneBot v11 正向 WebSocket。Q-PET 不包含 QQ 登录客户端，需先运行网关并登录 QQ。在「连接与记忆」填写回环地址、允许收发的群号及本人 QQ，再开启连接。有鉴权时可在页面保存访问令牌；令牌存入当前用户的 Windows 凭据管理器，不写进社交设置或返回页面。未保存令牌时仍兼容进程环境中的 `Q_PET_ONEBOT_TOKEN`。没有 QQ 网关时，面板内的模拟群仍可使用。
+
+### 以 NapCat 为例连接
+
+1. 启动 NapCat 并完成 QQ 登录。管理页面使用启动日志显示的 HTTP 地址，例如 `http://127.0.0.1:6099/webui/`，实际端口以日志为准。
+2. 在网络配置中新增 **WebSocket 服务器**，启用，监听地址填 `127.0.0.1`，端口例如 `6700`，消息格式可选 `array`。Q-PET 是连接它的客户端，不需要配置反向 WebSocket。
+3. 在 Q-PET 填 `ws://127.0.0.1:6700/`。OneBot 的 `/` 同时提供事件和 API；`/api` 只有调用，`/event` 只有事件，均不适合 Q-PET 的双向对话。
+4. 如网关启用了鉴权，将其 **网络配置 token** 填入 Q-PET 并保存。不要填写 NapCat 管理网页的登录密码。清除 Q-PET 保存的令牌后，如仍有环境变量，连接会使用环境变量。
+5. 填写主人 QQ 或群白名单，勾选启用连接并保存，点击 **立即重连**。主人 QQ 是授权私聊的对方账号；网关登录账号发出的自身消息不会触发自我回复。
+
+`ws://` 不是可在浏览器地址栏打开的网页。`ERR_UNKNOWN_URL_SCHEME` 不等于网关连接失败；以 Q-PET 的连接状态为准。重连按钮只建立连接和接收事件，不会主动发送 QQ 消息。状态中的「主动发言 → 桌面」仅决定主动搭话的目的地，不会把收到的 QQ 对话回复转移到桌面。
+
+| 连接状态 | 检查什么 |
+| --- | --- |
+| 端口拒绝连接 | 网关是否运行、正向 WS 是否启用、两边端口是否一致 |
+| HTTP 401 / 403 | OneBot 网络访问令牌是否一致 |
+| HTTP 404 或未升级为 WebSocket | 是否填了错误路径、HTTP 管理端口，或配置了错误服务类型 |
+| 握手超时 | 本机网关是否卡住，WS 服务是否正常响应 |
+| WebSocket 已连接但未收到 OneBot v11 事件 | 是否连接到正确的双向网关，事件推送和登录是否正常 |
+| QQ 账号离线 | 在网关中重新登录 QQ，等待在线心跳 |
+
+官方说明：[OneBot 正向 WebSocket](https://github.com/botuniverse/onebot-11/blob/master/communication/ws.md)、[OneBot 鉴权](https://github.com/botuniverse/onebot-11/blob/master/communication/authorization.md)、[NapCat 网络配置](https://github.com/NapNeko/NapCatDocs/blob/main/src/config/basic.md)。
 
 网关只处理授权群和本人私聊的事件。普通群聊中，模型可以跳过观察、看过后保持安静、回复一至三条、引用当前群的消息，以及在收尾时留下续聊线索。小鲸鱼沿用角色卡里的点名习惯，私聊、直接点名、@ 或引用她的消息会得到简短回应。若模型对此选择沉默，本地角色会接一句。无关的第三方引用可以直接跳过。每条回复单独发送，网关确认后才记为已发。重复事件会去重。
 
@@ -33,7 +54,9 @@ QQ 使用已有的本机 OneBot v11 正向 WebSocket。先在「连接与记忆�
 
 在「连接与记忆」分别选择 **对话 Agent** 和 **模型**。内置方式由 Q-PET 直接请求本机模型。pi 会启动本机 pi 处理本轮，优先使用已有的 pic 启动器。Codex CLI 只在选中并有一轮需要处理时启动。关闭「使用实时模型」可以完全使用离线角色规则。界面显示最近一轮实际使用的 Agent，遇到运行失败会说明已改用本地回应。
 
-两个外部 Agent 都使用临时工作目录和一次性本机连接。pi 使用 Messages 接口，Codex CLI 使用 Responses 接口，Q-PET 将当前范围的对话交给选定接口并取回文本。每轮只接受一次上游模型请求。真实凭据由 Q-PET 后端持有。群消息和模型输出只能产生文字、引用及白名单内的角色动作。存在近期意图时，所选 Agent 可以在允许的空闲时段开口，也可以保持安静。
+两个外部 Agent 都使用临时工作目录和一次性本机连接。pi 使用临时 Messages 接口，Codex CLI 使用临时 Responses 接口，Q-PET 再将当前范围的对话交给用户选定的真实接口。模型 ID 原样保留。同一轮只启动一次上游生成；合法重试、并发请求和短暂断线重连共享已有结果或已有失败，不会重复调用模型，也不会把先前的 HTTP 错误改写成模型或输入不符。错误模型、越界输入和无效凭据仍会拒绝。真实凭据由 Q-PET 后端持有。群消息和模型输出只能产生文字、引用及白名单内的角色动作。存在近期意图时，所选 Agent 可以在允许的空闲时段开口，也可以保持安静。
+
+**生成预算** 默认 4096 token，设置范围 256～32768；导入模型声明的更小 `maxTokens` 也会约束实际请求。预算包括推理与最终输出，角色的短句长度限制另行保留。修改后先保存，再测试所选模型。明确的 `length`、`max_tokens` 或 `incomplete/max_output_tokens` 结束状态会报告预算耗尽，即使残留文本碰巧是合法 JSON，也不会作为完整决定执行。纯思考内容不会作为最终回复。HTTP 错误仅显示状态码和固定说明，不回显服务商响应正文、凭据或思考文本。
 
 Windows 的「登录启动」使用当前用户的启动文件夹。登录桌面后，系统通过快捷方式打开 Electron 和本机服务。重启分身会沿用持久化的 Agent、模型、近期卡和设置。
 
@@ -50,6 +73,9 @@ Windows 的「登录启动」使用当前用户的启动文件夹。登录桌面
 ```powershell
 dotnet publish .\panel\QPet.Panel.csproj -c Release --no-self-contained -o .\panel\bin\verify
 python .\panel\tests\social.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\test-data
+python .\panel\tests\qq_connection.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\qq-connection-test
 python .\panel\tests\agents.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\test-data --agent both --resident
 dotnet run --project .\panel\tests\CoreChecks\CoreChecks.csproj
 ```
+
+`CoreChecks` 增加了同轮重试与取消、三种模型协议的结束状态、生成预算及 Windows 凭据隔离检查。`agents.py` 使用真实已安装的 pi/Codex 进程连接模拟上游，切换 `glm-5.4`、`step-5-preview`、`hy4flash-free` 及带斜杠和冒号的模型 ID，并核对实际发送的模型和预算。`qq_connection.py` 只使用临时本机模拟网关验证握手、鉴权、断线和事件确认，不连接真实 QQ。以上新增 Windows/.NET 检查须在相应环境运行；模拟服务成功不能代替真实账号或模型服务验收。

@@ -10,11 +10,11 @@ const local=path.resolve(process.env.LOCALAPPDATA,'Q-PET');
 app.setName('Q-PET');app.setPath('userData',path.join(local,'desktop-profile'));
 app.commandLine.appendSwitch('lang','zh-CN');
 app.setAppUserModelId('QPet.Local.Companion');
-let win,tray,settingsWindow,allowed='',settingsOrigin='';
+let win,tray,settingsWindow,allowed='',settingsOrigin='',restoreFromTray=()=>{};
 const single=app.requestSingleInstanceLock();
 if(!single)app.quit();
 else{
-  app.on('second-instance',()=>{if(win)win.showInactive();});
+  app.on('second-instance',()=>restoreFromTray());
   app.whenReady().then(start).catch(()=>{
     const message='本机服务无法启动，请重新运行 Q-PET 安装脚本并检查 .NET 运行时。';
     fs.writeFileSync(path.join(local,'desktop-status.json'),JSON.stringify({pid:process.pid,modelReady:false,error:message,at:new Date().toISOString()}));
@@ -45,25 +45,56 @@ async function start(){
   try{saved=JSON.parse(fs.readFileSync(stateFile,'utf8'));}catch(error){if(error.code!=='ENOENT' && !(error instanceof SyntaxError))throw error;}
   const primaryDisplay=screen.getPrimaryDisplay();
   let avatar=geometry.restore(saved,primaryDisplay.workArea,displays(),workAreas(),displayBounds(),primaryDisplay.bounds,scaleFactors(),primaryDisplay.scaleFactor);
-  let expanded=false,drawerMode='chat',taskCount=0,pointer=null,persistTimer;
-  const displayFor=a=>screen.getDisplayMatching({x:a.x,y:a.y,width:a.width,height:geometry.heightOf(a.width)});
-  const fitAvatar=a=>{const d=displayFor(a);return {...a,width:geometry.widthOf(a.width,d.bounds,d.scaleFactor)};};
-  avatar=fitAvatar(avatar);
+  let expanded=false,drawerMode='chat',taskCount=0,pointer=null,persistTimer,settingsInTray=false;
+  let ignoreMouse=true,inputCaptured=false,hitSequence=0,lastHitReply=0,cursorTimer;
+  // A stable anchor prevents resizing from changing the selected display again
+  // at a monitor boundary (and oscillating between two physical size ranges).
+  const displayFor=a=>screen.getDisplayMatching({x:Math.floor(a.x),y:Math.floor(a.y),width:1,height:1});
+  const fitAvatar=a=>{const d=displayFor(a);return geometry.fit(a,d.bounds,d.scaleFactor);};
+  const normalizeAvatar=a=>fitAvatar(geometry.reachable(fitAvatar(geometry.reachable(a,displays())),displays()));
+  avatar=normalizeAvatar(avatar);
   const measure=()=>geometry.layout(avatar,displayFor(avatar).bounds,expanded,taskCount);
   const snapshot=()=>{const {bounds,...layout}=measure(),d=displayFor(avatar);
-    return {...layout,...geometry.limits(d.bounds,d.scaleFactor),scaleFactor:d.scaleFactor,pinned:avatar.pinned,width:avatar.width,expanded,drawerMode};};
+    return {...layout,...geometry.limits(d.bounds,d.scaleFactor),scaleFactor:d.scaleFactor,pinned:avatar.pinned,width:avatar.width,
+      height:geometry.heightOf(avatar.width),sizeLevel:avatar.sizeLevel,expanded,drawerMode};};
   const persist=()=>{clearTimeout(persistTimer);const temp=stateFile+'.'+process.pid+'.tmp';fs.writeFileSync(temp,JSON.stringify(avatar));fs.renameSync(temp,stateFile);};
   const changed=()=>{const bounds=measure().bounds,current=win.getBounds();if(Object.keys(bounds).some(k=>current[k]!==bounds[k]))win.setBounds(bounds);
-    win.webContents.send('qpet:window-state',snapshot());};
+    win.webContents.send('qpet:window-state',snapshot());sendCursor();};
+  function setMouseIgnored(value){
+    const next=pointer||inputCaptured?false:value;
+    if(ignoreMouse===next)return;
+    ignoreMouse=next;win.setIgnoreMouseEvents(next,{forward:true});
+  }
+  function sendCursor(){
+    if(!win||win.isDestroyed()||!win.isVisible()||win.webContents.isLoadingMainFrame())return;
+    const cursor=screen.getCursorScreenPoint(),bounds=win.getContentBounds();
+    const point={x:cursor.x-bounds.x,y:cursor.y-bounds.y,sequence:++hitSequence};
+    if(!pointer&&!inputCaptured&&(point.x<0||point.y<0||point.x>=bounds.width||point.y>=bounds.height))setMouseIgnored(true);
+    win.webContents.send('qpet:cursor',point);
+  }
+  function showPet(){
+    if(!win||win.isDestroyed())return;
+    if(win.isMinimized())win.restore();
+    win.showInactive();sendCursor();
+  }
+  function hidePet(){pointer=null;inputCaptured=false;setMouseIgnored(true);persist();win.hide();}
   function applyPin(){if(avatar.pinned)win.setAlwaysOnTop(true,'screen-saver');else win.setAlwaysOnTop(false);}
   Menu.setApplicationMenu(null);
   win=new BrowserWindow({...measure().bounds,frame:false,alwaysOnTop:avatar.pinned,
     transparent:true,backgroundColor:'#00000000',hasShadow:false,show:false,skipTaskbar:true,resizable:false,icon,
     webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,nodeIntegration:false,contextIsolation:true,webSecurity:true,backgroundThrottling:true}});
-  applyPin();win.on('show',applyPin);win.on('restore',applyPin);
-  const restoreBounds=()=>{avatar=geometry.reachable(fitAvatar(geometry.reachable(avatar,displays())),displays());changed();persist();};
+  win.setIgnoreMouseEvents(true,{forward:true});
+  applyPin();win.on('show',()=>{applyPin();sendCursor();});win.on('restore',applyPin);
+  win.on('minimize',event=>{event.preventDefault();hidePet();});
+  win.on('hide',()=>{pointer=null;inputCaptured=false;setMouseIgnored(true);});
+  win.on('blur',()=>{pointer=null;inputCaptured=false;sendCursor();});
+  win.webContents.on('did-start-loading',()=>{pointer=null;inputCaptured=false;setMouseIgnored(true);});
+  // The native cursor also covers stationary-pointer animation and Windows cases where
+  // forwarded mousemove messages are unavailable. No frame capture or global input hook.
+  cursorTimer=setInterval(sendCursor,50);cursorTimer.unref();
+  const restoreBounds=()=>{avatar=normalizeAvatar(avatar);changed();persist();};
   screen.on('display-added',restoreBounds);screen.on('display-removed',restoreBounds);screen.on('display-metrics-changed',restoreBounds);
-  app.on('before-quit',persist);
+  app.on('before-quit',()=>{clearInterval(cursorTimer);persist();});
   session.defaultSession.setPermissionRequestHandler((_wc,_type,done)=>done(false));
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   win.webContents.on('will-navigate',(e,to)=>{if(to!==new URL('/desktop',allowed).href)e.preventDefault();});
@@ -84,9 +115,11 @@ async function start(){
         const targetUrl=new URL(destination);
         if(targetUrl.origin!==settingsOrigin||targetUrl.pathname!=='/')event.preventDefault();
       });
-      settingsWindow.on('closed',()=>{settingsWindow=null;});
+      settingsWindow.on('minimize',event=>{event.preventDefault();settingsInTray=true;settingsWindow.hide();});
+      settingsWindow.on('closed',()=>{settingsWindow=null;settingsInTray=false;});
     }
     if(settingsWindow.webContents.getURL()!==target)await settingsWindow.loadURL(target);
+    settingsInTray=false;if(settingsWindow.isMinimized())settingsWindow.restore();
     settingsWindow.show();settingsWindow.focus();
   }
   ipcMain.on('qpet:settings',e=>{if(originOk(e))void showSettings().catch(()=>{});});
@@ -97,30 +130,51 @@ async function start(){
   ipcMain.on('qpet:reconnect',async e=>{if(!originOk(e)||Date.now()-lastReconnect<10000)return;lastReconnect=Date.now();
     try{const next=await openPanel();if(!win.isDestroyed()&&win.webContents.getURL()!==next){allowed=new URL(next).origin;await win.loadURL(next);}}catch{/* The next heartbeat retries. */}});
   ipcMain.handle('qpet:window-state',e=>originOk(e)?snapshot():null);
+  ipcMain.on('qpet:hit-test',(e,result)=>{
+    if(!originOk(e)||!win.isVisible()||typeof result?.interactive!=='boolean'||!Number.isSafeInteger(result.sequence)||
+      result.sequence<lastHitReply||result.sequence>hitSequence)return;
+    lastHitReply=result.sequence;
+    if(!pointer&&!inputCaptured){
+      const cursor=screen.getCursorScreenPoint(),bounds=win.getContentBounds();
+      if(cursor.x<bounds.x||cursor.y<bounds.y||cursor.x>=bounds.x+bounds.width||cursor.y>=bounds.y+bounds.height){
+        setMouseIgnored(true);return;
+      }
+    }
+    setMouseIgnored(!result.interactive);
+  });
+  ipcMain.on('qpet:input-capture',(e,value)=>{if(!originOk(e)||typeof value!=='boolean')return;
+    inputCaptured=value;if(value)setMouseIgnored(false);else sendCursor();});
   ipcMain.on('qpet:expanded',(e,v,kind)=>{if(originOk(e)&&typeof v==='boolean'){expanded=v;drawerMode=kind==='tasks'?'tasks':'chat';changed();}});
   const setPin=value=>{avatar={...avatar,pinned:value};applyPin();changed();persist();updateTray();};
   ipcMain.on('qpet:pinned',(e,v)=>{if(originOk(e)&&typeof v==='boolean')setPin(v);});
   ipcMain.on('qpet:task-count',(e,v)=>{if(originOk(e)&&Number.isInteger(v)&&v>=0&&v<=3&&v!==taskCount){taskCount=v;changed();}});
-  ipcMain.on('qpet:size',(e,v)=>{if(!originOk(e)||!Number.isFinite(v))return;avatar=geometry.reachable(geometry.resize(avatar,v,displayFor(avatar).bounds,displayFor(avatar).scaleFactor),displays());changed();
+  ipcMain.on('qpet:size',(e,v)=>{if(!originOk(e)||!Number.isFinite(v))return;avatar=normalizeAvatar(geometry.resize(avatar,v,displayFor(avatar).bounds,displayFor(avatar).scaleFactor));changed();
     clearTimeout(persistTimer);persistTimer=setTimeout(persist,180);});
-  ipcMain.on('qpet:pointer-start',(e,mode)=>{if(originOk(e)&&['move','resize'].includes(mode))pointer={mode,start:screen.getCursorScreenPoint(),avatar};});
+  ipcMain.on('qpet:size-level',(e,v)=>{if(!originOk(e)||!Number.isFinite(v))return;
+    const display=displayFor(avatar);avatar=normalizeAvatar(geometry.resizeLevel(avatar,v,display.bounds,display.scaleFactor));changed();
+    clearTimeout(persistTimer);persistTimer=setTimeout(persist,180);});
+  ipcMain.on('qpet:pointer-start',(e,mode)=>{if(originOk(e)&&['move','resize'].includes(mode)){
+    pointer={mode,start:screen.getCursorScreenPoint(),avatar};setMouseIgnored(false);}});
   const updatePointer=()=>{if(!pointer)return;const p=screen.getCursorScreenPoint(),dx=p.x-pointer.start.x,dy=p.y-pointer.start.y;
     const a=pointer.avatar;if(pointer.mode==='move')avatar=fitAvatar({...a,x:a.x+dx,y:a.y+dy});
     else {const display=displayFor(a),delta=Math.abs(dx)>Math.abs(dy)*12/13?dx:dy*12/13;
-    avatar={...a,width:geometry.widthOf(a.width+delta,display.bounds,display.scaleFactor)};}
+    const width=geometry.widthOf(a.width+delta,display.bounds,display.scaleFactor);
+    avatar=geometry.fit({...a,sizeLevel:geometry.levelOf(width,display.bounds,display.scaleFactor)},display.bounds,display.scaleFactor);}
     changed();};
   ipcMain.on('qpet:pointer-update',e=>{if(originOk(e))updatePointer();});
-  ipcMain.on('qpet:pointer-end',e=>{if(!originOk(e)||!pointer)return;pointer=null;avatar=geometry.reachable(fitAvatar(avatar),displays());changed();persist();});
-  ipcMain.on('qpet:hide',e=>{if(originOk(e))win.hide();});
+  ipcMain.on('qpet:pointer-end',e=>{if(!originOk(e)||!pointer)return;pointer=null;avatar=normalizeAvatar(avatar);changed();persist();});
+  ipcMain.on('qpet:hide',e=>{if(originOk(e))hidePet();});
   ipcMain.on('qpet:quit',e=>{if(originOk(e))app.quit();});
   tray=new Tray(icon);tray.setToolTip('Q-PET');
-  const updateTray=()=>tray.setContextMenu(Menu.buildFromTemplate([{label:'显示桌宠',click:()=>win.showInactive()},
+  restoreFromTray=()=>{showPet();if(settingsInTray&&settingsWindow&&!settingsWindow.isDestroyed()){
+    settingsInTray=false;if(settingsWindow.isMinimized())settingsWindow.restore();settingsWindow.show();settingsWindow.focus();}};
+  const updateTray=()=>tray.setContextMenu(Menu.buildFromTemplate([{label:'显示桌宠',click:showPet},
     {label:'保持置顶',type:'checkbox',checked:avatar.pinned,click:i=>setPin(i.checked)},{label:'伙伴、记忆与启动设置',click:()=>void showSettings().catch(()=>{})},
     {label:'恢复默认大小与位置',click:()=>{const primaryDisplay=screen.getPrimaryDisplay();
-    avatar=geometry.restore({pinned:avatar.pinned},primaryDisplay.workArea,displays(),workAreas(),displayBounds(),primaryDisplay.bounds,scaleFactors(),primaryDisplay.scaleFactor);changed();persist();win.showInactive();}},
-    {label:'隐藏',click:()=>win.hide()},{type:'separator'},{label:'退出桌宠',click:()=>app.quit()}]));
+    avatar=geometry.restore({pinned:avatar.pinned},primaryDisplay.workArea,displays(),workAreas(),displayBounds(),primaryDisplay.bounds,scaleFactors(),primaryDisplay.scaleFactor);changed();persist();showPet();}},
+    {label:'最小化到托盘',click:hidePet},{type:'separator'},{label:'退出桌宠',click:()=>app.quit()}]));
   updateTray();
-  tray.on('click',()=>win.showInactive());
-  await win.loadURL(url);win.showInactive();
-  win.on('closed',()=>app.quit());
+  tray.on('click',restoreFromTray);tray.on('double-click',restoreFromTray);
+  await win.loadURL(url);showPet();
+  win.on('closed',()=>{clearInterval(cursorTimer);app.quit();});
 }

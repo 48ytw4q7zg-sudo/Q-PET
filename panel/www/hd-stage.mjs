@@ -1,5 +1,6 @@
 import {loadMotionMesh,positionMesh} from '/motion-mesh.mjs';
 import {drawWarpCanvas} from '/warp-canvas.mjs';
+import {createAlphaHitTest,createWebGLHitCapture} from '/hit-test.mjs';
 // Track painted features across poses before blending their premultiplied samples in one pass.
 // Painting two translucent meshes with normal source-over would lose opacity mid-transition.
 const widths=[384,960,1920,3840];
@@ -59,6 +60,7 @@ export function createHdStage(mount,canvas){
     }
   }
   if(!gl&&!ctx)ctx=canvas.getContext('2d');
+  const alphaHit=createAlphaHitTest(mount),hitCapture=gl?createWebGLHitCapture(gl,alphaHit):null;
   const blocks=gl?.getExtension('WEBGL_compressed_texture_s3tc');
   function resize(){
     const b=mount.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
@@ -155,6 +157,7 @@ export function createHdStage(mount,canvas){
       gl.bindBuffer(gl.ARRAY_BUFFER,position);gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.DYNAMIC_DRAW);
       required.forEach((e,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,e.tex);});
       gl.uniform3f(blend,src.mix,dst.mix,t);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_SHORT,0);
+      hitCapture.capture(canvas,()=>{gl.clear(gl.COLOR_BUFFER_BIT);gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_SHORT,0);});
     }else if(tracked){
       const geometry=positionMesh(tracked,uvs,omega,null,warped,192*scale/w,208*scale/h);
       drawWarpCanvas(ctx,required.map(e=>e.image),uvs,geometry,omega,tracked.cols-1,tracked.rows-1,w,h);
@@ -163,6 +166,7 @@ export function createHdStage(mount,canvas){
       required.forEach((e,i)=>{if(omega[i]>0){ctx.globalAlpha=omega[i];ctx.drawImage(e.image,(w-192*scale)/2,(h-208*scale)/2,192*scale,208*scale);}});
       ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';
     }
+    if(!gl)alphaHit.captureCanvas(canvas);
     sequence++;if(mount.dataset.qualityWidth!==String(tier))mount.dataset.qualityWidth=String(tier);
     if(document.documentElement.dataset.qpetMetrics==='true'){
       mount.dataset.transitionFrame=String(frame);mount.dataset.motionFraction=String(t);mount.dataset.motionAction=gestures[active.group]||active.phase;mount.dataset.drawnFrames=String(sequence);}
@@ -215,10 +219,11 @@ export function createHdStage(mount,canvas){
   function aim(event){const b=mount.getBoundingClientRect();aimX=clamp((event.clientX-b.left-b.width/2)/(b.width*.75),-1,1);
     aimY=clamp(-(event.clientY-b.top-b.height/2)/(b.height*.75),-1,1);trackingUntil=performance.now()+900;wake();}
   const observer=new ResizeObserver(resize);observer.observe(mount);document.addEventListener('pointermove',aim,{passive:true});
-  const lost=e=>{e.preventDefault();webglFailed=true;};
+  const lost=e=>{e.preventDefault();webglFailed=true;alphaHit.clear();};
   const recovered=()=>{mount.dispatchEvent(new Event('qpet-render-recover'));};
   if(gl){canvas.addEventListener('webglcontextlost',lost);canvas.addEventListener('webglcontextrestored',recovered);}
   return {
+    hitTest:alphaHit.hitTest,
     async useCore(Core,bytes){
       if(!gl||disposed)return false;
       // Every attempt owns a generation. A newer revision, a mode change or dispose() must win,
@@ -242,6 +247,7 @@ export function createHdStage(mount,canvas){
     play(gesture){if(!gestures.includes(gesture))return;if(requests.length>=8)requests[7]=gesture;else requests.push(gesture);wake();},
     visible(v){running=v;if(running){previous=0;wake();}else{cancelAnimationFrame(frameHandle);frameHandle=0;clearTimeout(timer);}},
     dispose(){disposed=true;loadToken++;running=false;clearTimeout(timer);clearTimeout(trackingLoad);cancelAnimationFrame(frameHandle);observer.disconnect();document.removeEventListener('pointermove',aim);
+      hitCapture?.dispose();alphaHit.dispose();
       canvas.removeEventListener('webglcontextlost',lost);canvas.removeEventListener('webglcontextrestored',recovered);
       for(const e of cache.values())disposeEntry(e);cache.clear();core?.release?.();core=null;moc?._release?.();moc=null;
       if(gl){[position,...uv,indices].forEach(v=>gl.deleteBuffer(v));gl.deleteProgram(program);gl.getExtension('WEBGL_lose_context')?.loseContext();}},

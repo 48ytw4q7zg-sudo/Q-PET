@@ -19,6 +19,10 @@ void Check(bool passes, string note)
 
 try
 {
+    ProviderChecks.Run(Check);
+    QqCredentialChecks.Run(root,Check);
+    await LocalModelChecks.RunAsync(root,Check);
+    await QqBridgeChecks.RunAsync(Check);
     var now = DateTimeOffset.Now;
     var date = DateOnly.FromDateTime(now.DateTime);
     var settings = new PetSettings();
@@ -153,31 +157,130 @@ try
     using var loopback=new HttpClient(new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false});
     foreach(var backend in new[]{"pi","codex"})
     {
-        int generated=0;
-        await using var turn=await AgentRelay.OpenAsync(backend,"glm-5.4","scoped-test",(_,_)=>{
-            generated++;return Task.FromResult(new ProviderReply("fixture reply",11,4,3,2));
-        },CancellationToken.None);
-        async Task<(HttpStatusCode Code,string Text)> Post(string user,string model,string? key,bool browser=false)
+        const string selectedModel="step-5-preview";
+        string Body(string user="scoped-test",string model=selectedModel)
         {
             var messages=new[]{new{role="user",content=user}};
             object body=backend=="pi"?(object)new{model,messages,stream=false}:new{model,input=messages,stream=false};
-            using var req=new HttpRequestMessage(HttpMethod.Post,turn.Url+(backend=="pi"?"/v1/messages":"/v1/responses"));
-            if(key is not null)req.Headers.Add("Authorization","Bearer "+key);
-            if(browser)req.Headers.Add("Origin",turn.Url);
-            req.Content=new StringContent(JsonSerializer.Serialize(body),Encoding.UTF8,"application/json");
-            using var res=await loopback.SendAsync(req);
-            return(res.StatusCode,await res.Content.ReadAsStringAsync());
+            return JsonSerializer.Serialize(body);
         }
-        Check((await Post("scoped-test","glm-5.4",null)).Code==HttpStatusCode.Forbidden &&
-            (await Post("scoped-test","glm-5.4",turn.Ticket,true)).Code==HttpStatusCode.Forbidden,backend+" relay denies missing ticket and browser origins");
-        Check((await Post("other scope","glm-5.4",turn.Ticket)).Code==HttpStatusCode.BadRequest &&
-            (await Post("scoped-test","other-model",turn.Ticket)).Code==HttpStatusCode.BadRequest && generated==0,backend+" relay rejects different scope or model before inference");
-        var accepted=await Post("scoped-test","glm-5.4",turn.Ticket);
+        async Task<(HttpStatusCode Code,string Text)> Post(AgentRelay relay,string body,string? key,bool browser=false,CancellationToken ct=default)
+        {
+            using var req=new HttpRequestMessage(HttpMethod.Post,relay.Url+(backend=="pi"?"/v1/messages":"/v1/responses"));
+            if(key is not null)req.Headers.Add("Authorization","Bearer "+key);
+            if(browser)req.Headers.Add("Origin",relay.Url);
+            req.Content=new StringContent(body,Encoding.UTF8,"application/json");
+            using var res=await loopback.SendAsync(req,ct);
+            return(res.StatusCode,await res.Content.ReadAsStringAsync(ct));
+        }
+        int generated=0;
+        await using var turn=await AgentRelay.OpenAsync(backend,selectedModel,"scoped-test",(_,_)=>{
+            generated++;return Task.FromResult(new ProviderReply("fixture reply",11,4,3,2));
+        },CancellationToken.None);
+        Check((await Post(turn,Body(),null)).Code==HttpStatusCode.Forbidden &&
+            (await Post(turn,Body(),turn.Ticket,true)).Code==HttpStatusCode.Forbidden,backend+" relay denies missing ticket and browser origins");
+        Check((await Post(turn,"{",turn.Ticket)).Code==HttpStatusCode.BadRequest &&
+            turn.Stage=="Agent 请求 JSON 格式无效",backend+" malformed JSON has a specific 400 error");
+        Check((await Post(turn,"[]",turn.Ticket)).Code==HttpStatusCode.BadRequest &&
+            (await Post(turn,"{\"model\":7}",turn.Ticket)).Code==HttpStatusCode.BadRequest && generated==0,
+            backend+" invalid request shapes do not consume inference");
+        Check((await Post(turn,Body("other scope"),turn.Ticket)).Code==HttpStatusCode.BadRequest &&
+            turn.Stage=="Agent 输入与本轮聊天范围不符",backend+" relay rejects a different scope before inference");
+        Check((await Post(turn,Body(model:"other-model"),turn.Ticket)).Code==HttpStatusCode.BadRequest &&
+            turn.Stage=="Agent 请求模型与本轮所选模型不符" && generated==0,backend+" relay rejects a different model without consuming its ticket");
+        var accepted=await Post(turn,Body(),turn.Ticket);
         using var result=JsonDocument.Parse(accepted.Text);
-        Check(accepted.Code==HttpStatusCode.OK && accepted.Text.Contains("fixture reply") && result.RootElement.GetProperty("usage").GetProperty("output_tokens").GetInt32()==4,
-            backend+" relay returns text and reported usage");
-        Check((await Post("scoped-test","glm-5.4",turn.Ticket)).Code==HttpStatusCode.Conflict && generated==1,
-            backend+" ticket allows precisely one model request");
+        Check(accepted.Code==HttpStatusCode.OK && accepted.Text.Contains("fixture reply") &&
+            result.RootElement.GetProperty("model").GetString()==selectedModel && result.RootElement.GetProperty("usage").GetProperty("output_tokens").GetInt32()==4,
+            backend+" relay returns text, the selected model and reported usage");
+        Check((await Post(turn,Body(),turn.Ticket)).Code==HttpStatusCode.OK && generated==1 && turn.Answered && turn.Stage=="本机代理已回复",
+            backend+" valid retries reuse the result from precisely one model request");
+        Check((await Post(turn,Body("other scope"),turn.Ticket)).Code==HttpStatusCode.BadRequest &&
+            (await Post(turn,Body(),null)).Code==HttpStatusCode.Forbidden && turn.Stage=="本机代理已回复" && generated==1,
+            backend+" unrelated rejected requests cannot overwrite a successful turn");
+
+        int concurrentCalls=0;
+        var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource<ProviderReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var concurrent=await AgentRelay.OpenAsync(backend,selectedModel,"scoped-test",async(_,ct)=>{
+            Interlocked.Increment(ref concurrentCalls);entered.TrySetResult();return await release.Task.WaitAsync(ct);
+        },CancellationToken.None);
+        var requests=Enumerable.Range(0,4).Select(_=>Post(concurrent,Body(),concurrent.Ticket)).ToArray();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        release.SetResult(new ProviderReply("shared reply",11,4,0,0));
+        var responses=await Task.WhenAll(requests).WaitAsync(TimeSpan.FromSeconds(5));
+        Check(concurrentCalls==1 && responses.All(r=>r.Code==HttpStatusCode.OK && r.Text.Contains("shared reply")),
+            backend+" concurrent valid requests share exactly one inference");
+
+        int failedCalls=0;
+        await using var failed=await AgentRelay.OpenAsync(backend,selectedModel,"scoped-test",(_,_)=>{
+            Interlocked.Increment(ref failedCalls);
+            return Task.FromException<ProviderReply>(new HttpRequestException("private provider detail",null,HttpStatusCode.ServiceUnavailable));
+        },CancellationToken.None);
+        var failure=await Post(failed,Body(),failed.Ticket);
+        var failureStage=failed.Stage;
+        Check(failure.Code==HttpStatusCode.BadGateway && failureStage=="本机代理请求失败（HTTP 503）" && !failed.Answered,
+            backend+" an upstream failure keeps its actual HTTP cause without private error text");
+        Check((await Post(failed,Body(),failed.Ticket)).Code==HttpStatusCode.BadGateway &&
+            (await Post(failed,Body(model:"other-model"),failed.Ticket)).Code==HttpStatusCode.BadRequest &&
+            (await Post(failed,"{",failed.Ticket)).Code==HttpStatusCode.BadRequest && failedCalls==1 && failed.Stage==failureStage,
+            backend+" retries and invalid requests preserve the cached failure instead of reporting a model mismatch");
+
+        int emptyCalls=0;
+        await using var empty=await AgentRelay.OpenAsync(backend,selectedModel,"scoped-test",(_,_)=>{
+            Interlocked.Increment(ref emptyCalls);return Task.FromResult(new ProviderReply(" ",null,null,0,0));
+        },CancellationToken.None);
+        Check((await Post(empty,Body(),empty.Ticket)).Code==HttpStatusCode.BadGateway &&
+            (await Post(empty,Body(),empty.Ticket)).Code==HttpStatusCode.BadGateway && emptyCalls==1 && empty.Stage=="本机代理返回空回复",
+            backend+" empty upstream replies remain a cached, accurately described failure");
+
+        int truncatedCalls=0;
+        const string truncatedStatus="模型达到输出上限，未完成最终回复";
+        await using var truncated=await AgentRelay.OpenAsync(backend,selectedModel,"scoped-test",(_,_)=>{
+            Interlocked.Increment(ref truncatedCalls);
+            return Task.FromException<ProviderReply>(new ProviderFailureException(truncatedStatus));
+        },CancellationToken.None);
+        Check((await Post(truncated,Body(),truncated.Ticket)).Code==HttpStatusCode.BadGateway &&
+            (await Post(truncated,Body(),truncated.Ticket)).Code==HttpStatusCode.BadGateway && truncatedCalls==1 && truncated.Stage==truncatedStatus,
+            backend+" safe provider termination diagnoses survive retries unchanged");
+
+        int disconnectCalls=0;
+        var disconnectEntered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish=new TaskCompletionSource<ProviderReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken inferenceToken=default;
+        await using var disconnect=await AgentRelay.OpenAsync(backend,selectedModel,"scoped-test",async(_,ct)=>{
+            Interlocked.Increment(ref disconnectCalls);inferenceToken=ct;disconnectEntered.TrySetResult();return await finish.Task.WaitAsync(ct);
+        },CancellationToken.None);
+        using var disconnectedRequest=new CancellationTokenSource();
+        var abandoned=Post(disconnect,Body(),disconnect.Ticket,ct:disconnectedRequest.Token);
+        await disconnectEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        disconnectedRequest.Cancel();
+        bool requestCancelled=false;
+        try{await abandoned;}catch(OperationCanceledException){requestCancelled=true;}
+        Check(requestCancelled && !inferenceToken.IsCancellationRequested,backend+" a disconnected request does not cancel its turn's inference");
+        var retry=Post(disconnect,Body(),disconnect.Ticket);
+        finish.SetResult(new ProviderReply("retry reply",11,4,0,0));
+        var recovered=await retry.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(recovered.Code==HttpStatusCode.OK && recovered.Text.Contains("retry reply") && disconnectCalls==1 && disconnect.Answered,
+            backend+" a reconnect receives the original inference result without generating twice");
+
+        using var turnLifetime=new CancellationTokenSource();
+        var lifetimeEntered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lifetimeCancelled=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var expired=await AgentRelay.OpenAsync(backend,selectedModel,"scoped-test",async(_,ct)=>{
+            lifetimeEntered.TrySetResult();
+            try{await Task.Delay(Timeout.Infinite,ct);}
+            catch(OperationCanceledException){lifetimeCancelled.TrySetResult();throw;}
+            return new ProviderReply("unreachable",null,null,0,0);
+        },turnLifetime.Token);
+        var pendingExpiry=Post(expired,Body(),expired.Ticket);
+        await lifetimeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        turnLifetime.Cancel();
+        await lifetimeCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var expiry=await pendingExpiry.WaitAsync(TimeSpan.FromSeconds(5));
+        await Wait(()=>expired.Stage=="本机代理请求已取消或超时",backend+" turn cancellation status");
+        Check(expiry.Code==HttpStatusCode.BadGateway && !expired.Answered,
+            backend+" cancelling the turn still cancels its shared inference");
     }
     Console.WriteLine($"PASS {assertions} assertions");
 }

@@ -1,4 +1,5 @@
 import {createHdStage} from '/hd-stage.mjs';
+import {createAlphaHitTest} from '/hit-test.mjs';
 const gestures = ['doze', 'stretch', 'coffee', 'inspect', 'snack', 'blush', 'cube', 'surprise'];
 const names = {pat:'blush', feed:'snack', checkin:'stretch', working:'inspect', waiting:'coffee', completed:'blush', failed:'surprise'};
 const rows = {idle:[0,6],working:[7,6],waiting:[6,6],completed:[8,6],failed:[5,8]};
@@ -51,13 +52,15 @@ export function createStage(mount) {
   }
   function recover(){if(!lastSnapshot)return;child?.dispose();child=null;mode='';epoch++;update(lastSnapshot);}
   mount.addEventListener('qpet-render-recover',recover);
-  return {update,play(a){child?.play(mode==='hd'?(names[a]||a):a);},dispose(){epoch++;child?.dispose();observer.disconnect();
+  return {update,hitTest:(x,y)=>child?.hitTest?.(x,y)===true,play(a){child?.play(mode==='hd'?(names[a]||a):a);},dispose(){epoch++;child?.dispose();observer.disconnect();
     mount.removeEventListener('qpet-render-recover',recover);document.removeEventListener('visibilitychange',show);}};
 }
 
 function createImportedStage(mount) {
+  const alphaHit=createAlphaHitTest(mount);
   const sprite = document.createElement('canvas');
   sprite.width=192; sprite.height=208;
+  sprite.style.cssText='display:block;width:100%;height:100%;pointer-events:none';
   const ctx=sprite.getContext('2d');
   const message=document.createElement('span');
   message.className='stage-message'; message.setAttribute('role','status');
@@ -96,14 +99,14 @@ function createImportedStage(mount) {
     }
     const frame=`${sheet===art?'g':'s'}-${row}-${col}`;
     if(sheet.complete&&sheet.naturalWidth&&frame!==lastFrame){
-      ctx.clearRect(0,0,192,208);ctx.drawImage(sheet,col*192,row*208,192,208,0,0,192,208);lastFrame=frame;
+      ctx.clearRect(0,0,192,208);ctx.drawImage(sheet,col*192,row*208,192,208,0,0,192,208);lastFrame=frame;alphaHit.captureCanvas(sprite);
     }
     spriteTimer=setTimeout(paint,settings.reducedMotion?850:phase==='idle'&&!gesture?250:110);
   }
   function stopLive(){
     if(!live)return;
-    live.resize?.disconnect();live.app.stop();live.app.destroy(true,{children:true,texture:true,baseTexture:true});live=null;
-    sprite.hidden=false;lastFrame='';
+    live.resize?.disconnect();live.app.renderer.off('postrender',live.capture);live.app.stop();live.app.destroy(true,{children:true,texture:true,baseTexture:true});live=null;alphaHit.clear();
+    sprite.hidden=false;sprite.style.display='block';lastFrame='';
   }
   async function mountModel(snapshot,token){
     const revision=encodeURIComponent(snapshot.modelRevision||'');
@@ -114,6 +117,7 @@ function createImportedStage(mount) {
     if(!sdk||!P.utils.isWebGLSupported())throw new Error('此窗口的 WebGL 不可用。');
     sdk.config.sound=false;
     const canvas=document.createElement('canvas');
+    canvas.addEventListener('webglcontextlost',()=>alphaHit.clear());
     const app=new P.Application({view:canvas,width:240,height:260,backgroundAlpha:0,antialias:true,autoDensity:true,
       resolution:window.devicePixelRatio||1,autoStart:false,sharedTicker:false,powerPreference:'low-power'});
     canvas.style.width='100%';canvas.style.height='100%';
@@ -162,13 +166,17 @@ function createImportedStage(mount) {
         model.update(app.ticker.deltaMS);
       });
       app.ticker.maxFPS=settings.reducedMotion?8:60;
+      const capture=()=>alphaHit.captureCanvas(canvas);
+      app.renderer.on('postrender',capture);
       model.update(0);app.render();
-      mount.insertBefore(canvas,message);sprite.hidden=true;clearTimeout(spriteTimer);
+      // Inline display also wins over the panel's canvas rule when hiding the
+      // sprite; otherwise the fallback and imported model occupy two rows.
+      mount.insertBefore(canvas,message);sprite.hidden=true;sprite.style.display='none';clearTimeout(spriteTimer);
       const originalW=model.width/model.scale.x,originalH=model.height/model.scale.y;
       const resize=new ResizeObserver(()=>{const box=mount.getBoundingClientRect(),w=Math.max(1,box.width),h=Math.max(1,box.height);
         app.renderer.resolution=window.devicePixelRatio||1;app.renderer.resize(w,h);canvas.style.width='100%';canvas.style.height='100%';
         model.scale.set(.96*Math.min(w/originalW,h/originalH));model.position.set(w/2,h/2);});
-      resize.observe(mount);live={app,model,resize};mount.dataset.renderer='live2d';mount.dataset.modelReady='true';message.textContent='';
+      resize.observe(mount);live={app,model,resize,capture};mount.dataset.renderer='live2d';mount.dataset.modelReady='true';message.textContent='';
       if(showing())app.start();
     }catch(error){if(model&&!model.destroyed)model.destroy();app.destroy(true);throw error;}
   }
@@ -180,6 +188,7 @@ function createImportedStage(mount) {
   observer.observe(mount);document.addEventListener('visibilitychange',visibility);
   document.addEventListener('pointermove',px,{passive:true});
   return {
+    hitTest:alphaHit.hitTest,
     update(snap){
       settings=snap.settings||{};const nextPhase=snap.activity?.phase||'idle';
       if(nextPhase!==phase){phase=nextPhase;if(!activeGesture())started=performance.now();nextIdle=performance.now()+18000;}
@@ -192,7 +201,7 @@ function createImportedStage(mount) {
     },
     play(action){const gesture=names[action]||action;if(!gestures.includes(gesture))return;
       manual=gesture;started=performance.now();manualUntil=started+gestureMs;nextIdle=started+23000;paint();},
-    dispose(){disposed=true;generation++;clearTimeout(spriteTimer);stopLive();observer.disconnect();
+    dispose(){disposed=true;generation++;clearTimeout(spriteTimer);stopLive();alphaHit.dispose();observer.disconnect();
       document.removeEventListener('pointermove',px);document.removeEventListener('visibilitychange',visibility);}
   };
 }

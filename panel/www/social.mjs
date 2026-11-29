@@ -81,12 +81,19 @@ export function initSocial(doc = document) {
     error: $('social-error'),
     form: $('social-settings'),
     gateway: $('social-gateway'),
+    qqToken: $('social-qq-token'),
+    qqTokenSave: $('social-qq-token-save'),
+    qqTokenClear: $('social-qq-token-clear'),
+    qqTokenStatus: $('social-qq-token-status'),
+    qqReconnect: $('social-qq-reconnect'),
+    qqReconnectNote: $('social-qq-reconnect-note'),
     groups: $('social-groups'),
     owner: $('social-owner'),
     qqEnabled: $('social-qq-enabled'),
     groupMode:$('qq-group-mode'),groupCooldown:$('qq-group-cooldown'),poke:$('qq-poke'),stickers:$('qq-stickers'),proactiveGroups:$('qq-proactive-groups'),
     modelEnabled: $('social-model-enabled'),
     modelId: $('social-model-id'),
+    modelOutputTokens: $('social-model-output-tokens'),
     fetchModels: $('social-fetch-models'),
     modelNote: $('social-model-note'),
     proactiveEnabled: $('social-proactive-enabled'),
@@ -156,8 +163,54 @@ export function initSocial(doc = document) {
 
   function setBusy(flag) {
     busy = flag;
-    for (const node of [ui.save, ui.preview, ui.simulate, ui.refresh, ui.fetchModels, scopeControl]) node.disabled = flag;
+    for (const node of [ui.save, ui.preview, ui.simulate, ui.refresh, ui.fetchModels, ui.qqReconnect, scopeControl]) node.disabled = flag;
     ui.startupEnabled.disabled = ui.startupApply.disabled = flag || state?.startup?.available !== true;
+    ui.qqToken.disabled = ui.qqTokenSave.disabled = ui.qqTokenClear.disabled = flag || state?.qqToken?.available !== true;
+  }
+
+  function renderQqToken(value) {
+    ui.qqTokenStatus.textContent = value && typeof value.status === 'string' ? value.status : '暂时无法读取令牌配置状态，请刷新后重试。';
+    ui.qqToken.disabled = ui.qqTokenSave.disabled = ui.qqTokenClear.disabled = busy || value?.available !== true;
+  }
+
+  async function changeQqToken(clear) {
+    if (busy || state?.qqToken?.available !== true) return;
+    const token = ui.qqToken.value;
+    if (!clear && (!token.length || token.length > 2048 || /[^!-~]/.test(token))) {
+      showError('访问令牌须为 1 至 2048 个可打印 ASCII 字符，不能包含空白。');
+      return;
+    }
+    setBusy(true);
+    showError('');
+    try {
+      const result = await request('/api/social/qq/token', { method: 'POST', headers: HEADER, body: JSON.stringify(clear ? { clear: true } : { token }) });
+      if (!result || typeof result.available !== 'boolean' || typeof result.configured !== 'boolean' ||
+          !['credential-manager', 'environment', 'none'].includes(result.source) || typeof result.status !== 'string') throw new Error('令牌状态无效');
+      ui.qqToken.value = '';
+      state.qqToken = result;
+      renderQqToken(result);
+      if (clear) ui.qqTokenStatus.textContent = `已清除保存的令牌。${result.status}`;
+      ui.qqReconnectNote.textContent = state.settings?.qqEnabled === true ? '已请求使用当前令牌重新连接，请稍后刷新查看网关状态。' : '令牌设置已更新；启用 QQ 连接并保存设置后连接。';
+    } catch {
+      showError(clear ? '无法清除访问令牌，请检查 Windows 凭据管理器后重试。' : '无法保存访问令牌，请检查 Windows 凭据管理器后重试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reconnectQq() {
+    if (busy) return;
+    setBusy(true);
+    showError('');
+    try {
+      const result = await request('/api/social/qq/reconnect', { method: 'POST', headers: HEADER, body: '{}' });
+      if (!result || typeof result.enabled !== 'boolean') throw new Error('连接状态无效');
+      ui.qqReconnectNote.textContent = result.enabled ? '已请求重新连接，请稍后刷新查看网关状态。' : 'QQ 连接已关闭，请先启用 QQ 连接并保存设置。';
+    } catch {
+      showError('无法请求重连 QQ 网关，请刷新后重试。');
+    } finally {
+      setBusy(false);
+    }
   }
 
   // Selecting a route only records a preference; it never starts a runtime.
@@ -186,7 +239,7 @@ export function initSocial(doc = document) {
 
   function renderStartup(startup) {
     const s = startup && typeof startup === 'object' ? startup : {};
-    const supported = s.available !== false;
+    const supported = s.available === true;
     ui.startupEnabled.disabled = busy || !supported;
     if (!startupTouched) ui.startupEnabled.checked = !!s.enabled;
     const parts = [];
@@ -252,6 +305,7 @@ export function initSocial(doc = document) {
     ui.poke.checked=settings.qqPoke!==false;ui.stickers.checked=settings.qqStickers===true;ui.proactiveGroups.value=(settings.proactiveGroups||[]).join('\n');
     ui.modelEnabled.checked = !!settings.modelEnabled;
     fillModelList(state?.model, str(settings.modelId));
+    ui.modelOutputTokens.value = String(settings.modelOutputTokens ?? 4096);
     ui.proactiveEnabled.checked = !!settings.proactiveEnabled;
     ui.channel.value = str(settings.channel) === 'qq' ? 'qq' : 'desktop';
     ui.idle.value = settings.idleMinutes === undefined || settings.idleMinutes === null ? '' : String(settings.idleMinutes);
@@ -278,10 +332,12 @@ export function initSocial(doc = document) {
   function readForm() {
     const idle = ui.idle.value === '' ? NaN : Number(ui.idle.value);
     const cooldown = ui.cooldown.value === '' ? NaN : Number(ui.cooldown.value);
+    const modelOutputTokens = ui.modelOutputTokens.value === '' ? NaN : Number(ui.modelOutputTokens.value);
     const gateway = ui.gateway.value.trim();
     if (gateway && !/^wss?:\/\/\S+$/.test(gateway)) throw new Error('网关地址需以 ws:// 或 wss:// 开头');
     if (!Number.isInteger(idle) || idle < 1 || idle > 1440) throw new Error('空闲时长须为 1 至 1440 分钟');
     if (!Number.isInteger(cooldown) || cooldown < 1 || cooldown > 10080) throw new Error('冷却间隔须为 1 至 10080 分钟');
+    if (!Number.isInteger(modelOutputTokens) || modelOutputTokens < 256 || modelOutputTokens > 32768) throw new Error('生成预算须为 256 至 32768 的整数 token');
     const from = ui.from.value || '00:00';
     const until = ui.until.value || '00:00';
     return {
@@ -293,6 +349,7 @@ export function initSocial(doc = document) {
       groups: parseGroups(ui.groups.value),
       modelEnabled: ui.modelEnabled.checked,
       modelId: ui.modelId.disabled ? str(state?.settings?.modelId) : ui.modelId.value,
+      modelOutputTokens,
       proactiveEnabled: ui.proactiveEnabled.checked,
       channel: ui.channel.value === 'qq' ? 'qq' : 'desktop',
       idleMinutes: idle,
@@ -305,9 +362,10 @@ export function initSocial(doc = document) {
 
   function renderStatus(s) {
     const enabled = !!s.qqEnabled;
-    ui.dot.classList.toggle('on', enabled);
+    const connected = enabled && state?.gatewayReady === true;
+    ui.dot.classList.toggle('on', connected);
     const parts = [];
-    parts.push(enabled ? 'QQ 已启用' : 'QQ 未启用');
+    parts.push(connected ? 'QQ 已连接' : enabled ? 'QQ 连接已启用' : 'QQ 未启用');
     if (s.gateway) parts.push(s.gateway);
     if (state.gatewayStatus) parts.push(str(state.gatewayStatus));
     if (s.modelEnabled) parts.push(s.proactiveEnabled ? `主动发言 → ${s.channel === 'qq' ? 'QQ' : '桌面'}` : '主动发言关闭');
@@ -388,6 +446,7 @@ export function initSocial(doc = document) {
     renderStatus(s.settings || {});
     renderAgent(s.agent, s.settings || {});
     renderStartup(s.startup);
+    renderQqToken(s.qqToken);
     if (!formPopulated) populateForm(s.settings);
     renderMemory(s.memory || {});
     renderIntents(s.memory || {});
@@ -522,6 +581,7 @@ export function initSocial(doc = document) {
       state.startup = next;
       startupTouched = false;
       renderStartup(next);
+      if (next.available !== true || next.enabled !== enabled) throw new Error(next.status || 'Windows 未应用该启动设置，请刷新后重试');
     } catch (err) {
       showError(`自启设置失败：${err.message}`);
       if (state) renderStartup(state.startup);
@@ -533,6 +593,9 @@ export function initSocial(doc = document) {
 
   ui.refresh.addEventListener('click', load);
   ui.fetchModels.addEventListener('click', fetchModels);
+  ui.qqTokenSave.addEventListener('click', () => changeQqToken(false));
+  ui.qqTokenClear.addEventListener('click', () => changeQqToken(true));
+  ui.qqReconnect.addEventListener('click', reconnectQq);
   ui.agent.addEventListener('change', () => { agentDirty = true; });
   ui.startupEnabled.addEventListener('change', () => { startupTouched = true; });
   ui.startupApply.addEventListener('click', applyStartup);
@@ -542,6 +605,7 @@ export function initSocial(doc = document) {
     saveSettings();
   });
   ui.reset.addEventListener('click', () => {
+    ui.qqToken.value = '';
     formPopulated = false;
     populateForm(state && state.settings);
     showError('');

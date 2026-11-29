@@ -18,6 +18,7 @@ internal sealed record SocialSettings
     public bool ModelEnabled {get;init;}
     public string AgentBackend {get;init;}="proxy";
     public string ModelId {get;init;}="";
+    public int ModelOutputTokens {get;init;}=4096;
     public bool ProactiveEnabled {get;init;}
     public string Channel {get;init;}="desktop";
     public int IdleMinutes {get;init;}=45;
@@ -38,6 +39,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     private readonly CompanionMemory memory;
     private readonly LocalModel models;
     private readonly QqBridge qq;
+    private readonly QqCredential qqCredential;
     private volatile SocialSettings config;
     private volatile string modelStatus="就绪";
     private volatile string lastRoute="";
@@ -56,12 +58,12 @@ internal sealed class SocialEngine : IAsyncDisposable
     internal SocialEngine(string directory)
     {
         root=Path.Combine(directory,"social");Directory.CreateDirectory(root);
-        memory=new(root);models=new(root);
+        memory=new(root);models=new(root);qqCredential=new(root);
         var catalog=models.Describe();
         config=Load("settings.json",new SocialSettings{ModelEnabled=catalog.Available,ModelId=catalog.DefaultModel});
         Validate(config,catalog,loading:true);
         delivery=Load("delivery.json",new Delivery(new(),null,null,new()));
-        qq=new(()=>config,(m,ct)=>DecideAsync(m,false,ct,fromQq:true),WasSelf,RememberSent,CommitRound);
+        qq=new(()=>config,(m,ct)=>DecideAsync(m,false,ct,fromQq:true),WasSelf,RememberSent,CommitRound,qqCredential.Read);
     }
 
     private T Load<T>(string name,T fallback)
@@ -78,6 +80,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     private static void Validate(SocialSettings c,ModelCatalog catalog,bool loading=false)
     {
         if(c.AgentBackend is not ("proxy" or "pi" or "codex"))throw new ArgumentException("请选择有效的本机 Agent。");
+        if(c.ModelOutputTokens is <256 or >32768)throw new ArgumentException("生成预算须为 256 至 32768 token。");
         if(c.QqGroupMode is not ("quiet" or "balanced" or "lively")||c.QqGroupCooldownSeconds is <0 or >3600||
             c.ProactiveGroups is null||c.ProactiveGroups.Length>32||c.ProactiveGroups.Any(g=>c.Groups==null||!c.Groups.Contains(g)))
             throw new ArgumentException("群聊参与度或冷却设置无效；主动群聊只能选已授权的群。");
@@ -106,6 +109,23 @@ internal sealed class SocialEngine : IAsyncDisposable
         }
     }
     private bool WasSelf(string scope,string id){lock(meta)return delivery.Sent.TryGetValue(scope,out var ids)&&ids.Contains(id,StringComparer.Ordinal);}
+    internal QqTokenState QqToken()=>qqCredential.State();
+    internal QqTokenState SetQqToken(JsonElement value)
+    {
+        if(value.ValueKind!=JsonValueKind.Object||value.EnumerateObject().Count()!=1)
+            throw new ArgumentException("请提供访问令牌，或选择清除保存的令牌。");
+        QqTokenState result;
+        if(value.TryGetProperty("token",out var token)&&token.ValueKind==JsonValueKind.String)result=qqCredential.Save(token.GetString()!);
+        else if(value.TryGetProperty("clear",out var clear)&&clear.ValueKind==JsonValueKind.True)result=qqCredential.Clear();
+        else throw new ArgumentException("请提供访问令牌，或选择清除保存的令牌。");
+        qq.Reconnect();return result;
+    }
+    internal object ReconnectQq()
+    {
+        var enabled=config.QqEnabled;
+        qq.Reconnect();
+        return new{enabled,status=enabled?"已请求重新连接，请稍后刷新查看网关状态。":"QQ 连接已关闭，请先启用 QQ 连接并保存设置。"};
+    }
     private void RememberSent(string scope,string id,string text)
     {
         memory.Record(scope,id,"Q-PET",text,true,DateTimeOffset.UtcNow,true);
@@ -116,7 +136,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     {
         scope=AllowedScope(scope);
         var m=memory.Snapshot(scope,DateTimeOffset.UtcNow);var catalog=models.Describe();
-        lock(meta)return new{settings=config,scopes=new[]{Owner,"simulation"}.Concat(config.Groups.Select(g=>"qq-group:"+g)),scope,model=new{catalog.Available,catalog.Models,catalog.Protocol,catalog.DefaultModel,status=modelStatus},gatewayStatus=qq.Status,
+        lock(meta)return new{settings=config,scopes=new[]{Owner,"simulation"}.Concat(config.Groups.Select(g=>"qq-group:"+g)),scope,model=new{catalog.Available,catalog.Models,catalog.Protocol,catalog.DefaultModel,status=modelStatus},gatewayStatus=qq.Status,gatewayReady=qq.Ready,qqToken=qqCredential.State(),
             agent=new{available=AgentTurn.Available(),lastRoute,status=modelStatus},startup=LoginStartup.State(),
             memory=new{m.Card,m.ResumeCue,m.Intents},lastBubble=delivery.LastBubble,archiveCount=(int?)null};
     }
@@ -138,10 +158,11 @@ internal sealed class SocialEngine : IAsyncDisposable
         lock(meta){models.ClearSwitch();AlignSelection(models.Describe());modelStatus="尚未导入接口";return models.SwitchState();}
     }
     internal async Task<object> TestProviderAsync(string id,CancellationToken ct){
+        var current=config;
         if(!models.Describe().Models.Contains(id,StringComparer.Ordinal))throw new ArgumentException("请选择已导入的模型。");
-        var backend=config.AgentBackend;
+        var backend=current.AgentBackend;
         var (plan,status)=await RunModelAsync(new("diagnostic","1","测试","三加四等于几？请直接给出数字。",true,true,false,false,null,DateTimeOffset.UtcNow),
-            new([],[],null,[],null),id,384,ct,backend);
+            new([],[],null,[],null),id,current.ModelOutputTokens,ct,backend);
         return new{ok=plan?.Lines.Count>0,model=id,backend,status,reply=plan==null?"":string.Join(" ",plan.Lines.Select(l=>l.Text))};
     }
     private string AllowedScope(string? scope)=>scope is null or "" or "owner"?Owner:scope=="simulation"||config.Groups.Any(g=>scope=="qq-group:"+g)?scope:throw new ArgumentException("请选择当前授权的记忆范围。");
@@ -199,7 +220,7 @@ internal sealed class SocialEngine : IAsyncDisposable
             SocialPlan? result=null;
             try{
                 var current=config;
-                if(!forceOffline&&current.ModelEnabled){var response=await RunModelAsync(m,before,current.ModelId,384,ct,current.AgentBackend);result=response.Plan;modelStatus=response.Status;}
+                if(!forceOffline&&current.ModelEnabled){var response=await RunModelAsync(m,before,current.ModelId,current.ModelOutputTokens,ct,current.AgentBackend);result=response.Plan;modelStatus=response.Status;}
                 else if(!forceOffline)modelStatus="本地角色规则已处理本轮。";
                 if(result is null)result=LocalReply(m,before,named,ongoing,groupTopic);
                 else if((m.Direct||named)&&result.Lines.Count==0){
@@ -279,7 +300,7 @@ internal sealed class SocialEngine : IAsyncDisposable
         string text=IntentionText(intent);
         if(c.ModelEnabled){
             var prompt=new Incoming(Owner,"intent-"+intent.Id,"Q-PET",intent.Text,true,false,false,false,null,now);
-            var answer=await RunModelAsync(prompt,card,c.ModelId,192,ct,c.AgentBackend,proactive:true);
+            var answer=await RunModelAsync(prompt,card,c.ModelId,c.ModelOutputTokens,ct,c.AgentBackend,proactive:true);
             modelStatus=answer.Status;
             if(answer.Plan is { } plan){
                 lastRoute=plan.Route=="model"?"proxy":plan.Route;
@@ -305,7 +326,7 @@ internal sealed class SocialEngine : IAsyncDisposable
             var line=IntentionText(intent);
             if(c.ModelEnabled){
                 var m=new Incoming(scope,"intent-"+intent.Id,"Q-PET",intent.Text,false,false,false,false,null,now);
-                var response=await RunModelAsync(m,card,c.ModelId,192,ct,c.AgentBackend,true);
+                var response=await RunModelAsync(m,card,c.ModelId,c.ModelOutputTokens,ct,c.AgentBackend,true);
                 if(response.Plan is {} plan){if(!plan.Watched||plan.Lines.Count==0)return;line=plan.Lines[0].Text;}
             }
             if(config!=c||!qq.Ready||!InProactiveWindow(c,DateTimeOffset.UtcNow)||memory.Snapshot(scope,DateTimeOffset.UtcNow).LastInteraction!=at)return;

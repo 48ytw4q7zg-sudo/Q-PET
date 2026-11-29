@@ -7,6 +7,7 @@ internal sealed record SocialLine(string Text, string? ReplyTo = null);
 internal sealed record SocialPlan(bool Watched, IReadOnlyList<SocialLine> Lines, bool EndRound, string? NextCue, string Gesture, string Route,string? Sticker=null);
 internal sealed record Incoming(string Scope,string Id,string Speaker,string Text,bool Direct,bool Addressed,bool ReplyToSelf,bool QuotesOther,string? QuoteId,DateTimeOffset At,bool MentionsOther=false,bool Poke=false,string DisplayName="");
 internal sealed record ModelCatalog(bool Available,string[] Models,string Protocol,string DefaultModel);
+// Input excludes cached/cache-write tokens, matching Anthropic usage; relay adapters restore totals as needed.
 internal sealed record ProviderReply(string Text,long? Input,long? Output,long Cached,long CacheWrite);
 
 internal sealed partial class LocalModel(string root) : IDisposable
@@ -15,7 +16,7 @@ internal sealed partial class LocalModel(string root) : IDisposable
     private readonly HttpClient client=new(new SocketsHttpHandler{UseProxy=false,UseCookies=false,AllowAutoRedirect=false,ConnectTimeout=TimeSpan.FromSeconds(3)}){Timeout=Timeout.InfiniteTimeSpan};
     private readonly string path=Path.Combine(root,"model-provider.json");
     private sealed record CredentialRef(string Source,string Id,string? Fingerprint=null);
-    private sealed record ModelId(string Id);
+    private sealed record ModelId(string Id,int? MaxTokens=null);
     private sealed record Provider(string BaseUrl,string Api,CredentialRef CredentialRef,string DefaultModel,ModelId[] Models);
     private Provider? Read()
     {
@@ -23,7 +24,7 @@ internal sealed partial class LocalModel(string root) : IDisposable
         if(shelf.Selected!=null)return AsProvider(shelf.Entries.FirstOrDefault(r=>RowId(r)==shelf.Selected));
         if(!File.Exists(path))return null;
         var p=JsonSerializer.Deserialize<Provider>(File.ReadAllBytes(path),Json);
-        if(p is null || p.Api!="anthropic-messages" || p.Models is not {Length:>0 and <=64} || p.Models.Any(m=>m is null||string.IsNullOrWhiteSpace(m.Id)) ||
+        if(p is null || p.Api is not ("anthropic-messages" or "openai-responses" or "openai-completions") || p.Models is not {Length:>0 and <=64} || p.Models.Any(m=>m is null||!UsableId(m.Id)) ||
             p.CredentialRef is null || !LocalUri(p.BaseUrl,out _))return null;
         return p;
     }
@@ -79,9 +80,10 @@ internal sealed partial class LocalModel(string root) : IDisposable
             }
             var ctx=envelope.ToJsonString(Json);
             using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);budget.CancelAfter(TimeSpan.FromSeconds(backend=="proxy"?50:90));
-            Task<ProviderReply> Generate(string message,CancellationToken ct)=>RequestTextAsync(p,credential,model,maxTokens,system,message,ct);
+            var outputBudget=OutputBudget(maxTokens,p.Models.FirstOrDefault(m=>m.Id==model)?.MaxTokens);
+            Task<ProviderReply> Generate(string message,CancellationToken ct)=>RequestTextAsync(p,credential,model,outputBudget,system,message,ct);
             var content=backend=="proxy" ? (await Generate(ctx,budget.Token)).Text :
-                await AgentTurn.RunAsync(root,backend,model,system,ctx,Generate,budget.Token);
+                await AgentTurn.RunAsync(root,backend,model,system,ctx,Generate,budget.Token,outputBudget);
             if(content.StartsWith("```",StringComparison.Ordinal)){var e=content.IndexOf('\n');if(e>=0&&content.TrimEnd().EndsWith("```",StringComparison.Ordinal))content=content[(e+1)..].TrimEnd()[..^3].Trim();}
             using var planDoc=JsonDocument.Parse(content);var o=planDoc.RootElement;
             if(o.ValueKind!=JsonValueKind.Object||!o.TryGetProperty("lines",out var suggestions)||suggestions.ValueKind!=JsonValueKind.Array)return (null,"模型决策格式无效");
@@ -104,8 +106,17 @@ internal sealed partial class LocalModel(string root) : IDisposable
                 backend switch{"pi"=>"pi 已回应","codex"=>"Codex CLI 已回应",_=>"模型已回应"});
         }
         catch(AgentTurnException e){return(null,backend+"："+e.Message+"，已使用本地回应");}
+        catch(ProviderFailureException e){return(null,e.Message+"，已使用本地回应");}
+        catch(HttpRequestException e){return(null,ProviderFailureException.HttpMessage(e.StatusCode)+"，已使用本地回应");}
         catch(Exception ex) when(ex is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException or FormatException or OperationCanceledException or System.ComponentModel.Win32Exception)
         {token.ThrowIfCancellationRequested();return(null,backend switch{"pi"=>"pi 未完成本轮，已使用本地回应","codex"=>"Codex CLI 未完成本轮，已使用本地回应",_=>"模型未返回可用决定，已使用本地回应"});}
+    }
+
+    // The budget includes reasoning tokens. Keep the selected model's declared ceiling when available.
+    internal static int OutputBudget(int requested,int? modelMaximum=null)
+    {
+        var limit=Math.Clamp(requested,256,32768);
+        return modelMaximum is >0?Math.Min(limit,modelMaximum.Value):limit;
     }
 
     private async Task<ProviderReply> RequestTextAsync(Provider provider,Auth credential,string model,int maxTokens,string system,string message,CancellationToken ct)
@@ -113,7 +124,7 @@ internal sealed partial class LocalModel(string root) : IDisposable
         var anthropic=provider.Api=="anthropic-messages";var responses=provider.Api=="openai-responses";
         var suffix=anthropic?"/messages":responses?"/responses":"/chat/completions";
         using var req=new HttpRequestMessage(HttpMethod.Post,ApiRoot(provider)+suffix);
-        SetAuth(req,credential,anthropic);var limit=Math.Clamp(maxTokens,32,640);
+        SetAuth(req,credential,anthropic);var limit=Math.Clamp(maxTokens,1,32768);
         object body=anthropic?new{model,max_tokens=limit,system,messages=new[]{new{role="user",content=message}},stream=false}:
             responses?new{model,instructions=system,input=message,max_output_tokens=limit,stream=false,store=false}:
             new{model,messages=new[]{new{role="system",content=system},new{role="user",content=message}},max_tokens=limit,stream=false};
@@ -121,26 +132,11 @@ internal sealed partial class LocalModel(string root) : IDisposable
         using var rsp=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,ct);
         rsp.EnsureSuccessStatusCode();
         using var stream=await rsp.Content.ReadAsStreamAsync(ct);
-        var bytes=new byte[65537];
+        var bytes=new byte[1024*1024+1];
         var total=await stream.ReadAtLeastAsync(bytes,bytes.Length,throwOnEndOfStream:false,cancellationToken:ct);
-        if(total==bytes.Length)throw new InvalidDataException("模型响应过大。");
+        if(total==bytes.Length)throw new ProviderFailureException("本机代理响应超过 1 MiB，无法读取最终回复");
         using var outer=JsonDocument.Parse(bytes.AsMemory(0,total));
-        if(!anthropic){
-            var doc=outer.RootElement;
-            string value=responses?string.Concat(doc.GetProperty("output").EnumerateArray().Where(e=>e.TryGetProperty("content",out var c)&&c.ValueKind==JsonValueKind.Array)
-                .SelectMany(e=>e.GetProperty("content").EnumerateArray()).Where(c=>c.TryGetProperty("type",out var t)&&t.GetString()=="output_text").Select(c=>c.GetProperty("text").GetString())):
-                doc.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString()??"";
-            if(string.IsNullOrWhiteSpace(value))throw new InvalidDataException("模型没有返回文字。");
-            doc.TryGetProperty("usage",out var usageO);long? Used(string k)=>usageO.ValueKind==JsonValueKind.Object&&usageO.TryGetProperty(k,out var v)&&v.TryGetInt64(out var n)&&n>=0?n:null;
-            return new(value,Used(responses?"input_tokens":"prompt_tokens"),Used(responses?"output_tokens":"completion_tokens"),0,0);
-        }
-        if(!outer.RootElement.TryGetProperty("content",out var blocks)||blocks.ValueKind!=JsonValueKind.Array)
-            throw new InvalidDataException("模型消息格式无效。");
-        var text=string.Concat(blocks.EnumerateArray().Where(b=>b.TryGetProperty("type",out var t)&&t.GetString()=="text"&&b.TryGetProperty("text",out _)).Select(b=>b.GetProperty("text").GetString()));
-        outer.RootElement.TryGetProperty("usage",out var usage);
-        long? Tokens(string field)=>usage.ValueKind==JsonValueKind.Object&&usage.TryGetProperty(field,out var value)&&
-            value.ValueKind==JsonValueKind.Number&&value.TryGetInt32(out var n)&&n>=0?n:null;
-        return new(text,Tokens("input_tokens"),Tokens("output_tokens"),Tokens("cache_read_input_tokens")??0,Tokens("cache_creation_input_tokens")??0);
+        return ProviderResponse.Parse(provider.Api,outer.RootElement);
     }
     public void Dispose()=>client.Dispose();
 }
