@@ -18,39 +18,40 @@ test('opening the drawer and receiving tasks do not move or resize the saved cha
   assert.ok(layout(avatar,primary,true,2).bounds.height>=510);assert.equal(avatar.width,390);
 });
 test('scaling preserves the centre and clamps only the supported width',()=>{
-  const a={x:700,y:300,width:240,pinned:true},b=resize(a,160,primary);
-  assert.equal(a.x+a.width/2,b.x+b.width/2);assert.equal(b.width,160);
-  assert.equal(resize(a,1,primary).width,limits(primary).minWidth);assert.equal(resize(a,5000,primary).width,249);assert.equal(resize(a,NaN,primary),a);
+  const a={x:700,y:300,width:300,pinned:true},b=resize(a,350,primary);
+  assert.equal(a.x+a.width/2,b.x+b.width/2);assert.equal(b.width,350);
+  assert.equal(resize(a,1,primary).width,limits(primary).minWidth);assert.equal(resize(a,5000,primary).width,limits(primary).maxWidth);assert.equal(resize(a,NaN,primary),a);
 });
-test('fourth-screen cap applies to slider endpoints and legacy saved sizes on portrait, landscape and mixed-DPI work areas',()=>{
+test('slider endpoints and legacy saved sizes stay within the fixed range on any work area',()=>{
   for(const area of [primary,{x:-1200,y:0,width:960,height:1600},{x:1920,y:-400,width:1536,height:824},{x:0,y:0,width:320,height:240}]){
     const {minWidth,maxWidth}=limits(area);
     for(const requested of [minWidth,(minWidth+maxWidth)/2,maxWidth,3840,1e7]){
       const pet=restore({x:area.x+4,y:area.y+4,width:requested},area,[area]);
-      assert.ok(pet.width<=area.width/4&&heightOf(pet.width)<=area.height/4);
+      const expected=Math.max(minWidth,Math.min(maxWidth,Math.round(requested)));
+      assert.ok(Math.abs(pet.width-expected)<=1,pet.width+' vs '+expected);
     }
-    assert.ok(maxWidth<=area.width/4&&heightOf(maxWidth)<=area.height/4);assert.ok(minWidth<=maxWidth);
+    assert.ok(minWidth<=maxWidth);
   }
 });
-test('resolution-adaptive avatar size ranges',()=>{
+test('range scales from the 2K baseline 325.5-553.5 DIP by resolution, with no screen cap',()=>{
   const cases=[
-    {width:1920,height:1080,min:146,max:249},{width:2560,height:1600,min:217,max:369},
-    {width:2560,height:1440,min:195,max:332},{width:3840,height:2160,min:293,max:498},{width:5120,height:2880,min:391,max:664}];
+    {width:1280,height:720,  min:146,max:249},
+    {width:1920,height:1080,min:220,max:374},
+    {width:2560,height:1600,min:326,max:554},
+    {width:2560,height:1440,min:293,max:498},
+    // 16:9 panels scale by height (2160/1600 = 1.35), not by width.
+    {width:3840,height:2160,min:439,max:747},
+    {width:5120,height:2880,min:586,max:996}];
   for(const item of cases){
-    const display={x:0,y:0,width:item.width,height:item.height},result=limits(display);
-    assert.equal(result.minWidth,item.min);assert.equal(result.maxWidth,item.max);
-    assert.ok(result.minWidth<=result.maxWidth);assert.ok(result.maxWidth<=display.width/4);
-    assert.ok(heightOf(result.maxWidth)<=display.height/4);
+    const r=limits({x:0,y:0,width:item.width,height:item.height});
+    assert.deepEqual([r.minWidth,r.maxWidth],[item.min,item.max],item.width+'x'+item.height);
   }
-});
-test('ranges follow the display resolution in DIP regardless of Windows scaling',()=>{
-  // 2560 × 1600 at 150%: Electron reports 1707 × 1067 DIP. Range is 145–245 DIP = 217.5–367.5 physical px.
-  const dip={x:0,y:0,width:1707,height:1067},r=limits(dip,1.5);
-  assert.deepEqual([r.minWidth,r.maxWidth],[145,245]);
-  assert.ok(r.minWidth*1.5>=217&&r.maxWidth*1.5>=367);
-  assert.deepEqual(limits(dip),r,'scaleFactor no longer changes the DIP range');
-  // Quarter-screen cap still binds in DIP.
-  assert.ok(heightOf(r.maxWidth)<=dip.height/4);
+  // 2560 × 1600 at 150% reports 1707 × 1067 DIP: physical resolution is still 2K, so the DIP range is the baseline split by 1.5.
+  const r=limits({x:0,y:0,width:1707,height:1067},1.5);
+  assert.deepEqual([r.minWidth,r.maxWidth],[217,369]);
+  assert.ok(Math.round(r.minWidth*1.5)===326&&Math.round(r.maxWidth*1.5)===554);
+  // 1080p at 100% with scaleFactor passed explicitly must equal the no-factor result.
+  assert.deepEqual(limits(primary,1),limits(primary));
 });
 test('all card corners stay on-screen independently of a small avatar at every display edge',()=>{
   for(const display of [primary,left,{x:1920,y:180,width:1360,height:768}]){

@@ -58,15 +58,16 @@ async function verify(win){
   assert.equal((await measure()).avatar.w,minWidth);assert.equal(await js("document.querySelector('#widthLabel').textContent"),'1 档 · '+Math.round(minWidth*f)+' 像素');
   await js("(()=>{const s=document.querySelector('#petWidth');s.value=100;s.dispatchEvent(new Event('input',{bubbles:true}));})()");await wait(250);
   assert.equal((await measure()).avatar.w,maxWidth);assert.equal(await js("document.querySelector('#widthLabel').textContent"),'100 档 · '+Math.round(maxWidth*f)+' 像素');
-  const bounded=Math.max(minWidth,Math.min(maxWidth,320));
-  assert.equal((await measure()).avatar.w,bounded);
+  // Direct setSize (DIP) still clamps to the range.
   await js("window.qPetDesktop.setSize(3840)");await wait(120);
-  const largest=(await measure()).avatar;assert.equal(largest.w,maxWidth);assert.ok(largest.w<=area.width/4&&largest.h<=area.height/4);
+  const largest=(await measure()).avatar;assert.equal(largest.w,maxWidth);
   const realCursor=screen.getCursorScreenPoint.bind(screen);let point={x:500,y:450};screen.getCursorScreenPoint=()=>point;
   await js("window.qPetDesktop.startPointer('move')");await wait(50);point={x:344,y:400};
   await js("window.qPetDesktop.updatePointer();window.qPetDesktop.endPointer()");await wait(180);screen.getCursorScreenPoint=realCursor;
   const moved=win.getBounds(),saved=JSON.parse(fs.readFileSync(path.join(process.env.LOCALAPPDATA,'Q-PET','desktop-window.json'),'utf8'));
   assert.ok(moved.x!==oldBounds.x||moved.y!==oldBounds.y);assert.equal(saved.width,maxWidth);assert.equal(saved.pinned,true);assert.ok(win.isAlwaysOnTop());
+  await js("window.qPetDesktop.setSize(1)");await wait(120);assert.equal((await measure()).avatar.w,minWidth);
+  await js("window.qPetDesktop.setSize(3840)");await wait(120);assert.equal((await measure()).avatar.w,maxWidth);
   const bulk=Array.from({length:54},(_,i)=>JSON.stringify({sessionId:'bulk-'+i,agent:'studio',title:'队列任务 '+i,phase:'working',timestamp:new Date().toISOString()}));
   fs.writeFileSync(path.join(process.env.Q_PET_ACTIVITY_DIR,'bulk.jsonl'),bulk.join('\n')+'\n');
   const panel=new BrowserWindow({show:false,webPreferences:{sandbox:true,nodeIntegration:false,contextIsolation:true,backgroundThrottling:false}});

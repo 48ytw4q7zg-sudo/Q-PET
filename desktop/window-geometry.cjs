@@ -2,22 +2,18 @@
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const heightOf = width => Math.round(width * 13 / 12);
 
-// 2560 × 1600 为角色大小的基准分辨率
+// 以 2K（2560 × 1600）为基准：325.5～553.5 DIP。其他分辨率按宽高比例中较小者换算，
+// 不设屏幕四分之一上限；角色由 reachable() 保证头部位置在屏幕内。
+// displayBounds 为 Electron DIP 坐标；scaleFactor 为该显示器的 Windows 缩放，用于按物理分辨率换算。
 const BASE_WIDTH = 2560;
 const BASE_HEIGHT = 1600;
-const BASE_MIN_WIDTH = 217;
-const BASE_MAX_WIDTH = 1000;
+const BASE_MIN_WIDTH = 325.5;
+const BASE_MAX_WIDTH = 553.5;
 
-// 按当前显示器的分辨率缩放目标范围。目标以 DIP 表示：2560 × 1600 下为 217～369 DIP，
-// 物理像素随 Windows 缩放变化（150% 时即 325.5～553.5）。四分之一上限仍以 DIP 计算。
-function limits(displayBounds) {
-  const scale = Math.min(displayBounds.width / BASE_WIDTH, displayBounds.height / BASE_HEIGHT);
-  const targetMin = Math.round(BASE_MIN_WIDTH * scale);
-  const targetMax = Math.round(BASE_MAX_WIDTH * scale);
-  const screenMax = Math.max(1, Math.floor(Math.min(displayBounds.width / 4, Math.floor(displayBounds.height / 4) * 12 / 13)));
-  const maxWidth = Math.min(targetMax, screenMax);
-  const minWidth = Math.min(targetMin, maxWidth);
-  return {minWidth, maxWidth};
+function limits(displayBounds, scaleFactor = 1) {
+  const factor = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
+  const scale = Math.min(displayBounds.width * factor / BASE_WIDTH, displayBounds.height * factor / BASE_HEIGHT);
+  return {minWidth: Math.max(1, Math.round(BASE_MIN_WIDTH * scale / factor)), maxWidth: Math.max(1, Math.round(BASE_MAX_WIDTH * scale / factor))};
 }
 function widthOf(width, displayBounds, scaleFactor) {
   const {minWidth, maxWidth} = limits(displayBounds, scaleFactor);
