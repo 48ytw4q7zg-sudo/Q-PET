@@ -210,11 +210,13 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
         self.config["qq"].update(enabled=False, botQQ="", ownerQQ="")
         self.config["cooperation"].update(botQQ="", ownerQQ="", groups=[])
         self.write_config()
-        _, result = await self.post(self.event(scope={"kind": "desktop", "id": "desktop", "botQQ": "qpet"}, sender={"qq": "desktop"}))
+        _, result = await self.post(self.event(scope={"kind": "desktop", "id": "desktop", "botQQ": "qpet"}, sender={"qq": "你", "nickname": "本人"}))
         self.assertTrue(result["accepted"])
         route = [x for method, x in self.rpc_calls if method == "host.route_message"][0]
         self.assertEqual(route["gateway_name"], PLUGIN.DESKTOP_GATEWAY)
         self.assertEqual(route["message"]["platform"], "qpet_desktop")
+        self.assertEqual(route["message"]["message_info"]["user_info"]["user_id"], "desktop")
+        self.assertEqual(route["message"]["message_info"]["user_info"]["user_nickname"], "本人")
 
     async def test_proactive_uses_host_proactive_api_instead_of_fabricated_user_message(self) -> None:
         _, result = await self.post(self.event(type="proactive"))

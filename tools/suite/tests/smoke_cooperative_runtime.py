@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -364,11 +365,29 @@ def run(maibot_python: Path, astrbot_python: Path, qpet_dll: Path, dotnet: str,
         keep = True
         for log in logs:
             log.flush()
+        hidden = {model_key, password}
+        def collect_secrets(value):
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    if re.search(r"key|token|password|secret", key, re.I) and isinstance(child, str) and child:
+                        hidden.add(child)
+                    collect_secrets(child)
+            elif isinstance(value, list):
+                for child in value:
+                    collect_secrets(child)
+        collect_secrets(private)
+        def task_error(item):
+            value = str(item.get("error") or "")
+            for secret in hidden:
+                if secret:
+                    value = value.replace(secret, "<redacted>")
+            value = re.sub(r"(?i)bearer\s+\S+", "Bearer <redacted>", value)
+            return value.replace(str(directory), "<private-smoke>")[:500]
         print(json.dumps({"smokeDiagnostics": {
             "exceptionFrames": diagnostic_excerpt(directory, {**private, "fixturePassword": password}, model_key,
                                                    ("init.log", "qpet.log", "astrbot.log", "maibot.log")),
             "lastModelRequests": calls[-12:], "observedDesktopStates": len(observed_states),
-            "taskStatuses": [{"type": item.get("type"), "status": item.get("status")} for item in latest_status.get("tasks", [])],
+            "taskStatuses": [{"type": item.get("type"), "status": item.get("status"), "error": task_error(item)} for item in latest_status.get("tasks", [])],
             "fixtureErrors": sorted(set(errors))}}, ensure_ascii=False), file=sys.stderr)
         print("Runtime smoke failed; private diagnostics retained at " + str(directory), file=sys.stderr)
         raise

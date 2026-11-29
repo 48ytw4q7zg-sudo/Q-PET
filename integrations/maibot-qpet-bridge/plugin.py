@@ -358,13 +358,17 @@ class QPetBridgePlugin(MaiBotPlugin):
                 accepted = isinstance(result, dict) and result.get("success") is True
             else:
                 sender = event.get("sender") or {}
-                info: dict[str, Any] = {"user_info": {"user_id": str(sender.get("qq") or scope["id"]),
+                desktop = scope["kind"] == "desktop"
+                # Q-PET's desktop speaker is a display label (for example “你”),
+                # whereas the Host adapter policy and actual private session
+                # use the canonical desktop identity from the authorized scope.
+                sender_id = scope["id"] if desktop else sender.get("qq") or scope["id"]
+                info: dict[str, Any] = {"user_info": {"user_id": str(sender_id),
                     "user_nickname": str(sender.get("nickname") or "Q-PET 用户"), "user_cardname": None},
                     "additional_config": {"platform_io_target_group_id" if scope["kind"] == "group" else "platform_io_target_user_id": str(scope["id"])}}
                 if scope["kind"] == "group":
                     info["group_info"] = {"group_id": str(scope["id"]), "group_name": str(scope["id"])}
                 segments = await self._incoming_segments(event)
-                desktop = scope["kind"] == "desktop"
                 addressed = bool(event.get("addressed") or event.get("replyToSelf") or desktop)
                 message = {"platform": "qpet_desktop" if desktop else "qq", "account_id": str(scope["botQQ"]),
                     "scope": ROUTE_SCOPE, "session_id": stream_id, "message_id": str(event.get("messageId") or task_id),

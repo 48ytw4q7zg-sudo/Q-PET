@@ -216,7 +216,7 @@ def run(python: Path, keep=False, load_only=False):
             if process.poll() is not None: raise RuntimeError('Actual MaiBot host exited before loading the cooperation plugin.')
         if not ready.is_set(): raise RuntimeError('Actual MaiBot host did not register the bridge and handshake within 90 seconds.')
         body={'protocol':'qpet-cooperation-v1','type':'message','taskId':'qpet-smoke-event-1','messageId':MESSAGE_ID,
-            'scope':{'kind':'desktop','id':'desktop','botQQ':'qpet'},'sender':{'qq':'desktop','nickname':'QPet fixture'},
+            'scope':{'kind':'desktop','id':'desktop','botQQ':'qpet'},'sender':{'qq':'你','nickname':'QPet fixture'},
             'text':'请使用 qpet_lookup 验证协作工具，再回复检查结果。','addressed':True,'timestamp':time.time(),
             'segments':[{'type':'text','data':{'text':'请使用 qpet_lookup 验证协作工具，再回复检查结果。'}}]}
         endpoint=f"http://127.0.0.1:{ports['maiBridge']}/bridge/v1/events"
