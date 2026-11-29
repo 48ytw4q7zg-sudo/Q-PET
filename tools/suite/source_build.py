@@ -69,7 +69,8 @@ def plan(repo: Path) -> dict:
         }
     build_inputs = {"sources": sources, "bootstrap": lock["bootstrap"],
                     "componentLock": hashlib.sha256((repo / "deploy/components.lock.json").read_bytes()).hexdigest()}
-    for name in ["tools/Build-QPetSources.ps1", "tools/suite/QPetSourceBuild.psm1", "tools/suite/source_build.py"]:
+    for name in ["tools/Build-QPetSources.ps1", "tools/suite/QPetSourceBuild.psm1", "tools/suite/source_build.py",
+                 "tools/suite/check_llbot_modules.mjs"]:
         build_inputs[name] = hashlib.sha256((repo / name).read_bytes()).hexdigest()
     build_id = hashlib.sha256(json.dumps(build_inputs, sort_keys=True).encode()).hexdigest()
     return {"schemaVersion": 1, "sourceMode": "Vendor", "buildId": build_id, "sources": sources}

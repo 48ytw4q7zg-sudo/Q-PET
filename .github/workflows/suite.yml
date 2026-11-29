@@ -123,6 +123,7 @@ jobs:
           ./tools/Install-QPetSuite.ps1 -Root "$PWD/.runtime/suite" -QPetHome "$PWD/.runtime/qpet" -SourceMode Vendor -NoStart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify actual installed source products without account login
+        id: verify_install
         shell: powershell
         run: |
           $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -136,12 +137,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Output ("Installed source build: " + $state.sourceBuild.buildId)
       - name: Exercise installed LLBot manager and local plugins without QQ login
+        if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
         shell: powershell
         run: |
           $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
           & $state.paths.python ./tools/suite/tests/smoke_llbot_runtime.py --node $state.paths.llbotExecutable --core (Split-Path -Parent $state.paths.llbot)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise installed AstrBot Agent, generated credentials and Q-PET tools
+        if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
         shell: powershell
         run: |
           $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -150,6 +153,7 @@ jobs:
           & $state.paths.python ./tools/suite/tests/smoke_astrbot_runtime.py --python $astrbotPython
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise installed MaiBot Host, Planner and duplex Q-PET gateway
+        if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
         shell: powershell
         run: |
           $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -158,6 +162,7 @@ jobs:
           & $state.paths.python ./tools/suite/tests/smoke_maibot_runtime.py --python $maibotPython
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise actual Q-PET, MaiBot and AstrBot as one desktop chain
+        if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
         shell: powershell
         timeout-minutes: 10
         run: |

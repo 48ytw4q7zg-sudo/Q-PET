@@ -49,33 +49,30 @@ function Copy-QPetSuiteBuildTree {
 }
 
 function Install-QPetSuitePluginDependencies {
-    param([string]$PackageRoot, [string]$Node, [string]$Npm)
-    $package = Read-QPetSuiteJson (Join-Path $PackageRoot 'package.json')
+    param([string]$PackageRoot, [string]$SourceRoot, [string]$Node, [string]$Npm)
     # These must resolve to the host's actual singleton objects. A second Cordis
     # or SDK copy breaks service injection even when the versions are equal.
     $shared = @('@luckylillia-dev/plugin-sdk', '@luckylillia/plugin-sdk', 'cordis', 'cosmokit', 'schemastery',
         '@standard-schema/spec', '@satorijs/element', '@satorijs/protocol')
-    $dependencies = @{}; $optional = @{}
-    foreach ($section in @('dependencies', 'optionalDependencies')) {
-        $values = Get-QPetSuiteProperty $package $section
-        if ($values) {
-            foreach ($property in $values.PSObject.Properties) {
-                if ($property.Name -in $shared) { continue }
-                if ($section -eq 'dependencies') { $dependencies[$property.Name] = $property.Value }
-                else { $optional[$property.Name] = $property.Value }
-            }
-        }
-    }
-    if ($dependencies.Count -eq 0 -and $optional.Count -eq 0) { return }
     $stage = Join-Path (Split-Path -Parent $PackageRoot) ('dependencies-' + [guid]::NewGuid().ToString('N'))
     try {
-        Write-QPetSuiteJson (Join-Path $stage 'package.json') @{
-            name = 'qpet-runtime-dependencies'; version = '1.0.0'; private = $true
-            dependencies = $dependencies; optionalDependencies = $optional
+        [void][IO.Directory]::CreateDirectory($stage)
+        foreach ($name in @('package.json', 'package-lock.json')) {
+            $inputFile = Join-Path $SourceRoot $name
+            if (!(Test-Path -LiteralPath $inputFile -PathType Leaf)) { throw "Missing pinned plugin dependency input: $inputFile" }
+            Copy-Item -LiteralPath $inputFile -Destination (Join-Path $stage $name)
         }
-        Invoke-QPetSuiteBuildStep $stage $Node @($Npm, 'install', '--omit=dev', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--no-fund')
+        # Use the same dependency versions/integrities as the source build. A
+        # second loose npm install can select incompatible transitive releases
+        # even when the plugin itself remains pinned. Host/other-plugin peers
+        # are already built locally and must not be fetched as replacements.
+        Invoke-QPetSuiteBuildStep $stage $Node @($Npm, 'ci', '--omit=dev', '--omit=peer', '--ignore-scripts', '--no-audit', '--no-fund')
         $modules = Join-Path $stage 'node_modules'
         if (Test-Path -LiteralPath $modules) {
+            foreach ($name in $shared) {
+                $duplicate = Join-Path $modules $name
+                if (Test-Path -LiteralPath $duplicate) { Remove-Item -LiteralPath $duplicate -Recurse -Force }
+            }
             # Package executables are not used by the plugin loader. Removing
             # .bin also keeps these portable runtime artifacts free of links.
             $bins = Join-Path $modules '.bin'
@@ -162,8 +159,12 @@ function Build-QPetSuiteSources {
                 Copy-QPetSuiteBuildTree (Join-Path $pair[1] 'assets') (Join-Path $plugin 'assets')
                 Copy-QPetSuiteBuildTree (Join-Path $pair[1] 'native/production') (Join-Path $plugin 'native/production')
             }
-            Install-QPetSuitePluginDependencies $plugin $node $npm
+            Install-QPetSuitePluginDependencies $plugin $pair[1] $node $npm
         }
+        # Import the real deployed server modules now, without binding ports or
+        # configuring an account. Do not defer dependency errors until first QQ
+        # login, after the entire source installation has already been reported.
+        Invoke-QPetSuiteNative $node @((Join-Path $PSScriptRoot 'check_llbot_modules.mjs'), $core) | Out-Host
 
         Write-Host 'Building vendored AstrBot dashboard and local wheel...'
         $astrSource = Join-Path $source 'astrbot'
