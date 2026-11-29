@@ -137,6 +137,9 @@ async function pollBubble() {
     if (typeof b.text !== 'string' || !b.text.trim() || !Number.isFinite(Date.parse(b.at)) || Date.now()-Date.parse(b.at)>120000) return;
     setLine('miniText', b.text.trim());
     $('miniBubble').hidden = false;
+    if(document.visibilityState==='visible'&&state.snapshot?.settings?.idleGestures&&!state.snapshot?.settings?.reducedMotion){
+      try{stage.play('stretch');}catch(error){console.warn('bubble gesture failed',error);}
+    }
     clearTimeout(state.dismissBubble);state.dismissBubble=setTimeout(()=>{$('miniBubble').hidden=true;},12000);
   } catch (e) {
     console.warn('bubble poll failed', e);

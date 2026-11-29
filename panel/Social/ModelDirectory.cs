@@ -35,8 +35,8 @@ internal sealed partial class LocalModel
                 catch(JsonException) { /* An interrupted or obsolete cache can be fetched again. */ }
             }
         }
-        var ids=p.Models.Select(m=>m.Id).Concat(discovered).Distinct(StringComparer.Ordinal).ToArray();
-        return new(true,ids,p.Api,p.DefaultModel);
+        var ids=discovered.Concat(p.Models.Select(m=>m.Id)).Distinct(StringComparer.Ordinal).ToArray();
+        return new ModelCatalog(true,ids,p.Api,p.DefaultModel,discovered.Length>0?discovered:null);
     }
 
     private async Task<HttpResponseMessage> GetDirectoryPageAsync(string url,Auth credential,bool anthropicAuth,CancellationToken ct)

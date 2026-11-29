@@ -136,7 +136,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     {
         scope=AllowedScope(scope);
         var m=memory.Snapshot(scope,DateTimeOffset.UtcNow);var catalog=models.Describe();
-        lock(meta)return new{settings=config,scopes=new[]{Owner,"simulation"}.Concat(config.Groups.Select(g=>"qq-group:"+g)),scope,model=new{catalog.Available,catalog.Models,catalog.Protocol,catalog.DefaultModel,status=modelStatus},gatewayStatus=qq.Status,gatewayReady=qq.Ready,qqToken=qqCredential.State(),
+        lock(meta)return new{settings=config,scopes=new[]{Owner,"simulation"}.Concat(config.Groups.Select(g=>"qq-group:"+g)),scope,model=new{catalog.Available,catalog.Models,catalog.Protocol,catalog.DefaultModel,catalog.DirectoryModels,status=modelStatus},gatewayStatus=qq.Status,gatewayReady=qq.Ready,qqToken=qqCredential.State(),
             agent=new{available=AgentTurn.Available(),lastRoute,status=modelStatus},startup=LoginStartup.State(),
             memory=new{m.Card,m.ResumeCue,m.Intents},lastBubble=delivery.LastBubble,archiveCount=(int?)null};
     }

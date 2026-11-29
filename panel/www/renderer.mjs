@@ -57,6 +57,7 @@ export function createStage(mount) {
 }
 
 function createImportedStage(mount) {
+  const nextIdleDelayMs=()=>6000+Math.random()*6000;
   const alphaHit=createAlphaHitTest(mount);
   const sprite = document.createElement('canvas');
   sprite.width=192; sprite.height=208;
@@ -68,7 +69,7 @@ function createImportedStage(mount) {
   const loadImage=src=>{const im=new Image();im.src=src;im.onload=()=>paint();im.onerror=()=>{message.textContent='图集加载失败。';};return im;};
   const native=loadImage('/assets/spritesheet.webp'), art=loadImage('/assets/gestures.webp');
   let settings={}, phase='idle', targetX=0, targetY=0, x=0, y=0, pointerUntil=0;
-  let manual='', manualUntil=0, started=performance.now(), nextIdle=started+18000;
+  let manual='', manualUntil=0, started=performance.now(), nextIdle=started+nextIdleDelayMs();
   let spriteTimer=0, lastFrame='', live=null, liveKey='', generation=0, disposed=false, inView=true;
   const showing=()=>!disposed && !document.hidden && inView;
   const activeGesture=()=>manualUntil>performance.now()?manual:'';
@@ -79,8 +80,8 @@ function createImportedStage(mount) {
     pointerUntil=performance.now()+900;
   };
   function chooseIdle(t) {
-    if(phase==='idle'&&settings.idleGestures&&!settings.reducedMotion&&t>nextIdle&&!activeGesture()) {
-      manual=gestures[Math.floor(Math.random()*gestures.length)]; started=t;manualUntil=t+gestureMs;nextIdle=t+23000;
+    if(['idle','working'].includes(phase)&&settings.idleGestures&&!settings.reducedMotion&&t>nextIdle&&!activeGesture()) {
+      manual=gestures[Math.floor(Math.random()*gestures.length)]; started=t;manualUntil=t+gestureMs;nextIdle=t+nextIdleDelayMs();
     }
   }
   function paint() {
@@ -191,7 +192,7 @@ function createImportedStage(mount) {
     hitTest:alphaHit.hitTest,
     update(snap){
       settings=snap.settings||{};const nextPhase=snap.activity?.phase||'idle';
-      if(nextPhase!==phase){phase=nextPhase;if(!activeGesture())started=performance.now();nextIdle=performance.now()+18000;}
+      if(nextPhase!==phase){phase=nextPhase;if(!activeGesture())started=performance.now();nextIdle=performance.now()+nextIdleDelayMs();}
       const key=settings.renderer==='live2d'&&snap.live2dReady?'live-'+snap.modelRevision:'sprite';
       if(key!==liveKey){liveKey=key;const token=++generation;stopLive();mount.dataset.renderer='sprite';delete mount.dataset.modelReady;
         message.textContent='';if(key!=='sprite') void mountModel(snap,token).catch(()=>{if(token===generation){message.textContent='模型未载入，已显示图集。';paint();}});
@@ -200,7 +201,7 @@ function createImportedStage(mount) {
       paint();
     },
     play(action){const gesture=names[action]||action;if(!gestures.includes(gesture))return;
-      manual=gesture;started=performance.now();manualUntil=started+gestureMs;nextIdle=started+23000;paint();},
+      manual=gesture;started=performance.now();manualUntil=started+gestureMs;nextIdle=started+nextIdleDelayMs();paint();},
     dispose(){disposed=true;generation++;clearTimeout(spriteTimer);stopLive();alphaHit.dispose();observer.disconnect();
       document.removeEventListener('pointermove',px);document.removeEventListener('visibilitychange',visibility);}
   };

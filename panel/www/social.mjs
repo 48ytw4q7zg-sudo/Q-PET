@@ -260,7 +260,11 @@ export function initSocial(doc = document) {
       ui.modelId.disabled = true;
     } else {
       ui.modelId.disabled = false;
-      for (const m of models) ui.modelId.append(new Option(str(m), str(m)));
+      const directory=Array.isArray(model?.directoryModels)?new Set(model.directoryModels):null;
+      for (const m of models) {
+        const suffix=directory&&!directory.has(m)?'（配置项，本次目录未列出）':'';
+        ui.modelId.append(new Option(str(m)+suffix,str(m)));
+      }
     }
     if (selected) {
       if (!models.includes(selected)) {

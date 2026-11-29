@@ -22,8 +22,16 @@ export function createHdStage(mount,canvas){
   let running=false,disposed=false,frameHandle=0,previous=0,lastDrawn=0,clock=0,poseClock=0,frame=transitionFrames,tag='',from=null,current=null;
   let active={group:-1,gaze:null,phase:'idle'},settled=true,ticket=0,manualPending=false,expressionX=0,expressionY=0;
   const requests=[];
+const idleChoices=['stretch','coffee','inspect','snack','blush','cube','surprise'];
+let lastIdleGesture='';
+const nextIdleDelay=()=>6+Math.random()*6;
+function pickIdleGesture(){
+  const choices=idleChoices.filter(gesture=>gesture!==lastIdleGesture);
+  lastIdleGesture=choices[Math.floor(Math.random()*choices.length)];
+  return lastIdleGesture;
+}
   let tracked=null,warped=null,lastUv=[],trackingLoad=0;
-  let snapshot={settings:{}},manual='',manualRemaining=0,idleDelay=18,aimX=0,aimY=0,x=0,y=0,trackingUntil=0,sequence=0;
+  let snapshot={settings:{}},manual='',manualRemaining=0,idleDelay=nextIdleDelay(),aimX=0,aimY=0,x=0,y=0,trackingUntil=0,sequence=0;
   let activeKeys=new Set(),wantedKeys=new Set(),required=[],pendingLoads=0,webglFailed=false,retryAt=0;
   const cache=new Map(),mesh=Float32Array.from([-1,1,1,1,-1,-1,1,-1]),flatUv=[0,0,1,0,0,1,1,1];
   const coords=new Float32Array(117*2),texLimit=gl?.getParameter(gl.MAX_TEXTURE_SIZE)||16384;
@@ -186,7 +194,9 @@ export function createHdStage(mount,canvas){
     resize();const s=snapshot.settings||{},reduced=s.reducedMotion===true,phase=snapshot.activity?.phase||'idle';
     const dt=previous?Math.min((time-previous)/1000,1/30):1/60;previous=time;
     if(settled&&!manualPending&&requests.length){manual=requests.shift();manualRemaining=2.7;manualPending=true;ticket++;}
-    if(!manual&&phase==='idle'&&s.idleGestures&&!reduced&&(idleDelay-=dt)<=0){manual=gestures[Math.floor(Math.random()*gestures.length)];manualRemaining=2.7;idleDelay=24;}
+    if(!manual&&['idle','working'].includes(phase)&&s.idleGestures&&!reduced&&(idleDelay-=dt)<=0){
+      manual=pickIdleGesture();manualRemaining=2.7;idleDelay=nextIdleDelay();
+    }
     const following=s.followPointer&&!reduced&&time<trackingUntil;
     const k=1-Math.exp(-dt*10);x+=((following?aimX:0)-x)*k;y+=((following?aimY:0)-y)*k;
     const group=gestures.indexOf(manual||phaseGesture[phase]);
@@ -210,7 +220,7 @@ export function createHdStage(mount,canvas){
       if(render(t<1?from:dst,dst,t,advance,reduced)){
         lastDrawn=time;settled=t>=1;if(settled)current=dst;else frame++;
         if(!reduced){clock+=advance;if(settled)poseClock+=advance;}
-        if(manual&&newTag===tag&&settled){manualPending=false;if((manualRemaining-=advance)<=0){manual='';idleDelay=24;}}
+        if(manual&&newTag===tag&&settled){manualPending=false;if((manualRemaining-=advance)<=0){manual='';idleDelay=nextIdleDelay();}}
       }
     }
     if(time<retryAt)timer=setTimeout(wake,Math.max(5,retryAt-time));
