@@ -277,4 +277,6 @@ Test-NetConnection 127.0.0.1 -Port 6700 -InformationLevel Quiet
 Test-NetConnection 127.0.0.1 -Port 8317 -InformationLevel Quiet
 ```
 
-两项都应返回 `True`。端口只说明服务监听，QQ 登录、令牌和模型生成仍以功能测试为准。若 `6700` 为 `False`，先查 OpenQQ 终端和正向 WebSocket 端口；若模型测试报 HTTP 401/403，重查 OneBot Access Token 或代理本机密钥；若提示“检查 NapCat 登录状态”，这是 Q-PET 的旧文案，实际检查 OpenQQ 和 QQ 登录。
+两项都应返回 `True`。端口只说明服务监听，QQ 登录、令牌和模型生成仍以功能测试为准。若 `6700` 为 `False`，先查 OpenQQ 终端和正向 WebSocket 端口；若模型测试报 HTTP 401/403，重查代理本机密钥和接口绑定；若提示“检查 NapCat 登录状态”，这是 Q-PET 的旧文案，实际检查 OpenQQ 和 QQ 登录。
+
+**HTTP 429 的处理。** 本机实测 OpenQQ 的 `session_ready`、`6700=True` 且 `status.json` 中 `clients=0` 时，Q-PET 仍显示 `WebSocket 握手失败（HTTP 429）`，同时页面提示 `尚未配置访问令牌`。OpenQQ 源码会按来源 IP 统计失败鉴权：60 秒内达到 20 次就返回 429；成功令牌会清除该计数。处理顺序是：先在 OpenQQ 管理页“管理 → 连接 → 鉴权”点击令牌右侧的**复制图标**（不要点循环箭头），粘贴到 Q-PET 的“访问令牌”并点**保存令牌**；确认页面不再显示“尚未配置访问令牌”后，等待约 60 秒让限流窗口过期，再点**立即重连**。不要反复点重连。若保存令牌后仍持续 429，按 Q-PET 提示停止重连，只重启 OpenQQ 运行实例以清空限流计数，然后使用同一份已保存配置，不要重新生成令牌。QQ 网关 401/403/429 检查 OneBot Access Token；模型测试 401/403 检查代理密钥，两类凭据互不相干。
