@@ -46,6 +46,11 @@ Q-PET 和 MaiBot 使用 LLBot 的正向 WebSocket `6700`；LLBot 通过反向 We
 
 **Agent 和模型可以分别换。** 内置方式直接请求本机代理。选 pi 会按需启动真实 pi 进程。选 Codex CLI 时才以 Codex CLI 处理该轮对话。三种方式共用角色和当前范围的近期记忆。关闭「使用实时模型」后使用本地角色短句。
 
+## 本机验收记录（2026-11-29）
+
+在正式运行目录 `%LOCALAPPDATA%\Q-PET\suite` 中，一体化安装器 `-NoStart` 完整执行成功；LLBot 9.0.6、AstrBot 4.29.4、MaiBot 1.4.8、NTQQ、OneBot11 与 MaiBot OneBot 适配器均已安装。统一配置已写入本机：模型地址为 `http://127.0.0.1:8317/v1`，模型 ID 为完整的 `cn/hy4flash-free`，生成预算为 `4096`，API Key 已保存且页面不回显；QQ 接入保持关闭，主人 QQ 沿用既有配置，群分工留空，QQ 客户端路径为 `C:\Program Files\Tencent\QQNT\QQ.exe`。
+
+本机面板实测 `GET /api/suite` 显示安装目录正确、三个组件已安装；`POST /api/providers/test` 使用 `cn/hy4flash-free` 返回 `模型已回应` 与回答 `7`，未回退到本地回应。LLBot、AstrBot、MaiBot 管理页端口 `3080`、`6185`、`8001` 已监听；`6700` 和 `6199` 需按指南启用 QQ 与分配群后才会出现。LLBot Auth Token、各管理页首次密码、QQ 扫码、真实私聊与群消息仍需在本人账号上完成，不能由安装器代替。
 ## 二、首次安装
 
 1. 下载本仓库 ZIP，右键 **全部提取**。进入含 `README.md`、`tools` 和 `Install-QPetSuite.cmd` 的那一层目录；不要从压缩包预览中运行。
