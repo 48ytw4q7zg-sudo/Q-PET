@@ -33,28 +33,28 @@ test('slider endpoints and legacy saved sizes stay within the fixed range on any
     assert.ok(minWidth<=maxWidth);
   }
 });
-test('range scales from the 2K baseline 217-831 physical px; DIP = px ÷ scaleFactor',()=>{
+test('range scales from the 2K baseline 329-1246.5 physical px; DIP = px ÷ scaleFactor',()=>{
   // 100% scaling: DIP range equals the physical range.
   const cases=[
-    {width:1280,height:720,  min:98, max:374},
-    {width:1920,height:1080,min:146,max:561},
-    {width:2560,height:1600,min:217,max:831},
-    {width:2560,height:1440,min:195,max:748},
+    {width:1280,height:720,  min:148,max:561},
+    {width:1920,height:1080,min:222,max:841},
+    {width:2560,height:1600,min:329,max:1247},
+    {width:2560,height:1440,min:296,max:1122},
     // 16:9 panels scale by height (2160/1600 = 1.35), not by width.
-    {width:3840,height:2160,min:293,max:1122},
-    {width:5120,height:2880,min:391,max:1496}];
+    {width:3840,height:2160,min:444,max:1683},
+    {width:5120,height:2880,min:592,max:2244}];
   for(const item of cases){
     const r=limits({x:0,y:0,width:item.width,height:item.height});
     assert.deepEqual([r.minWidth,r.maxWidth],[item.min,item.max],item.width+'x'+item.height);
   }
-  // 2K at 150% reports 1707 × 1067 DIP → 145–554 DIP = 217–831 physical px.
+  // 2K at 150% reports 1707 × 1067 DIP → 219–831 DIP = 329–1246.5 physical px.
   const r=limits({x:0,y:0,width:1707,height:1067},1.5);
-  assert.deepEqual([r.minWidth,r.maxWidth],[145,554]);
-  assert.equal(Math.round(r.minWidth*1.5),218);assert.equal(Math.round(r.maxWidth*1.5),831);
+  assert.deepEqual([r.minWidth,r.maxWidth],[219,831]);
+  assert.equal(Math.round(r.minWidth*1.5),329);assert.equal(Math.round(r.maxWidth*1.5),1247);
   // Same physical size at 125% and 200%.
   for(const f of [1.25,2]){
     const w=Math.round(2560/f),h=Math.round(1600/f),x=limits({x:0,y:0,width:w,height:h},f);
-    assert.ok(Math.abs(x.minWidth*f-217)<=1);assert.ok(Math.abs(x.maxWidth*f-831)<=1);
+    assert.ok(Math.abs(x.minWidth*f-329)<=1);assert.ok(Math.abs(x.maxWidth*f-1246.5)<=1);
   }
 });
 test('all card corners stay on-screen independently of a small avatar at every display edge',()=>{

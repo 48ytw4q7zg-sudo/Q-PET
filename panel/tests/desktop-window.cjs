@@ -50,14 +50,14 @@ async function verify(win){
   const display=screen.getDisplayMatching(win.getBounds()),area=display.bounds,{minWidth,maxWidth}=geometry.limits(area,display.scaleFactor);
   assert.equal(state.minWidth,minWidth);assert.equal(state.maxWidth,maxWidth);assert.equal(state.scaleFactor,display.scaleFactor);
   const f=display.scaleFactor,slider=await js("(()=>{const s=document.querySelector('#petWidth');return {min:Number(s.min),max:Number(s.max),value:Number(s.value),label:document.querySelector('#widthLabel').textContent}})()");
-  assert.deepEqual([slider.min,slider.max],[1,100]);
+  assert.deepEqual([slider.min,slider.max],[1,200]);
   const live=await js("window.qPetDesktop.getWindowState()");await wait(100);
-  assert.equal(slider.value,Math.round((live.width-minWidth)/(maxWidth-minWidth)*99+1));assert.equal(slider.label,slider.value+' 档 · '+Math.round(live.width*f)+' 像素');
+  assert.equal(slider.value,Math.round((live.width-minWidth)/(maxWidth-minWidth)*199+1));assert.equal(slider.label,slider.value+' 档 · '+Math.round(live.width*f)+' 像素');
   // Slider level 1 → minWidth, level 100 → maxWidth (DIP).
   await js("(()=>{const s=document.querySelector('#petWidth');s.value=1;s.dispatchEvent(new Event('input',{bubbles:true}));})()");await wait(250);
   assert.equal((await measure()).avatar.w,minWidth);assert.equal(await js("document.querySelector('#widthLabel').textContent"),'1 档 · '+Math.round(minWidth*f)+' 像素');
-  await js("(()=>{const s=document.querySelector('#petWidth');s.value=100;s.dispatchEvent(new Event('input',{bubbles:true}));})()");await wait(250);
-  assert.equal((await measure()).avatar.w,maxWidth);assert.equal(await js("document.querySelector('#widthLabel').textContent"),'100 档 · '+Math.round(maxWidth*f)+' 像素');
+  await js("(()=>{const s=document.querySelector('#petWidth');s.value=200;s.dispatchEvent(new Event('input',{bubbles:true}));})()");await wait(250);
+  assert.equal((await measure()).avatar.w,maxWidth);assert.equal(await js("document.querySelector('#widthLabel').textContent"),'200 档 · '+Math.round(maxWidth*f)+' 像素');
   // Direct setSize (DIP) still clamps to the range.
   await js("window.qPetDesktop.setSize(3840)");await wait(120);
   const largest=(await measure()).avatar;assert.equal(largest.w,maxWidth);

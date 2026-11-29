@@ -210,12 +210,12 @@ let windowState={width:240,pinned:true},pointer=null;
 function showMenu(open){petMenu.hidden=!open;avatar.setAttribute('aria-expanded',String(open));
   document.body.classList.toggle('menu-open',open);if(open)$('textBtn').focus({preventScroll:true});}
 function hostState(s){if(!s)return;windowState=s;setPinnedUI(s.pinned,false);const slider=$('petWidth');
-  // 滑块显示 1～100 档，线性映射到当前显示器的 DIP 范围；主进程仍以 DIP 计算。
-  const level=(s.width-s.minWidth)/(s.maxWidth-s.minWidth)*99+1;
-  slider.min=1;slider.max=100;slider.step=1;slider.value=Math.round(level);
+  // 滑块显示 1～200 档，线性映射到当前显示器的 DIP 范围；主进程仍以 DIP 计算。
+  const level=(s.width-s.minWidth)/(s.maxWidth-s.minWidth)*199+1;
+  slider.min=1;slider.max=200;slider.step=1;slider.value=Math.round(level);
   const f=Number.isFinite(s.scaleFactor)&&s.scaleFactor>0?s.scaleFactor:1;
   $('widthLabel').textContent=slider.value+' 档 · '+Math.round(s.width*f)+' 像素';
-  slider.title='角色大小 1～100 档；当前显示器范围 '+s.minWidth+'～'+s.maxWidth+' 逻辑像素（'+Math.round(s.minWidth*f)+'～'+Math.round(s.maxWidth*f)+' 物理像素）；宽度和高度均不超过屏幕的四分之一';
+  slider.title='角色大小 1～200 档；当前显示器范围 '+s.minWidth+'～'+s.maxWidth+' 逻辑像素（'+Math.round(s.minWidth*f)+'～'+Math.round(s.maxWidth*f)+' 物理像素）；宽度和高度均不超过屏幕的四分之一';
   const style=document.documentElement.style;
   for(const [key,v] of Object.entries({avatarX:s.avatarLeft,avatarY:s.avatarTop,avatarW:s.width,avatarH:Math.round(s.width*13/12),cardX:s.cardLeft,cardY:s.cardTop,cardW:s.cardWidth})){
     if(Number.isFinite(v))style.setProperty('--'+key,v+'px');}
@@ -241,7 +241,7 @@ for(const [el,mode] of [[avatar,'move'],[$('resizeGrip'),'resize']]){
 avatar.addEventListener('contextmenu',e=>{e.preventDefault();showMenu(true);});
 avatar.addEventListener('keydown',e=>{if(['Enter',' ','ContextMenu'].includes(e.key)){e.preventDefault();showMenu(true);}});
 avatar.addEventListener('wheel',e=>{e.preventDefault();hostApi().setSize?.(Math.round(windowState.width*(e.deltaY<0?1.08:1/1.08)));},{passive:false});
-$('petWidth').addEventListener('input',e=>{const s=windowState;if(!s||!(s.maxWidth>s.minWidth))return;hostApi().setSize?.(Math.round(s.minWidth+(Number(e.target.value)-1)/99*(s.maxWidth-s.minWidth)));});
+$('petWidth').addEventListener('input',e=>{const s=windowState;if(!s||!(s.maxWidth>s.minWidth))return;hostApi().setSize?.(Math.round(s.minWidth+(Number(e.target.value)-1)/199*(s.maxWidth-s.minWidth)));});
 $('menuPin').addEventListener('click',()=>setPinnedUI(!state.pinned));
 $('menuSettings').addEventListener('click',()=>{showMenu(false);hostApi().openSettings?.();});
 $('menuPat').addEventListener('click',async()=>{showMenu(false);const r=await postJson('/api/action',{action:'pat'});if(r.ok)applySnapshot(r.data);});
