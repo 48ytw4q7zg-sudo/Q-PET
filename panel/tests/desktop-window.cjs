@@ -47,7 +47,7 @@ async function verify(win){
   await js("document.querySelector('#closeTasks').click()");await wait(120);
   const oldBounds=win.getBounds(),state=await js("window.qPetDesktop.getWindowState()");
   await js("window.qPetDesktop.setSize(320)");await wait(250);
-  const area=screen.getDisplayMatching(win.getBounds()).bounds,{minWidth,maxWidth}=geometry.limits(area);
+  const display=screen.getDisplayMatching(win.getBounds()),area=display.bounds,{minWidth,maxWidth}=geometry.limits(area,display.scaleFactor);
   assert.equal(state.minWidth,minWidth);assert.equal(state.maxWidth,maxWidth);
   const bounded=Math.max(minWidth,Math.min(maxWidth,320));
   assert.equal((await measure()).avatar.w,bounded);

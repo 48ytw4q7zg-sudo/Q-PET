@@ -40,16 +40,18 @@ async function start(){
   const displays=()=>screen.getAllDisplays().map(d=>d.bounds);
   const workAreas=()=>screen.getAllDisplays().map(d=>d.workArea);
   const displayBounds=()=>screen.getAllDisplays().map(d=>d.bounds);
+  const scaleFactors=()=>screen.getAllDisplays().map(d=>d.scaleFactor);
   let saved;
   try{saved=JSON.parse(fs.readFileSync(stateFile,'utf8'));}catch(error){if(error.code!=='ENOENT' && !(error instanceof SyntaxError))throw error;}
   const primaryDisplay=screen.getPrimaryDisplay();
-  let avatar=geometry.restore(saved,primaryDisplay.workArea,displays(),workAreas(),displayBounds(),primaryDisplay.bounds);
+  let avatar=geometry.restore(saved,primaryDisplay.workArea,displays(),workAreas(),displayBounds(),primaryDisplay.bounds,scaleFactors(),primaryDisplay.scaleFactor);
   let expanded=false,drawerMode='chat',taskCount=0,pointer=null,persistTimer;
   const displayFor=a=>screen.getDisplayMatching({x:a.x,y:a.y,width:a.width,height:geometry.heightOf(a.width)});
-  const fitAvatar=a=>({...a,width:geometry.widthOf(a.width,displayFor(a).bounds)});
+  const fitAvatar=a=>{const d=displayFor(a);return {...a,width:geometry.widthOf(a.width,d.bounds,d.scaleFactor)};};
   avatar=fitAvatar(avatar);
   const measure=()=>geometry.layout(avatar,displayFor(avatar).bounds,expanded,taskCount);
-  const snapshot=()=>{const {bounds,...layout}=measure();return {...layout,...geometry.limits(displayFor(avatar).bounds),pinned:avatar.pinned,width:avatar.width,expanded,drawerMode};};
+  const snapshot=()=>{const {bounds,...layout}=measure(),d=displayFor(avatar);
+    return {...layout,...geometry.limits(d.bounds,d.scaleFactor),pinned:avatar.pinned,width:avatar.width,expanded,drawerMode};};
   const persist=()=>{clearTimeout(persistTimer);const temp=stateFile+'.'+process.pid+'.tmp';fs.writeFileSync(temp,JSON.stringify(avatar));fs.renameSync(temp,stateFile);};
   const changed=()=>{const bounds=measure().bounds,current=win.getBounds();if(Object.keys(bounds).some(k=>current[k]!==bounds[k]))win.setBounds(bounds);
     win.webContents.send('qpet:window-state',snapshot());};
@@ -99,13 +101,13 @@ async function start(){
   const setPin=value=>{avatar={...avatar,pinned:value};applyPin();changed();persist();updateTray();};
   ipcMain.on('qpet:pinned',(e,v)=>{if(originOk(e)&&typeof v==='boolean')setPin(v);});
   ipcMain.on('qpet:task-count',(e,v)=>{if(originOk(e)&&Number.isInteger(v)&&v>=0&&v<=3&&v!==taskCount){taskCount=v;changed();}});
-  ipcMain.on('qpet:size',(e,v)=>{if(!originOk(e)||!Number.isFinite(v))return;avatar=geometry.reachable(geometry.resize(avatar,v,displayFor(avatar).bounds),displays());changed();
+  ipcMain.on('qpet:size',(e,v)=>{if(!originOk(e)||!Number.isFinite(v))return;avatar=geometry.reachable(geometry.resize(avatar,v,displayFor(avatar).bounds,displayFor(avatar).scaleFactor),displays());changed();
     clearTimeout(persistTimer);persistTimer=setTimeout(persist,180);});
   ipcMain.on('qpet:pointer-start',(e,mode)=>{if(originOk(e)&&['move','resize'].includes(mode))pointer={mode,start:screen.getCursorScreenPoint(),avatar};});
   const updatePointer=()=>{if(!pointer)return;const p=screen.getCursorScreenPoint(),dx=p.x-pointer.start.x,dy=p.y-pointer.start.y;
     const a=pointer.avatar;if(pointer.mode==='move')avatar=fitAvatar({...a,x:a.x+dx,y:a.y+dy});
     else {const display=displayFor(a),delta=Math.abs(dx)>Math.abs(dy)*12/13?dx:dy*12/13;
-    avatar={...a,width:geometry.widthOf(a.width+delta,display.bounds)};}
+    avatar={...a,width:geometry.widthOf(a.width+delta,display.bounds,display.scaleFactor)};}
     changed();};
   ipcMain.on('qpet:pointer-update',e=>{if(originOk(e))updatePointer();});
   ipcMain.on('qpet:pointer-end',e=>{if(!originOk(e)||!pointer)return;pointer=null;avatar=geometry.reachable(fitAvatar(avatar),displays());changed();persist();});
@@ -115,7 +117,7 @@ async function start(){
   const updateTray=()=>tray.setContextMenu(Menu.buildFromTemplate([{label:'显示桌宠',click:()=>win.showInactive()},
     {label:'保持置顶',type:'checkbox',checked:avatar.pinned,click:i=>setPin(i.checked)},{label:'伙伴、记忆与启动设置',click:()=>void showSettings().catch(()=>{})},
     {label:'恢复默认大小与位置',click:()=>{const primaryDisplay=screen.getPrimaryDisplay();
-    avatar=geometry.restore({pinned:avatar.pinned},primaryDisplay.workArea,displays(),workAreas(),displayBounds(),primaryDisplay.bounds);changed();persist();win.showInactive();}},
+    avatar=geometry.restore({pinned:avatar.pinned},primaryDisplay.workArea,displays(),workAreas(),displayBounds(),primaryDisplay.bounds,scaleFactors(),primaryDisplay.scaleFactor);changed();persist();win.showInactive();}},
     {label:'隐藏',click:()=>win.hide()},{type:'separator'},{label:'退出桌宠',click:()=>app.quit()}]));
   updateTray();
   tray.on('click',()=>win.showInactive());
