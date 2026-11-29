@@ -12,10 +12,10 @@
 | Python | `3.14.4`，`sqlite3` 可用 | 满足 CC Switch 导入 |
 | CLIProxyAPI | `D:\AI\CLIProxyAPI\app\8.1.8\cli-proxy-api.exe`，PID 在 8317 监听 | **已经更新到 v8.1.8 并正在运行** |
 | CC Switch | `C:\Users\Administrator\.cc-switch\cc-switch.db` 存在 | 已安装 |
-| OpenQQ | `%USERPROFILE%\QPet-Deploy\OpenQQ\openqq.cmd` 已就位，`doctor` 除 QQ 仍在运行外通过 | 已安装，待退出 QQ 后启动 |
+| OpenQQ | `%USERPROFILE%\QPet-Deploy\OpenQQ\openqq.cmd` 已就位，`doctor` 全部启动前检查通过 | 可启动向导 |
 | Q-PET 桌宠 | 已安装并可运行，`cn/hy4flash-free` 已实测 | 已可用 |
 
-因此：**不要再下载/覆盖当前 CLIProxyAPI 与 CC Switch 配置**。OpenQQ v0.5.0 已下载、校验并放到统一目录，`doctor` 确认 QQ 安装和原生组件正常；当前 QQ 仍在后台运行，需要你本人从托盘退出。随后完成 OpenQQ 启动、真实 QQ 收发、可选开机启动、托盘与重启验收。
+因此：**不要再下载/覆盖当前 CLIProxyAPI 与 CC Switch 配置**。OpenQQ v0.5.0 已下载、校验并放到统一目录，本机 `doctor` 全部启动前检查通过。接下来在 PowerShell 中启动 OpenQQ，通过浏览器向导配置正向 WebSocket `6700`，登录桌宠 QQ，再连接 Q-PET 并验证真实收发。QQ 登录、令牌复制和扫码需要你本人完成。
 
 ## 1. 两种窗口
 
@@ -129,9 +129,9 @@ Test-Path -LiteralPath ".\native\bin\openqq-bootstrap.dll"
 .\openqq.cmd doctor
 ```
 
-`doctor` 中应看到 `platform=win32`、`arch=x64`、`detected.qq.valid=true`、`detected.native.ready=true`、`detected.qqRunning=false`、`qq.supported=true`、`qq.missingExports=[]`。若 QQ 正在运行，回到 4.1 从托盘菜单退出。若 `detected.native.ready=false`，检查是否下载成源码包以及两个原生文件是否存在。若 `detected.qq.valid=false`，找到含 `QQ.exe` 的安装根目录，运行 `.\openqq.cmd doctor --qq-root <目录>`，并在后面的向导中填同一目录。单独出现 `qq.targetMatch=false` 不能单独判定失败，继续看 `qq.supported` 和缺失导出检查。
+`doctor` 中应看到 `platform=win32`、`arch=x64`、`detected.qq.valid=true`、`detected.native.ready=true`、`detected.qqRunning=false`、`qq.supported=true`、`qq.missingExports=[]`。若 QQ 正在运行，回到 4.1 从托盘菜单退出。仓库脚本 `tools/Check-OpenQQReady.ps1` 会把这些条件整理成 PASS/FAIL 表格，便于逐项核对。若 `detected.native.ready=false`，检查是否下载成源码包以及两个原生文件是否存在。若 `detected.qq.valid=false`，找到含 `QQ.exe` 的安装根目录，运行 `.\openqq.cmd doctor --qq-root <目录>`，并在后面的向导中填同一目录。单独出现 `qq.targetMatch=false` 不能单独判定失败，继续看 `qq.supported` 和缺失导出检查。
 
-本机 2026-11-29 实测：OpenQQ 发布包 `SHA256SUMS.txt` 给出 `openqq-v0.5.0-win-x64.zip` 的 SHA-256 为 `55626197e3f0f57438e8043a709b76b0c5725aee99720af769044bdb48a12d9d`，下载文件哈希一致。QQ 安装目录为 `C:\Program Files\Tencent\QQNT`，版本 `9.9.29-47354`，`detected.qq.valid=true`、`detected.native.ready=true`、`qq.supported=true`、`missingExports=[]`；`targetMatch=false` 只表示不在作者实测名单内。当前 `detected.qqRunning=true`，必须先从 QQ 托盘菜单退出，再运行 `.\openqq.cmd doctor` 确认变成 `false`。
+本机 2026-11-29 实测：OpenQQ 发布包 `SHA256SUMS.txt` 给出 `openqq-v0.5.0-win-x64.zip` 的 SHA-256 为 `55626197e3f0f57438e8043a709b76b0c5725aee99720af769044bdb48a12d9d`，下载文件哈希一致。QQ 安装目录为 `C:\Program Files\Tencent\QQNT`，版本已更新为 `9.9.37-54395`。`doctor` 结果：`platform=win32`、`arch=x64`、`detected.qq.valid=true`、`targetMatch=true`、`detected.native.ready=true`、`detected.qqRunning=false`、`qq.supported=true`、`missingExports=[]`。也可运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\tools\Check-OpenQQReady.ps1"` 做只读复验；输出 `OpenQQ preflight PASSED` 且退出码为 `0` 表示启动前检查通过。注意：OpenQQ 正常启动 QQ 后，再次出现 QQ 进程属于正常现象，此时不要再强行退出 QQ。
 
 ### 4.3 向导必须点的选项
 
@@ -148,9 +148,9 @@ Test-Path -LiteralPath ".\native\bin\openqq-bootstrap.dll"
 | 连接方式 | 选 **正向 WebSocket**；监听 **仅本机 127.0.0.1**；端口 **6700**；下一步 |
 | 访问密钥 | 保留生成的 **OneBot Access Token**；WebUI 端口保持 `17860`；下一步 |
 | 确认配置 | 正向 WS 监听本机、WS `6700`、WebUI `17860` → **保存配置** |
-| 完成 | 复制 **OneBot Access Token** → **启动 OpenQQ** |
+| 完成 | 先点 **启动 OpenQQ** 并登录桌宠 QQ；OneBot Access Token 可在管理页“管理 → 连接 → 鉴权”中再复制 |
 
-配置网址中 `#token=` 后面的值只用于打开 OpenQQ 管理网页；稍后填入 Q-PET 的是 **OneBot Access Token**，两者不同。OpenQQ v0.5.0 没有 `array` 选择框。之后在弹出的 QQ 窗口登录桌宠 QQ，等终端出现 **QQ 会话就绪**，把终端最小化保持运行。
+配置网址中 `#token=` 后面的值只用于打开 OpenQQ 管理网页；稍后填入 Q-PET 的是 **OneBot Access Token**，两者不同。在 OpenQQ 管理页点击“复制令牌”，不要点旁边的重新生成按钮。OpenQQ v0.5.0 没有 `array` 选择框。之后在弹出的 QQ 窗口登录桌宠 QQ，等终端出现 **QQ 会话就绪**，把终端最小化保持运行。随后另开 PowerShell 运行 `Test-NetConnection 127.0.0.1 -Port 6700 -InformationLevel Quiet`；返回 `True` 才说明正向 WebSocket 已监听。
 
 ### 4.4 把令牌填进 Q-PET
 
