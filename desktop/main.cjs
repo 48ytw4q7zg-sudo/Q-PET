@@ -6,7 +6,13 @@ const geometry=require('./window-geometry.cjs');
 const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
 const exec=promisify(execFile);
-const local=path.resolve(process.env.Q_PET_HOME || path.join(process.env.LOCALAPPDATA||'', 'Q-PET'));
+const runtime=JSON.parse(fs.readFileSync(path.join(__dirname,'runtime.json'),'utf8'));
+const configuredHome=process.env.Q_PET_HOME || runtime.qpetHome || path.join(process.env.LOCALAPPDATA||'', 'Q-PET');
+if(typeof configuredHome!=='string'||!path.isAbsolute(configuredHome)||/[\0\r\n]/.test(configuredHome))throw new Error('Invalid Q-PET home');
+const local=path.resolve(configuredHome);
+// A shortcut may start Electron without inheriting the installer's environment.
+// The installed runtime file is the authoritative fallback for the whole process tree.
+process.env.Q_PET_HOME=local;
 app.setName('Q-PET');app.setPath('userData',path.join(local,'desktop-profile'));
 app.commandLine.appendSwitch('lang','zh-CN');
 app.setAppUserModelId('QPet.Local.Companion');
@@ -24,7 +30,7 @@ else{
 }
 
 async function openPanel(){
-  const settings=JSON.parse(fs.readFileSync(path.join(__dirname,'runtime.json'),'utf8'));
+  const settings=runtime;
   const assembly=path.resolve(settings.assembly);
   if(!assembly.toLowerCase().startsWith(path.join(local,'builds').toLowerCase()+path.sep)||path.basename(assembly)!=='QPet.Panel.dll')throw new Error('Invalid Q-PET installation');
   const dotnet=settings.dotnet||path.join(process.env.ProgramFiles,'dotnet','dotnet.exe');

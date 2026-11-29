@@ -128,6 +128,7 @@ internal sealed class PanelService : IAsyncDisposable
             notice = store.LoadNotice ?? (s.UseCubism ? Models.Notice : null),
             phaseLine,
             socialBubble=Social.Bubble(),
+            socialAction=Social.Action(),
             feedback,
             conversationLines,
             gesture
@@ -186,7 +187,9 @@ internal sealed class PanelService : IAsyncDisposable
         {
             var response=string.Join(" ",plan.Lines.Select(l=>l.Text));
             if(response.Length>0 && data.Settings.AllowsSpeech(TimeOnly.FromDateTime(DateTime.Now))) await voice.SayAsync(response,data.Settings.Volume);
-            return View(response.Length>0?response:"这条不记。",plan.Gesture,plan.Lines);
+            var pending=plan.Route.StartsWith("cooperation:",StringComparison.Ordinal)?"已交给 "+plan.Route[12..]+"，回复会显示在这里。":
+                plan.Route=="cooperation-error"?"所选组件未接纳消息，请查看统一组件页的连接状态。":"这条不记。";
+            return View(response.Length>0?response:pending,plan.Gesture,plan.Lines);
         }
         finally {changes.Release();}
     }

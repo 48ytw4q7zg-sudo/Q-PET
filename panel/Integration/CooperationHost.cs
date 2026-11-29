@@ -1,53 +1,107 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 
 namespace QPet.Integration;
 
-internal sealed class CooperationHost(CompanionOrchestrator orchestrator)
+// A separate, authenticated loopback server. The browser panel's origin/session
+// protections remain untouched; a magic header never bypasses them.
+internal sealed class CooperationHost(CompanionOrchestrator orchestrator) : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private WebApplication? app;
+    internal int Port { get; private set; }
     internal CompanionOrchestrator Orchestrator => orchestrator;
 
-    internal void Map(WebApplication app)
+    internal async Task StartAsync(int port, CancellationToken cancellationToken = default)
     {
-        var group = app.MapGroup("/bridge/v1");
+        if (app is not null) return;
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server =>
+        {
+            server.Listen(IPAddress.Loopback, port);
+            server.Limits.MaxRequestBodySize = 8 * 1024 * 1024;
+            server.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(10);
+        });
+        var server = builder.Build();
+        server.Use(async (context, next) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            var current = orchestrator.CurrentOptions;
+            var auth = context.Request.Headers.Authorization.ToString();
+            var expected = "Bearer " + current.BridgeToken;
+            if (context.Connection.RemoteIpAddress is null || !IPAddress.IsLoopback(context.Connection.RemoteIpAddress) ||
+                context.Request.Headers.ContainsKey("Origin") || current.BridgeToken.Length < 32 || auth.Length > 512 ||
+                !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(auth), Encoding.UTF8.GetBytes(expected)))
+            { context.Response.StatusCode = 401; return; }
+            if (!current.Enabled) { context.Response.StatusCode = 503; await context.Response.WriteAsJsonAsync(new { error = "协作模式未启用。" }, cancellationToken: context.RequestAborted); return; }
+            if (context.Request.Method == "POST" && !context.Request.HasJsonContentType()) { context.Response.StatusCode = 415; return; }
+            try { await next(context); }
+            catch (Exception e) when (e is InvalidDataException or JsonException or InvalidOperationException or FormatException)
+            {
+                if (context.Response.HasStarted) throw;
+                context.Response.StatusCode = 400;
+                await context.Response.WriteAsJsonAsync(new { error = e is InvalidDataException ? e.Message : "协作请求格式无效。" }, cancellationToken: context.RequestAborted);
+            }
+        });
+        var group = server.MapGroup("/bridge/v1");
         group.MapPost("/handshake", (JsonObject body) =>
         {
-            if (body["protocol"]?.GetValue<string>() != "qpet-cooperation-v1")
-                return Results.BadRequest(new { error = "不支持的协作协议版本。" });
-            return Results.Json(new { ok = true, protocol = "qpet-cooperation-v1" }, Json);
+            CheckProtocol(body);
+            orchestrator.MaiHandshake();
+            var current = orchestrator.CurrentOptions;
+            return Results.Json(new { ok = true, protocol = CompanionOrchestrator.Protocol, dialogueAgent = current.DialogueAgent,
+                toolAgent = current.ToolAgent, qqEnabled = current.QqEnabled, botQQ = current.BotQq }, Json);
         });
         group.MapPost("/streams/bind", (JsonObject body) =>
         {
-            try { return Results.Json(new { ok = true, key = orchestrator.BindScope(body["scope"] as JsonObject).Key }, Json); }
-            catch (InvalidDataException e) { return Results.BadRequest(new { error = e.Message }); }
+            CheckProtocol(body);
+            return Results.Json(new { ok = true, key = orchestrator.BindScope(body).Key }, Json);
         });
-        group.MapPost("/deliveries", (JsonObject body) =>
+        group.MapPost("/deliveries", async (JsonObject body, CancellationToken ct) =>
         {
-            try { return Results.Json(orchestrator.AcceptReply(body), Json); }
-            catch (InvalidDataException e) { return Results.BadRequest(new { error = e.Message }); }
+            CheckProtocol(body);
+            return Results.Json(await orchestrator.AcceptReplyAsync(body, ct), Json);
         });
-        group.MapGet("/deliveries/{taskId}", (string taskId) => Results.Json(orchestrator.DeliveryStatus(taskId), Json));
-        group.MapPost("/tools/astrbot", async (JsonObject body, CancellationToken cancellationToken) =>
+        group.MapGet("/deliveries/{deliveryId}", (string deliveryId) => Results.Json(orchestrator.DeliveryStatus("mai-" + deliveryId), Json));
+        group.MapPost("/tools/astrbot", async (JsonObject body, CancellationToken ct) =>
         {
-            try
-            {
-                var taskId = body["taskId"]?.GetValue<string>() ?? throw new InvalidDataException("缺少任务标识。");
-                var tool = body["tool"]?.GetValue<string>() ?? throw new InvalidDataException("缺少工具名称。");
-                var scope = orchestrator.BindScope(body["scope"] as JsonObject);
-                var call = orchestrator.RegisterTool(taskId, tool, body["arguments"] as JsonObject, scope);
-                return Results.Json(new { ok = true, taskId = call.TaskId, tool = call.Tool }, Json);
-            }
-            catch (InvalidDataException e) { return Results.BadRequest(new { error = e.Message }); }
+            CheckProtocol(body);
+            var result = await orchestrator.RunAstrToolAsync(body, ct);
+            return Results.Json(new { ok = result.Ok, content = result.Text, error = result.Error }, Json);
         });
-        group.MapGet("/pet/state", () => Results.Json(new { name = "Q-PET", mode = "cooperative" }, Json));
+        group.MapGet("/pet/state", (string sessionId) => Results.Json(orchestrator.PetState(sessionId), Json));
         group.MapPost("/pet/actions", (JsonObject body) =>
         {
-            var action = body["action"]?.GetValue<string>();
-            if (action is not ("idle" or "attention" or "reply"))
-                return Results.BadRequest(new { error = "不支持的角色动作。" });
-            return Results.Json(new { ok = true, action }, Json);
+            CheckProtocol(body);
+            var action = CompanionOrchestrator.Required(body, "action", 32);
+            var ok = orchestrator.PetAction(CompanionOrchestrator.Required(body, "sessionId", 128), action);
+            return Results.Json(new { ok, action, error = ok ? null : "桌宠动作入口当前不可用。" }, Json);
         });
+        group.MapGet("/status", () => Results.Json(new { state = orchestrator.Snapshot, tasks = orchestrator.RecentTasks }, Json));
+        try
+        {
+            await server.StartAsync(cancellationToken);
+            app = server;
+            var address = server.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses.FirstOrDefault();
+            Port = address is null ? port : new Uri(address).Port;
+        }
+        catch { await server.DisposeAsync(); throw; }
+    }
+    private static void CheckProtocol(JsonObject body)
+    {
+        if (body["protocol"]?.GetValue<string>() != CompanionOrchestrator.Protocol) throw new InvalidDataException("不支持的协作协议版本。");
+    }
+    public async ValueTask DisposeAsync()
+    {
+        if (app is null) return;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try { await app.StopAsync(timeout.Token); }
+        finally { await app.DisposeAsync(); app = null; }
     }
 }

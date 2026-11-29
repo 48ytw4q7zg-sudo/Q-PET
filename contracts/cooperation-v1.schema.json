@@ -1,29 +1,68 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Q-PET cooperation v1",
-  "type": "object",
-  "required": ["protocol", "type", "taskId", "scope"],
-  "properties": {
-    "protocol": { "const": "qpet-cooperation-v1" },
-    "type": { "enum": ["incoming", "tool-request", "reply", "receipt", "error"] },
-    "taskId": { "type": "string", "minLength": 1, "maxLength": 128 },
+  "$id": "https://github.com/48ytw4q7zg-sudo/Q-PET/contracts/cooperation-v1.schema.json",
+  "title": "Q-PET authenticated cooperation protocol v1",
+  "description": "Request bodies for the separate loopback cooperation servers. Every endpoint also requires the private Bearer token; scope creation is reserved to Q-PET ingress.",
+  "oneOf": [
+    {"$ref": "#/$defs/handshake"},
+    {"$ref": "#/$defs/incoming"},
+    {"$ref": "#/$defs/bind"},
+    {"$ref": "#/$defs/delivery"},
+    {"$ref": "#/$defs/tool"},
+    {"$ref": "#/$defs/action"}
+  ],
+  "$defs": {
+    "protocol": {"const": "qpet-cooperation-v1"},
+    "id": {"type": "string", "minLength": 1, "maxLength": 128},
     "scope": {
-      "type": "object",
-      "required": ["kind", "id"],
+      "type": "object", "required": ["kind", "id", "botQQ"], "additionalProperties": false,
       "properties": {
-        "kind": { "enum": ["private", "group", "desktop"] },
-        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "botQQ": { "type": "string" }
+        "kind": {"enum": ["private", "group", "desktop"]},
+        "id": {"type": "string", "minLength": 1, "maxLength": 64},
+        "botQQ": {"type": "string", "minLength": 1, "maxLength": 64}
       }
     },
-    "messageId": { "type": "string" },
-    "sender": { "type": "object", "properties": { "qq": { "type": "string" }, "nickname": { "type": "string" } } },
-    "segments": { "type": "array", "items": { "type": "object", "properties": { "type": { "type": "string" }, "data": { "type": "string" } } } },
-    "text": { "type": "string" },
-    "tool": { "type": "string" },
-    "arguments": { "type": "object" },
-    "reply": { "type": "object" },
-    "status": { "enum": ["accepted", "tool_completed", "generated", "sent", "failed", "unknown"] },
-    "qqMessageId": { "type": "integer" }
+    "segments": {
+      "type": "array", "minItems": 1, "maxItems": 128,
+      "items": {"type": "object", "required": ["type", "data"], "properties": {
+        "type": {"type": "string", "minLength": 1, "maxLength": 32}, "data": {"type": "object"}
+      }}
+    },
+    "handshake": {
+      "type": "object", "required": ["protocol"], "additionalProperties": false,
+      "properties": {"protocol": {"$ref": "#/$defs/protocol"}}
+    },
+    "incoming": {
+      "type": "object", "required": ["protocol", "type", "taskId", "scope", "messageId", "sender", "text", "timestamp"], "additionalProperties": false,
+      "properties": {
+        "protocol": {"$ref": "#/$defs/protocol"}, "type": {"enum": ["message", "proactive"]}, "taskId": {"$ref": "#/$defs/id"},
+        "scope": {"$ref": "#/$defs/scope"}, "messageId": {"type": "string", "minLength": 1, "maxLength": 256},
+        "sender": {"type": "object", "required": ["qq"], "properties": {"qq": {"type": "string"}, "nickname": {"type": "string"}}},
+        "text": {"type": "string", "maxLength": 32000}, "segments": {"anyOf": [{"$ref": "#/$defs/segments"}, {"type": "null"}]},
+        "timestamp": {"type": "number"}, "addressed": {"type": "boolean"}, "replyToSelf": {"type": "boolean"}, "quotesOther": {"type": "boolean"}
+      }
+    },
+    "bind": {
+      "type": "object", "required": ["protocol", "scope", "streamId"], "additionalProperties": false,
+      "properties": {"protocol": {"$ref": "#/$defs/protocol"}, "scope": {"$ref": "#/$defs/scope"}, "streamId": {"$ref": "#/$defs/id"}}
+    },
+    "delivery": {
+      "type": "object", "required": ["protocol", "streamId", "deliveryId", "segments"], "additionalProperties": false,
+      "properties": {"protocol": {"$ref": "#/$defs/protocol"}, "streamId": {"$ref": "#/$defs/id"}, "deliveryId": {"$ref": "#/$defs/id"}, "segments": {"$ref": "#/$defs/segments"}}
+    },
+    "tool": {
+      "type": "object", "required": ["protocol", "streamId", "taskId", "query"], "additionalProperties": false,
+      "properties": {"protocol": {"$ref": "#/$defs/protocol"}, "streamId": {"$ref": "#/$defs/id"}, "taskId": {"$ref": "#/$defs/id"}, "query": {"type": "string", "minLength": 1, "maxLength": 16000}}
+    },
+    "action": {
+      "type": "object", "required": ["protocol", "sessionId", "action"], "additionalProperties": false,
+      "properties": {"protocol": {"$ref": "#/$defs/protocol"}, "sessionId": {"$ref": "#/$defs/id"},
+        "action": {"enum": ["doze", "stretch", "coffee", "inspect", "snack", "blush", "cube", "surprise"]}}
+    },
+    "deliveryReceipt": {
+      "type": "object", "required": ["status"], "additionalProperties": false,
+      "properties": {"status": {"enum": ["sent", "failed", "uncertain", "unknown", "sending"]},
+        "qqMessageId": {"type": ["integer", "null"]}, "error": {"type": ["string", "null"]}}
+    }
   }
 }

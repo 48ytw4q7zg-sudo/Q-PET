@@ -1,0 +1,80 @@
+# Q-PET 组件协作实现
+
+这部分包含运行中的协议客户端、两个上游插件和回归测试。使用根目录默认的 `Install-QPetSuite.cmd`，安装器从 `vendor/` 构建上游并把桥接插件部署到受管实例。独立的官方发布包不包含这里需要的 MaiBot Host 补丁，因此配置器和运行时都会拒绝在 Release 安装中启用协作模式。
+
+## 实际调用链
+
+选择 **MaiBot** 对话引擎时：
+
+1. Q-PET 接收桌面输入，或通过 LLBot OneBot 接收已授权的 QQ 事件。
+2. Q-PET 先登记账号与会话范围，再通过独立的本机 HTTP 服务投递 MaiBot 插件。
+3. 插件调用 SDK 的 `chat.open_session`，把 Host 返回的真实 `session_id` 绑定到 Q-PET，再调用 `gateway.route_message`。返回 `accepted` 只表示 Host 接纳消息。
+4. MaiBot 按完整的 Maisaka 流程决定何时回复、是否调用工具和如何分句。`qpet_lookup` 只有 `query` 一个模型参数。会话信息由本仓库的 Host 补丁强制注入，插件不相信模型填写的群号或会话号。
+5. 查询工具通过 Q-PET 调用 AstrBot `POST /api/v1/chat`，经过 AstrBot 的完整 Agent 和已配置的插件工具。客户端按 SSE 事件读取正文，排除推理、工具参数和结果控制事件。
+6. 工具资料返回 MaiBot，之后通过注册的双工 `MessageGateway` 提交最终消息。
+7. Q-PET 的发送队列先持久化投递记录，再调用真正的 OneBot 发送器。只有收到实际 QQ 消息 ID 才记录 `sent`。MaiBot 收到同一个实际消息 ID，并通过 `message_id_echo` 更新它自己的引用映射。
+
+选择 **AstrBot** 对话引擎时，Q-PET 直接调用同一完整 Agent API，最终仍通过统一发送队列。选择 **Q-PET** 时使用 Q-PET 既有的本机代理 / pi / Codex 路线；该路线没有额外的 `qpet_lookup` 工具链。
+
+桌面对话使用 `platform=qpet_desktop`、`account_id=qpet`、私聊对象 `desktop`。QQ 使用实际机器人账号和独立的群聊/主人私聊范围；所有桥接会话的路由 `scope` 为 `qpet-cooperation`。桌面对话不要求安装或登录 QQ。
+
+## 真实监听与鉴权
+
+| 服务 | 默认地址 | 职责 |
+| --- | --- | --- |
+| Q-PET 内部协作服务 | `http://127.0.0.1:17670` | 绑定会话、统一发送、AstrBot 工具、受限桌宠状态和动作 |
+| MaiBot 插件 HTTP 服务 | `http://127.0.0.1:17671` | 接收已授权事件或主动任务 |
+| AstrBot 完整 Agent API | `http://127.0.0.1:6185/api/v1/chat` | 完整 Agent、工具执行、SSE 输出 |
+
+两个协作服务只监听 IPv4 回环地址。它们要求私有 `Authorization: Bearer ...` 令牌，并拒绝携带浏览器 `Origin` 的请求。协作服务与面板服务分开，原有面板的浏览器校验不因插件接入而放宽。
+
+插件从 `Q_PET_SUITE_CONFIG` 指向的 `config/suite.json` 读取实际端口、令牌和授权范围。受管启动器会传入这个路径。更改监听端口后应由统一页面应用配置并重启受管组件；更换白名单和凭据会在后续请求中重新读取。
+
+`contracts/cooperation-v1.schema.json` 记录请求体。主要端点如下：
+
+| 接收方 | 方法及路径 | 含义 |
+| --- | --- | --- |
+| Q-PET | `POST /bridge/v1/handshake` | 协议确认和 MaiBot 心跳 |
+| Q-PET | `POST /bridge/v1/streams/bind` | 将真实 MaiBot stream 绑定到已登记范围 |
+| Q-PET | `POST /bridge/v1/deliveries` | 提交消息段，等待实际发送回执 |
+| Q-PET | `GET /bridge/v1/deliveries/{deliveryId}` | 查询既有投递状态，不重发 |
+| Q-PET | `POST /bridge/v1/tools/astrbot` | 对当前已绑定会话执行 AstrBot Agent |
+| Q-PET | `GET /bridge/v1/pet/state?sessionId=...` | 读取当前 AstrBot 会话允许的角色状态/摘要 |
+| Q-PET | `POST /bridge/v1/pet/actions` | 请求已实现的桌宠动作 |
+| Q-PET | `GET /bridge/v1/status` | 有限的状态与任务回执，不返回聊天内容或密钥 |
+| MaiBot | `POST /bridge/v1/events` | 接收 `message` 或 `proactive` 事件 |
+
+AstrBot 使用 `username=api_key:<key_id>` 对齐 API Key 身份与停止接口的所有者检查。角色工具从 Host 的 `webchat!api_key:<key_id>!<session_id>` 上下文中提取真实会话，参数里没有可让模型自行选择的群号。请求超时、取消或 SSE 中断时会调用官方停止接口；不能确认停止时会明确报告，不自动重试工具。
+
+## 消息格式和当前范围
+
+MaiBot 的入站转换保留文本、@、引用消息 ID、QQ 表情描述、图片和语音二进制。图片/语音读取限于受限大小的内联 base64 或 QQ CDN，不读取任意本地文件。出站支持文本、单独 @、引用、图片、动画表情、原生 QQ 表情，以及 Host 提供的语音和 HTTP(S) 媒体 URL；最终仍由 OneBot 校验与发送。`@全体` 被拒绝。
+
+转发合集、文件、群管理及上游特有消息操作没有被冒充为已完成的统一桥能力。未知入站段会明确显示类型说明，未知出站段会报告失败。MaiBot 模型能否分析图片/音频还取决于所选供应商与模型能力；统一模型默认按文本模型配置。直接 AstrBot 对话目前向统一桌面/QQ 出口返回文本正文；AstrBot 原生管理页仍可使用其附件与插件功能。
+
+可请求的桌宠动作与真实前端一致：`doze`、`stretch`、`coffee`、`inspect`、`snack`、`blush`、`cube`、`surprise`。没有动作入口时返回不可用，不只回显一个成功标志。
+
+## 去重、失败与主动发言
+
+私有数据目录保存会话映射、入站记录、工具结果和发送回执。账号也属于会话键，因此切换 QQ 账号不会把同名群/私聊误认为旧账号的会话。
+
+- 同一入站消息不会在记账窗口中再次交给 Agent。
+- 同一出站 ID 必须对应相同内容；重复回调返回已有回执。
+- 发送中断或程序在等待回执时退出，记录为 `uncertain`，不会盲目重发。
+- 工具执行开始前先写记录；崩溃后的不确定工具任务不会自动再次执行。
+- 记录采用有界的滚动窗口：入站和出站各最多 4096 项，工具最多 512 项；达到上限时淘汰最早的已完成项，保留运行中和不确定项。窗口以外的历史 ID 不提供无限期去重保证。
+- 统一状态显示 `ingress`、`tool`、`delivery`，区分 `accepted`、`tool_completed` 和带实际消息 ID 的 `sent`。
+
+Q-PET 是受管会话的主动发言调度者。插件收到 `proactive` 事件时调用 `ctx.maisaka.proactive.trigger`，不会把主动任务伪装成一条用户聊天。对 `qpet-cooperation` 会话，本仓库补丁禁止 MaiBot 自己的静默/空等待定时器再次开口，也禁止其他插件绕过 Q-PET 发起主动任务。普通消息、已有消息的接续和 Q-PET 明确请求的主动任务仍进入完整的 MaiBot 流程。其他独立 MaiBot 会话保持上游行为。
+
+## 验证
+
+```powershell
+dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile
+python -m pip install maibot-plugin-sdk==2.23.0 aiohttp
+python -m unittest discover -s integrations/tests -p 'test_*.py' -v
+```
+
+CoreChecks 使用真实的本机 HTTP/WebSocket 服务、生产客户端、AstrBot SSE 帧和 OneBot 回执模拟端。Python 测试导入实际固定版本 SDK，通过其装饰器、PluginContext 和能力代理运行真实的 aiohttp 插件监听器；只有 Host RPC 与平台回复是测试端。
+
+这些检查证明协议、调用、身份、去重、媒体转换和失败路径。真正 QQ 登录后的发送、供应商模型是否接受当前参数、Windows 桌宠动画与整机自启动，仍应在运行它们的 Windows 电脑上验收；测试端返回的 QQ 消息 ID不会称为真实账号的发送记录。

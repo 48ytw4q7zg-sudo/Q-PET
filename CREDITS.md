@@ -51,11 +51,11 @@ Q-PET 使用 Real-ESRGAN AnimeVideo V3 离线处理自有姿势。推理网络�
 
 ## 一体化运行组件与致谢
 
-本版把安装、组件生命周期、基础模型配置和 QQ 分工接入 Q-PET；以下项目的核心能力由各自上游实现。安装器读取 [固定来源清单](deploy/components.lock.json)，校验后将官方发行包安装到使用者的本机目录。上游名称、版本、来源和各自数据目录均予保留。
+本版纳入固定上游源码，并实现源码构建、统一目录、集中模型配置和实际的双向协作调用。以下核心能力由上游实现；Q-PET 的协作层保留原项目结构、许可证与管理功能，安装器默认构建本仓库中的源码。固定来源见 [components.lock.json](deploy/components.lock.json)。
 
 | 上游与维护团队 | 固定版本 | 整合方式与许可记录 |
 | --- | --- | --- |
-| [LuckyLilliaBot / LuckyLilliaDev](https://github.com/LuckyLilliaDev/LuckyLilliaBot) | 9.0.6 | 官方 Desktop 包提供 QQ 宿主；核心 GPL-2.0，Desktop 仓库未见单列许可证，不能把整个发行包视作已由 GPL 覆盖 |
+| [LuckyLilliaBot / LuckyLilliaDev](https://github.com/LuckyLilliaDev/LuckyLilliaBot) | 9.0.6 | 默认构建核心源码，以受管 Node 运行，GPL-2.0；可选 Release 模式才使用官方 Desktop 包，其独立许可边界另行保留 |
 | [NTQQ 协议插件 / LuckyLilliaDev](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol) | 1.0.5 | 原生 / 直连协议插件，GPL-2.0；Auth Token 与原生组件要求由上游决定 |
 | [OneBot11 插件 / LuckyLilliaDev](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11) | 1.0.4 | 正向与反向 OneBot v11 WebSocket，GPL-2.0 |
 | [AstrBot / AstrBotDevs](https://github.com/AstrBotDevs/AstrBot) | 4.29.4 | 在独立 Python 3.12 工具环境运行原项目，AGPL-3.0-or-later |
@@ -63,6 +63,6 @@ Q-PET 使用 Real-ESRGAN AnimeVideo V3 离线处理自有姿势。推理网络�
 | [MaiBot-SnowLuma-Adapter / MaiBot 团队](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter) | 1.3.3 / 固定提交 | 安装为 MaiBot 官方 OneBot 插件；其 `_manifest.json` 声明 GPL-v3.0-or-later，声明原文随本仓库保留 |
 | [uv / Astral](https://github.com/astral-sh/uv) | 0.13.10 | 取得和隔离 Python 工具环境，MIT / Apache-2.0 |
 
-感谢这些维护者提供 QQ 协议适配、插件生态、群聊人格、运行环境和文档，也感谢 [OneBot](https://github.com/botuniverse/onebot-11)、[Node.js](https://nodejs.org/)、[.NET](https://dotnet.microsoft.com/)、[Python](https://www.python.org/) 与 [Electron](https://www.electronjs.org/) 社区。这里的「一体化」指统一安装和管理；Q-PET、AstrBot、MaiBot 仍分别运行并维护各自记忆，上游项目没有因此成为 Q-PET 原创代码。
+感谢这些维护者提供 QQ 协议适配、插件生态、群聊人格、运行环境和文档，也感谢 [OneBot](https://github.com/botuniverse/onebot-11)、[Node.js](https://nodejs.org/)、[.NET](https://dotnet.microsoft.com/)、[Python](https://www.python.org/) 与 [Electron](https://www.electronjs.org/) 社区。统一目录和进程管理之外，MaiBot 的 MessageGateway 与 Tool、AstrBot 完整 Agent API 和 Q-PET 受限工具组成实际调用链。各组件保持独立运行环境与数据库；上游项目没有因此成为 Q-PET 原创代码。
 
 固定提交、原许可证链接、逐包 SHA-256、保存的许可证副本和 Desktop 包授权边界详见 [third_party/UPSTREAMS.md](third_party/UPSTREAMS.md)。本仓库没有重新托管腾讯 QQ、LLBot Desktop 二进制、Live2D 专有 Core 或使用者的密钥、登录态和聊天记录；安装器按来源取得所需组件。将来若制作离线整包或修改上游代码分发，需另行满足对应许可的源码提供、署名和其他条件。

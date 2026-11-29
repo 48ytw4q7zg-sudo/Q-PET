@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -93,9 +95,11 @@ internal sealed class CompanionSuite(string dataDirectory)
                 qqPath = Text(qq, "qqPath") },
             cooperation = new { enabled = Flag(cooperation, "enabled"), botQQ = Text(cooperation, "botQQ"),
                 ownerQQ = Text(cooperation, "ownerQQ"), groups = Groups(cooperation, "groups"),
+                dialogueAgent = Text(cooperation, "dialogueAgent", "maibot"), toolAgent = Text(cooperation, "toolAgent", "astrbot"),
                 astrbotAgentUrl = Text(cooperation, "astrbotAgentUrl"), hasBridgeToken = Text(cooperation, "bridgeToken").Length > 0 },
             model = new { enabled = Flag(model, "enabled"), baseUrl = Text(model, "baseUrl", "http://127.0.0.1:8317/v1"),
                 id = Text(model, "id", ""), maxTokens = Number(model, "maxTokens", 4096),
+                agentBackend = Text(model, "agentBackend", "proxy"), allowEmptyApiKey = Flag(model, "allowEmptyApiKey"),
                 apiKeyConfigured = Text(model, "apiKey").Length > 0 },
             ports = new { llbotWeb = Number(ports, "llbotWeb", 3080), onebot = Number(ports, "onebot", 6700),
                 astrbotWeb = Number(ports, "astrbotWeb", 6185), astrbotWs = Number(ports, "astrbotWs", 6199),
@@ -115,12 +119,13 @@ internal sealed class CompanionSuite(string dataDirectory)
     private async Task<object> StateCoreAsync(CancellationToken ct)
     {
         var configuration = PublicConfiguration(File.Exists(ConfigFile) ? ReadObject(ConfigFile) : null);
+        var agents = AgentTurn.Available();
         if (!OperatingSystem.IsWindows() || !Installed)
-            return new { available = OperatingSystem.IsWindows(), installed = false, root = Root, configuration,
+            return new { available = OperatingSystem.IsWindows(), installed = false, root = Root, configuration, agents,
                 components = Array.Empty<object>(), message = "先运行仓库根目录的 Install-QPetSuite.cmd，完成后在这里填写统一配置。" };
         var result = await PowerShellAsync("Get-QPetSuiteStatus.ps1", ["-Json"], ct);
         using var parsed = JsonDocument.Parse(result);
-        return new { available = true, installed = true, root = Root, configuration,
+        return new { available = true, installed = true, root = Root, configuration, agents,
             status = parsed.RootElement.Clone(), message = "端口状态表示服务监听；QQ 在线和模型回答请分别验收。" };
     }
 
@@ -172,6 +177,8 @@ internal sealed class CompanionSuite(string dataDirectory)
         {
             RequireInstalled();
             ValidateModelSelection(patch, ReadObject(ConfigFile));
+            var settings = ModelSettings(patch, requireKey: false);
+            if (settings.Enabled) RequireAgent(settings.Backend);
             var python = PythonExecutable();
             if (python is null)
                 throw new SuiteOperationException("一体化 Python 运行时缺失，请重新运行安装入口修复。");
@@ -204,6 +211,165 @@ internal sealed class CompanionSuite(string dataDirectory)
         }
         if (enabled && !LocalModel.UsableId(id))
             throw new ArgumentException("请填写有效的完整模型 ID，不要将 API Key 填入模型 ID。");
+    }
+
+    internal sealed record SuiteModelSettings(string BaseUrl, string Id, string Key, int MaxTokens, string Backend, bool Enabled);
+
+    internal SuiteModelSettings ModelSettings(JsonElement patch, bool requireKey = true)
+    {
+        if (patch.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException("请填写统一模型设置。");
+        var original = File.Exists(ConfigFile) ? ReadObject(ConfigFile)["model"] as JsonObject : null;
+        var model = (JsonObject?)original?.DeepClone() ?? new JsonObject();
+        string Text(string name, string fallback = "") => model[name] is null ? fallback
+            : model[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text
+            : throw new ArgumentException("模型文本设置格式不正确。");
+        bool Flag(string name) => model[name] is null ? false
+            : model[name] is JsonValue value && value.TryGetValue<bool>(out var flag) ? flag
+            : throw new ArgumentException("模型开关设置格式不正确。");
+        int Number(string name, int fallback) => model[name] is null ? fallback
+            : model[name] is JsonValue value && value.TryGetValue<int>(out var number) ? number
+            : throw new ArgumentException("模型预算必须是整数。");
+        var suppliedKey = false;
+        if (patch.TryGetProperty("model", out var selected))
+        {
+            if (selected.ValueKind != JsonValueKind.Object) throw new ArgumentException("模型设置必须是对象。");
+            foreach (var field in selected.EnumerateObject())
+            {
+                if (field.Name == "apiKey" && field.Value.ValueKind == JsonValueKind.Null) continue;
+                if (field.Name == "apiKey" && field.Value.ValueKind == JsonValueKind.String)
+                {
+                    var key = field.Value.GetString()!;
+                    if (key.Length == 0) continue;
+                    suppliedKey = true;
+                }
+                model[field.Name] = JsonNode.Parse(field.Value.GetRawText());
+            }
+        }
+        if (Flag("clearApiKey")) model["apiKey"] = "";
+        var address = Text("baseUrl", "http://127.0.0.1:8317/v1");
+        // localhost is normalized without DNS, consistently with configure.py.
+        if (Uri.TryCreate(address, UriKind.Absolute, out var candidate) && candidate.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            address = new UriBuilder(candidate) { Host = "127.0.0.1" }.Uri.ToString();
+        if (!LocalModel.SuiteUri(address, out var uri))
+            throw new ArgumentException("模型接口允许 HTTPS 或本机 HTTP，不能携带凭据、查询参数或片段。");
+        var api = address.TrimEnd('/');
+        if (uri.AbsolutePath.Trim('/').Length == 0) api += "/v1";
+        if (new[] { "/models", "/chat/completions", "/responses" }.Any(suffix => api.EndsWith(suffix, StringComparison.Ordinal)))
+            throw new ArgumentException("请填写 API 根地址（如 /v1），不要填写某个模型请求接口。");
+        var id = Text("id");
+        var credential = Text("apiKey");
+        var budget = Number("maxTokens", 4096);
+        var backend = Text("agentBackend", "proxy");
+        if (id.Length > 0 && !LocalModel.UsableId(id)) throw new ArgumentException("请原样填写完整模型 ID，不要填写 API Key。");
+        if (budget is < 256 or > 32768 || credential.Length > 4096 || credential.Any(c => c is < '!' or > '~'))
+            throw new ArgumentException("生成预算或 API Key 格式不正确。");
+        var enabled = Flag("enabled");
+        if (credential.Length == 0 && (requireKey || enabled) &&
+            (!Flag("allowEmptyApiKey") || !LocalModel.LocalUri(api, out _)))
+            throw new ArgumentException("请填写 API Key；无鉴权本机服务需勾选允许空 Key。");
+        if (!suppliedKey && credential.Length > 0 && original?["baseUrl"]?.GetValue<string>() is { } previous &&
+            Uri.TryCreate(previous, UriKind.Absolute, out var oldUri) && oldUri.GetLeftPart(UriPartial.Authority) != uri.GetLeftPart(UriPartial.Authority))
+            throw new ArgumentException("接口主机或端口已更换，请重新填写对应的 API Key，避免把旧密钥发送给其他服务。");
+        if (backend is not ("proxy" or "pi" or "codex")) throw new ArgumentException("请选择有效的 Q-PET 模型路线。");
+        return new(api, id, credential, budget, backend, enabled);
+    }
+
+    private static void RequireAgent(string backend)
+    {
+        var available = JsonSerializer.SerializeToElement(AgentTurn.Available(), Json);
+        if (!available.TryGetProperty(backend, out var state) || state.ValueKind != JsonValueKind.True)
+            throw new SuiteOperationException("所选 CLI Agent 尚未安装。可选择统一 API 直接运行，或安装相应 CLI 后刷新状态。");
+    }
+
+    private static HttpClient ModelClient() => new(new SocketsHttpHandler
+    {
+        UseProxy = false, UseCookies = false, AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(8)
+    }) { Timeout = Timeout.InfiniteTimeSpan };
+
+    private static async Task<JsonDocument> ReadModelResponseAsync(HttpClient client, HttpRequestMessage request, CancellationToken ct)
+    {
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+            throw new SuiteOperationException((int)response.StatusCode switch
+            {
+                401 or 403 => "模型服务拒绝鉴权，请核对这个地址对应的 API Key。",
+                404 => "模型接口不存在，请核对 API 根地址（通常包含 /v1）。",
+                400 or 422 => "模型服务拒绝参数，请核对完整模型 ID、接口兼容性及生成预算。",
+                429 => "模型服务限流或余额不足，请查看供应商控制台。",
+                >= 300 and < 400 => "模型地址发生跳转；请直接填写最终 API 地址，凭据不会跟随跳转。",
+                _ => $"模型服务返回 HTTP {(int)response.StatusCode}。"
+            });
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        var bytes = new byte[1024 * 1024 + 1];
+        var size = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, ct);
+        if (size == bytes.Length) throw new SuiteOperationException("模型响应超过 1 MiB，无法读取。");
+        return JsonDocument.Parse(bytes.AsMemory(0, size));
+    }
+
+    private static HttpRequestMessage ModelRequest(HttpMethod method, SuiteModelSettings settings, string suffix)
+    {
+        var request = new HttpRequestMessage(method, settings.BaseUrl + suffix);
+        if (settings.Key.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.Key);
+        return request;
+    }
+
+    internal async Task<object> GetModelsAsync(JsonElement patch, CancellationToken ct)
+    {
+        var settings = ModelSettings(patch);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(25));
+        using var client = ModelClient();
+        try
+        {
+            using var request = ModelRequest(HttpMethod.Get, settings, "/models");
+            using var response = await ReadModelResponseAsync(client, request, limit.Token);
+            if (response.RootElement.ValueKind != JsonValueKind.Object || !response.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+                throw new SuiteOperationException("服务未返回 OpenAI 兼容的模型列表；如服务不支持列表，可手动填写完整模型 ID。");
+            var models = data.EnumerateArray().Where(row => row.ValueKind == JsonValueKind.Object && row.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
+                .Select(row => row.GetProperty("id").GetString()!).Where(LocalModel.UsableId)
+                .Where(id => settings.Key.Length == 0 || !id.Contains(settings.Key, StringComparison.Ordinal))
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(2000).ToArray();
+            if (models.Length == 0) throw new SuiteOperationException("模型列表为空；可手动填写供应商给出的完整模型 ID 后测试。");
+            return new { ok = true, models, selected = settings.Id, message = $"已获取 {models.Length} 个模型。选择后保存即可生效。" };
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new SuiteOperationException("获取模型列表超时，请确认服务正在运行且地址可访问。"); }
+        catch (HttpRequestException) { throw new SuiteOperationException("无法连接模型服务，请检查地址、网络或本机代理端口。"); }
+        catch (JsonException) { throw new SuiteOperationException("模型服务返回的内容不是有效 JSON。"); }
+    }
+
+    internal async Task<object> TestModelAsync(JsonElement patch, CancellationToken ct)
+    {
+        var settings = ModelSettings(patch);
+        if (!LocalModel.UsableId(settings.Id)) throw new ArgumentException("请先选择或填写完整模型 ID。");
+        RequireAgent(settings.Backend);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(90));
+        using var client = ModelClient();
+        const string system = "这是用户主动请求的连接测试。请用简体中文简短回复，说明已收到测试。不要执行工具或操作。";
+        const string input = "请只回答一句：模型连接成功。";
+        try
+        {
+            async Task<ProviderReply> Generate(string message, CancellationToken token)
+            {
+                using var request = ModelRequest(HttpMethod.Post, settings, "/chat/completions");
+                request.Content = JsonContent.Create(new { model = settings.Id, messages = new[] { new { role = "system", content = system }, new { role = "user", content = message } }, max_tokens = settings.MaxTokens, stream = false });
+                using var response = await ReadModelResponseAsync(client, request, token);
+                return ProviderResponse.Parse("openai-completions", response.RootElement);
+            }
+            var reply = settings.Backend == "proxy" ? (await Generate(input, limit.Token)).Text :
+                await AgentTurn.RunAsync(dataRoot, settings.Backend, settings.Id, system, input, Generate, limit.Token, settings.MaxTokens);
+            if (string.IsNullOrWhiteSpace(reply)) throw new SuiteOperationException("服务没有返回最终文字；请检查模型预算及接口协议。");
+            if (settings.Key.Length > 0) reply = reply.Replace(settings.Key, "[已省略]", StringComparison.Ordinal);
+            var preview = CompanionMemory.Sanitize(reply);
+            return new { ok = true, model = settings.Id, agentBackend = settings.Backend, text = preview.Length > 1000 ? preview[..1000] : preview,
+                message = "所选模型已完成真实请求；测试不会发送 QQ 消息。" };
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new SuiteOperationException("模型测试超时，请检查服务或调整预算后重试。"); }
+        catch (HttpRequestException) { throw new SuiteOperationException("无法连接模型服务，请检查地址、网络或本机代理端口。"); }
+        catch (AgentTurnException error) { throw new SuiteOperationException(error.Message); }
+        catch (ProviderFailureException) { throw new SuiteOperationException("模型接口没有返回可用的最终文字，请核对模型、接口协议及预算。"); }
+        catch (JsonException) { throw new SuiteOperationException("模型服务返回的内容不是有效 JSON。"); }
     }
 
     private void RequireInstalled()

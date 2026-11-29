@@ -1,14 +1,20 @@
 {
   "manifest_version": 2,
   "id": "qpet.cooperation-bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Q-PET 协作桥",
   "description": "把 Q-PET 统一收发的 QQ 消息送入 MaiBot MessageGateway，并把生成结果交回 Q-PET。",
-  "author": {"name": "Q-PET contributors"},
+  "author": {"name": "Q-PET contributors", "url": "https://github.com/48ytw4q7zg-sudo/Q-PET"},
   "license": "GPL-3.0-or-later",
+  "urls": {
+    "repository": "https://github.com/48ytw4q7zg-sudo/Q-PET",
+    "documentation": "https://github.com/48ytw4q7zg-sudo/Q-PET/blob/main/integrations/README.md",
+    "issues": "https://github.com/48ytw4q7zg-sudo/Q-PET/issues"
+  },
   "plugin_type": "adapter",
-  "host_application": {"min_version": "1.4.0", "max_version": "1.4.99"},
-  "sdk": {"min_version": "2.23.0", "max_version": "2.99.99"},
+  "host_application": {"min_version": "1.4.8", "max_version": "1.4.99"},
+  "sdk": {"min_version": "2.23.0", "max_version": "2.23.99"},
   "dependencies": [],
-  "capabilities": ["gateway.route_message", "gateway.update_state", "tool"]
+  "capabilities": ["chat.open_session", "maisaka.proactive.trigger"],
+  "i18n": {"default_locale": "zh-CN", "supported_locales": ["zh-CN"]}
 }

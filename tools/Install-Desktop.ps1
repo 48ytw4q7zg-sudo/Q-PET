@@ -17,7 +17,7 @@ foreach($file in @('package.json','package-lock.json','main.cjs','preload.cjs','
 $utf8=[Text.UTF8Encoding]::new($false)
 $tmp=Join-Path $desk ([guid]::NewGuid().ToString('N')+'.tmp')
 $dotnet=(Get-Command dotnet.exe -ErrorAction Stop).Source
-[IO.File]::WriteAllText($tmp,(@{assembly=$dll;dotnet=$dotnet}|ConvertTo-Json),$utf8)
+[IO.File]::WriteAllText($tmp,(@{assembly=$dll;dotnet=$dotnet;qpetHome=$base}|ConvertTo-Json),$utf8)
 if(Test-Path -LiteralPath $runtime){[IO.File]::Replace($tmp,$runtime,[NullString]::Value)}else{[IO.File]::Move($tmp,$runtime)}
 $electron=Join-Path $desk 'node_modules\electron\dist\electron.exe'
 $wanted=([IO.File]::ReadAllText((Join-Path $desk 'package.json'))|ConvertFrom-Json).dependencies.electron

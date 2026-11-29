@@ -1,31 +1,44 @@
 [CmdletBinding()]
-param([switch]$Plan)
+param([string]$Root, [switch]$Plan, [switch]$Force)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$manifest = Get-Content -LiteralPath (Join-Path $repo 'deploy\components.lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-$vendors = @('llbot-core','llbot-ntqq','llbot-onebot11','astrbot','maibot','maibot-onebot')
-$missing = $vendors | Where-Object { !(Test-Path -LiteralPath (Join-Path $repo ('vendor\'+$_)) -PathType Container) }
-if ($missing) { throw ('Missing vendor source directories: ' + ($missing -join ', ')) }
-$built = [ordered]@{}
-foreach ($id in $vendors) {
-  $files = @(Get-ChildItem -LiteralPath (Join-Path $repo ('vendor\'+$id)) -Recurse -File -Force)
-  $built[$id] = [ordered]@{ files = $files.Count; bytes = ($files | Measure-Object Length -Sum).Sum }
-}
-if ($Plan) {
-  [pscustomobject]@{ schemaVersion = 1; mode = 'plan'; repo = $repo; sources = $built;
-    steps = @('Copy vendor trees to .runtime/build', 'Prepare managed Node 24, Yarn 4.18.0, pnpm 10.28.2, Bun 1.2.1 and Python 3.12/3.13',
-      'Restore NTQQ native/production from the locked official artifact', 'Build LLBot core and plugins', 'Build AstrBot wheel and dashboard',
-      'Build MaiBot wheel, dashboard and bridge plugins', 'Record source fingerprints and artifact hashes') } | ConvertTo-Json -Depth 10
-  exit 0
-}
-$buildRoot = Join-Path $repo '.runtime\build\vendor-' + (Get-Date -Format yyyyMMdd-HHmmss)
-$staging = Join-Path $buildRoot 'src'
-[void][IO.Directory]::CreateDirectory($staging)
-foreach ($id in $vendors) {
-  Copy-Item -Path (Join-Path $repo ('vendor\'+$id)) -Destination (Join-Path $staging $id) -Recurse -Force
-}
-$summary = [ordered]@{ schemaVersion = 1; createdAt = [DateTime]::UtcNow.ToString('o'); staging = $staging;
-  sources = $built; note = 'Source trees staged. Toolchain provisioning and upstream builds remain in the installer entry point.' }
-Write-QPetSuiteJson (Join-Path $buildRoot 'source-manifest.json') $summary
-$summary | ConvertTo-Json -Depth 10
+Import-Module (Join-Path $PSScriptRoot 'suite/QPetSuite.psm1') -Force -DisableNameChecking
+Import-Module (Join-Path $PSScriptRoot 'suite/QPetSourceBuild.psm1') -Force -DisableNameChecking
+if ([string]::IsNullOrWhiteSpace($Root)) { $Root = Join-Path $repo '.runtime/suite' }
+$Root = Resolve-QPetSuiteRoot $Root
+$manifest = Get-QPetSuiteManifest
+$lock = $null
+try {
+    $vendors = @('llbot-core', 'llbot-ntqq', 'llbot-onebot11', 'astrbot', 'maibot', 'maibot-onebot')
+    foreach ($directory in $vendors) {
+        if (!(Test-Path -LiteralPath (Join-Path $repo ('vendor/' + $directory)) -PathType Container)) {
+            throw ('Missing vendored source: ' + $directory + '. Download the complete repository, not only the installer script.')
+        }
+    }
+    if ($Plan) {
+        [pscustomobject]@{ schemaVersion = 1; mode = 'plan'; sourceMode = 'Vendor'; root = $Root; repo = $repo
+            modifiesFiles = $false; performsDownloads = $false; sources = $vendors
+            steps = @('Prepare managed Node 24, uv/Python, Yarn, pnpm and Bun',
+                'Fingerprint and stage the six vendored sources under .runtime/build',
+                'Verify and restore the official NTQQ native bundle',
+                'Build LLBot core, WebUI and both plugins from local source',
+                'Build AstrBot and MaiBot dashboards and local Python wheels',
+                'Verify bundled dashboards and write artifact checksums') } | ConvertTo-Json -Depth 8
+        exit 0
+    }
+    Assert-QPetSuiteWindows
+    Initialize-QPetSuiteRoot $Root
+    $lock = Enter-QPetSuiteLock $Root
+    Set-QPetSuiteEnvironment $Root $null
+    $uv = Install-QPetSuiteUv $Root $manifest
+    $node = Install-QPetSuiteNode $Root
+    $paths = [pscustomobject]@{ uv = $uv; node = $node }
+    Set-QPetSuiteEnvironment $Root ([pscustomobject]@{ paths = $paths })
+    Invoke-QPetSuiteNative $uv @('python', 'install', '3.12', '3.13') | Out-Host
+    $python = (Invoke-QPetSuiteNative $uv @('python', 'find', '3.13') | Out-String).Trim()
+    if (!(Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Managed Python 3.13 was not found.' }
+    $paths | Add-Member -NotePropertyName python -NotePropertyValue $python
+    Build-QPetSuiteSources $Root $repo $paths $manifest -Force:$Force | ConvertTo-Json -Depth 15
+} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+finally { if ($lock) { $lock.Dispose() } }

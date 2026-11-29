@@ -1,73 +1,82 @@
-# Q-PET · Windows 桌宠与 QQ 伙伴一体化入口
+# Q-PET · 桌宠、QQ 与 Agent 协作合集
 
-**一个仓库、一个安装入口，在 Q-PET 中配置和管理 Q-PET + LLBot + AstrBot + MaiBot。** Q-PET 保留蓝发小鲸鱼桌宠、任务卡、动作、托盘与本机记忆；LLBot 登录 QQ 并提供消息通道；AstrBot 提供可扩展的对话与插件；MaiBot 提供独立的群聊参与与人格配置。
+**一个仓库、一份源码、一个安装入口。** Q-PET 包含 LLBot、AstrBot、MaiBot 及配套适配器的固定源码，构建后由 Q-PET 统一配置、启动和调用。默认把主要程序、独立运行环境和数据放在项目里的 `.runtime/`；换电脑时下载这个仓库并执行同一个安装器即可。
 
-下载本仓库后运行 **`Install-QPetSuite.cmd`**，安装器从仓库内 `vendor/` 的固定版本源码准备隔离运行环境，构建上游组件，再构建桌宠。`tools/Build-QPetSources.ps1 -Plan` 可离线查看源码导入清单。日常运行 **`Start-QPetSuite.cmd`**；在 Q-PET 的 **统一组件** 页集中填写模型接口、机器人 QQ、主人 QQ 和每个引擎的群范围，保存配置、查看状态、启动或停止组件。完整操作见 [Windows 安装与迁移指南](INSTALL-WINDOWS.md)。
+[下载完整源码 ZIP](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [逐步安装指南](INSTALL-WINDOWS.md) · [实际协作协议与验收](COOPERATION.md) · [上游致谢](CREDITS.md) · [来源、版本与许可证](third_party/UPSTREAMS.md)
 
-首次 QQ 登录与 **LLBot Auth Token** 仍需使用者自己完成；LLBot 的 NTQQ 插件原生和直连模式均检查 Auth Token。没有可用 Token 时，QQ 链路尚不能验收，桌宠与其他本机界面可以先配置。腾讯 QQ 客户端、模型服务账号和授权材料不随仓库提供。[上游版本、来源与许可边界](third_party/UPSTREAMS.md)
+## 第一次使用
 
-Q-PET 会把 Codex、pi、Claude 正在做的事显示在角色旁。任务卡滚动显示最新命令，点击可看完整任务和状态。角色可以拖动，大小滑块为 1～200 档，按屏幕分辨率换算物理尺寸；角色周围的透明区域可以点击穿透。八组互动使用 4K 姿势和带位移的中间帧。她也能在获授权的 QQ 群里判断什么时候接话、发贴图，或在冷场时接续本群的话题。
+1. 在 **Windows x64** 上把整个仓库解压到短路径，例如 `D:\Q-PET`。不要直接在压缩包预览里运行脚本。
+2. 双击 **`Install-QPetSuite.cmd`**。安装器自动准备私有 .NET 10、Node 24、uv、Python 3.12/3.13、Yarn、pnpm、Bun，构建仓库内源码和前端，再安装桌宠。首次安装需要联网下载工具、依赖和已校验的 NTQQ 原生资源。
+3. 进入桌宠设置的 **统一组件**。填写 OpenAI 兼容 API 根地址和 API Key，点击 **获取模型列表**，选完整模型 ID，再点 **测试模型**。可用本机代理，也可直接用远端 HTTPS 服务；不必额外安装 CLIProxyAPI 或 CC Switch。
+4. 启用协作，选择 **MaiBot / AstrBot / Q-PET** 对话引擎。MaiBot 可以把工具任务交给 AstrBot；AstrBot 可调用 Q-PET 的角色状态、当前会话上下文和动作。保存配置后由统一控制器重新启动组件。
+5. 先在桌面聊天。需要 QQ 时，再填机器人 QQ、主人 QQ、允许的协作群，并在 LLBot 管理页完成上游 Auth Token 与 QQ 登录。**模型 API Key 不能代替 QQ 登录或 LLBot 授权。**
+6. 以后双击 **`Start-QPetSuite.cmd`**。整套登录自启、状态、重启和三个原生管理页都在统一组件页。
 
-![Q-PET 在工作、等待、验收和受阻时的四种表现](previews/states.gif)
+安装后仍保留上游完整管理功能。插件、知识库、视觉、语音、embedding 和第三方工具可继续在对应原生管理页配置；这些能力需要其对应模型或服务，文本 API 测试通过不会自动变成所有插件均已配置。
 
-**平台与交付**　Windows x64，当前用户级安装。仓库包含 Q-PET 源码、六份固定上游源码、图集、动作源图、模型、安装器、统一控制界面、协作桥、配置生成器、版本锁与测试；主要程序和数据默认放在仓库下的 `.runtime`，可通过 `Q_PET_HOME` 与 `-QPetHome` 指定。`.runtime`、`deploy/local` 和所有凭据均不进入 Git。仓库公开可见，原角色素材的公开再分发与商用授权仍未核实，公开可见性不构成素材重新授权。[下载主分支源码](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [全部上游与素材署名](CREDITS.md) · [QQ、记忆与模型配置](SOCIAL.md)
+![Q-PET 的工作、等待、验收与受阻状态](previews/states.gif)
 
-![三种智能体同时工作时的桌面分身。示例任务来自本地测试数据。](previews/tasks.png)
+## 一、实际怎样协作
 
-**动作实拍与制作资料**　[4K／60 FPS 动作样片](previews/motion-4k60.mp4) · [动图](previews/motion.webp) · [原稿、生成脚本、完整验收与重建步骤](process/README.md)
-
-## 一、整合了什么
-
-| 组件 | 本版固定版本 | 职责与入口 |
+| 组件 | 固定版本 | 负责什么 |
 | --- | --- | --- |
-| Q-PET | 本仓库提交 | 桌面角色、统一组件页、本人对话、自己的社交与记忆 |
-| [LLBot](https://github.com/LuckyLilliaDev/LuckyLilliaBot) | 9.0.6 | QQ 登录与 OneBot v11；自动安装 NTQQ 1.0.5、OneBot11 1.0.4 |
-| [AstrBot](https://github.com/AstrBotDevs/AstrBot) | 4.29.4 | 指定群的对话、工具与插件；保留原生管理页 |
-| [MaiBot](https://github.com/Mai-with-u/MaiBot) | 1.4.8 | 指定群的自然参与；自动安装 [官方 OneBot 插件](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter) 1.3.3 |
+| Q-PET | 当前提交 | 桌面角色、统一设置、会话授权、调度、消息去重、最终发送与真实 QQ 回执 |
+| [LLBot](https://github.com/LuckyLilliaDev/LuckyLilliaBot) | 9.0.6 | QQ 登录及 OneBot；配套 NTQQ 1.0.5、OneBot11 1.0.4 |
+| [AstrBot](https://github.com/AstrBotDevs/AstrBot) | 4.29.4 | 完整 Agent、已启用插件和工具、知识库及原生管理页 |
+| [MaiBot](https://github.com/Mai-with-u/MaiBot) | 1.4.8 | 原生会话、人格、自然接话与主动交流；配套 OneBot 适配器源码 1.3.3 |
 
-本分支新增 **协作模式**：Q-PET 统一接收和发送 QQ 消息，MaiBot 负责角色回复与是否接话，AstrBot 负责工具和 Agent 执行。调用链为 `QQ → LLBot → Q-PET → MaiBot → Q-PET → AstrBot → MaiBot → Q-PET → LLBot → QQ`，避免同一条消息由三个引擎分别回复。内部桥接协议见 [contracts/cooperation-v1.schema.json](contracts/cooperation-v1.schema.json)，安装状态与真实收发仍需按 [Windows 安装指南](INSTALL-WINDOWS.md) 逐项验收。
 ```mermaid
 flowchart TD
-    qq["QQ 账号"] <--> ll["LLBot：一份登录"]
-    ll <--> qp["Q-PET：主人私聊 / 分配的群"]
-    ll <--> ab["AstrBot：分配的群"]
-    ll <--> mb["MaiBot：分配的群"]
+    QQ["QQ"] <--> LL["LLBot"]
+    LL <--> Q["Q-PET · 授权与发送"]
+    Q <--> M["MaiBot · 人格与会话"]
+    M -->|工具请求| Q
+    Q <--> A["AstrBot · Agent 与插件"]
+    A -->|状态与动作| Q
 ```
 
-Q-PET 和 MaiBot 使用 LLBot 的正向 WebSocket `6700`；LLBot 通过反向 WebSocket 把 AstrBot 的消息交给 `6199/ws`。安装器与配置器统一管理这两种连接。三个回复引擎分别保存人格、上下文与记忆，**不合并记忆**。统一页要求群号分工不重叠；默认将主人私聊交给 Q-PET，其他两个引擎按各自群范围工作。模型统一入口使用本机 OpenAI 兼容服务，填写完整模型 ID（包括 `cn/` 等前缀）与自己的接口凭据。
+协作模式下，Q-PET 是唯一的 QQ 收发入口。MaiBot 通过真正的双向 MessageGateway 接收事件，独立回调生成的回复；`qpet_lookup` 通过 Q-PET 调 AstrBot 的完整 `/api/v1/chat` Agent 流程，再把结果交回 MaiBot。AstrBot 的 Q-PET 插件使用宿主提供的会话身份读取范围内上下文或请求桌宠动作。回复经过统一发送器，取得 OneBot `message_id` 才显示 `sent`。断线导致回执不确定时显示 `uncertain`，不会自动重复发送。
 
-### 其他已有入口
+**三个内置对话引擎可以切换。** MaiBot 适合自然群聊与角色；AstrBot 直接进入其 Agent 和插件流程；Q-PET 使用自己的短句与记忆。Q-PET 还保留 pi / Codex CLI 后端，只有本机已安装对应 CLI 时才可选择；日常使用三个内置引擎无需它们。模型 ID 原样传递，`cn/hy4flash-free` 与 `hy4flash-free` 是两个不同 ID。
 
-| 我想怎么用 | 入口 | 需要什么 |
+未启用协作时保留旧的“群分工”模式：Q-PET、AstrBot、MaiBot 各自负责互不重叠的群。协作模式会关闭同范围的旧反向和直接 OneBot 入口，避免重复回复。各组件继续使用独立数据库，通过受限接口共享当前会话所需信息。
+
+## 二、一个目录中的源码和程序
+
+| 项目内路径 | 内容 | 提交 GitHub |
 | --- | --- | --- |
-| 在 Codex 旁边看工作状态 | Codex 原生浮宠，带状态动画和 16 向视线 | Codex 桌面端和 `pets/q-pet/` |
-| 在当前 Codex 窗口养成、看用量、调设置 | 对 Codex 说 **打开 Q-PET 面板** | Codex 桌面端、Codex CLI 和本机 .NET 服务 |
-| 不开 Codex，让她常驻 Windows | 开始菜单 **Q-PET Desktop**，或启用 Windows 登录启动 | Electron 分身、本机 .NET 服务；LLM 可走本机 CLIProxyAPI、pi 或 Codex CLI |
-| 在 QQ 做群友 | 面板或分身设置中的 **连接与记忆** | 本机 OneBot v11 正向 WebSocket、本人账号或授权群号 |
+| `panel/`、`desktop/` | Q-PET 服务、桌面与统一界面 | 是 |
+| `vendor/llbot-core`、`vendor/llbot-ntqq`、`vendor/llbot-onebot11` | LLBot 及插件固定源码 | 是 |
+| `vendor/astrbot`、`vendor/maibot`、`vendor/maibot-onebot` | 后端、Dashboard、适配器固定源码 | 是 |
+| `integrations/`、`contracts/`、`personas/` | 双向桥接插件、协议和共同角色模板 | 是 |
+| `tools/`、`deploy/`、`third_party/` | 构建、安装、版本锁、无秘密模板与许可材料 | 是 |
+| `.runtime/qpet/` | Q-PET 本体、角色数据、桌面配置与记忆 | 否 |
+| `.runtime/suite/` | 受管工具、组件实例、API Key、账号状态、日志 | 否 |
+| `.runtime/build/` | 本地源码构建副本、前端产物和 wheel | 否 |
 
-**Agent 和模型可以分别换。** 内置方式直接请求本机代理。选 pi 会按需启动真实 pi 进程。选 Codex CLI 时才以 Codex CLI 处理该轮对话。三种方式共用角色和当前范围的近期记忆。关闭「使用实时模型」后使用本地角色短句。
-
-## 本机验收记录（2026-11-29）
-
-在正式运行目录 `%LOCALAPPDATA%\Q-PET\suite` 中，一体化安装器 `-NoStart` 完整执行成功；LLBot 9.0.6、AstrBot 4.29.4、MaiBot 1.4.8、NTQQ、OneBot11 与 MaiBot OneBot 适配器均已安装。统一配置已写入本机：模型地址为 `http://127.0.0.1:8317/v1`，模型 ID 为完整的 `cn/hy4flash-free`，生成预算为 `4096`，API Key 已保存且页面不回显；QQ 接入保持关闭，主人 QQ 沿用既有配置，群分工留空，QQ 客户端路径为 `C:\Program Files\Tencent\QQNT\QQ.exe`。
-
-本机面板实测 `GET /api/suite` 显示安装目录正确、三个组件已安装；`POST /api/providers/test` 使用 `cn/hy4flash-free` 返回 `模型已回应` 与回答 `7`，未回退到本地回应。LLBot、AstrBot、MaiBot 管理页端口 `3080`、`6185`、`8001` 已监听；`6700` 和 `6199` 需按指南启用 QQ 与分配群后才会出现。LLBot Auth Token、各管理页首次密码、QQ 扫码、真实私聊与群消息仍需在本人账号上完成，不能由安装器代替。
-## 二、首次安装
-
-1. 下载本仓库 ZIP，右键 **全部提取**。进入含 `README.md`、`tools` 和 `Install-QPetSuite.cmd` 的那一层目录；不要从压缩包预览中运行。
-2. 如果此前使用 OpenQQ，先按 [迁移步骤](INSTALL-WINDOWS.md#迁移从-openqq-切换无备份) 正常退出旧网关与 QQ。专用清理脚本可删除明确的旧 OpenQQ 安装及其本地数据，不会由新安装器自动触发。
-3. 双击 **`Install-QPetSuite.cmd`**，保持安装窗口打开。安装器自动准备 uv、Python 3.12 / 3.13，以及所需的 Node.js 24、.NET 10 SDK；下载并校验六项上游组件，再安装 Q-PET。首次安装需要联网。
-4. 打开 Q-PET 设置的 **统一组件** 页，设置模型与 QQ 分工；完成 LLBot 的 Auth Token、QQ 登录及上游首次使用提示。按 [完整指南](INSTALL-WINDOWS.md) 逐项验证每个引擎的回复。
-5. 日常双击 **`Start-QPetSuite.cmd`**。需登录 Windows 自动运行时，在统一组件页设置整套自启，或运行 `tools/Set-QPetSuiteStartup.ps1`。
-
-默认安装位置为 `%LOCALAPPDATA%\Q-PET\suite`。已有 Q-PET 养成与记忆仍使用 `%LOCALAPPDATA%\Q-PET`。自定义目录可从 PowerShell 使用 `-Root`；只看安装计划可使用 `-Plan`，此选项不下载、不创建目录：
+默认 **Vendor** 模式确实构建本仓库源码：LLBot 完整 `dist`、两个插件、AstrBot 本地 Dashboard 和 wheel、MaiBot 本地主程序及 Dashboard wheel 均进入安装产物。状态页记录源指纹和 `buildId`。修改 `vendor/` 后重新运行安装器会生成新构建，不会悄悄换回官方 wheel。运行实例目录保持稳定，代码产物按构建指纹隔离。
 
 ```powershell
+# 只看计划，不创建目录、不下载。
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-QPetSuite.ps1 -Plan
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-QPetSuite.ps1 -Root "D:\Q-PET-Suite"
+
+# 完整安装但不启动，不连接 QQ、模型或创建开机启动项。
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-QPetSuite.ps1 -NoStart
+
+# 查看源码、组件与进程的真实状态。
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Get-QPetSuiteStatus.ps1 -Root .\.runtime\suite -Json
 ```
 
-安装包和源代码固定在 [components.lock.json](deploy/components.lock.json)，下载会核对 SHA-256。Python / npm 的间接依赖以及 Node / .NET 补丁版仍按安装时的上游元数据解析；本版不是完整离线包，也不声称每项间接依赖都已锁定。原生 QQ 客户端与 LLBot 认证按上游要求准备。已有 CLIProxyAPI、CC Switch、pi / Codex 可继续使用，**它们不是整套默认安装的必要条件**。
+`.runtime/` 已被 Git 忽略；不要使用 `git add -f` 上传它。GitHub 同步的是可重建的源码与安装流程，账号和聊天数据留在本机。腾讯 QQ、LLBot 授权、模型账号及 Live2D 专有 Core 由使用者准备；首次使用上游程序时按其界面完成设置。素材署名与原有授权说明保持有效。
+
+## 验证说明
+
+CI 在 Windows 和 Linux 验证编译、真实回环 HTTP/WebSocket 通信、协作鉴权、会话隔离、出站去重、模型选择、安装边界和跨平台资源校验。另有 Windows 完整源码安装任务，构建六项源码并检查本地前端/wheel 产物。测试使用隔离档案与协议服务，不使用维护者 QQ 或 API Key。
+
+代码与安装测试通过不代表任意 QQ 账号都已登录，也不代表任意模型都支持所需工具调用。实际 QQ 消息和授权状态、所选供应商、Windows 原生托盘及登录重启应按 [验收表](INSTALL-WINDOWS.md#8-逐项验收) 在使用者电脑确认。仓库中保留的旧机器验收记录仅代表当时的环境。
+
+![三种智能体工作时的桌面任务卡，使用本地测试数据](previews/tasks.png)
 
 ### 仅安装桌宠或既有 Codex 集成
 
@@ -164,7 +173,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-QPetSuit
 | QQ 与主动搭话 | 连接经授权的本机 OneBot v11 正向 WebSocket，填入允许的群号及本人 QQ。可回复 0–3 条并引用本群消息。被点名时角色会回应。主动搭话取自本人近期意图，受时段、空闲和冷却约束，可选桌宠或 QQ 本人私聊。模拟群在本机即可使用 |
 | 语音 | Windows 本机识别语音，转写可修改后发送。SAPI 可在互动和任务完成时播报，默认关闭。音量 0–100，默认安静时段 22:00–08:00 |
 | 余额与用量 | 「看余额」「看今日消耗」「看本轮用量」分别生成反馈。账单默认关闭，本机代理默认地址为 `http://127.0.0.1:3020/balance`。面板将服务商金额与会话日志里的 token 计数分别显示 |
-| 常驻 | 关闭 QQ 和主动搭话后，服务连续 15 分钟没有请求就会退出。启用任一功能可以继续后台活动。Windows 登录启动属于当前用户，可在「连接与记忆」单独关闭 |
+| 常驻 | 关闭 QQ、主动搭话和协作模式后，服务连续 15 分钟没有请求就会退出。启用任一功能或协作模式可以继续后台活动。Windows 登录启动属于当前用户，可在「连接与记忆」单独关闭 |
 
 其他程序也能接入任务卡。向当前用户 Q-PET 数据目录的 activity 子目录写 JSONL 事件，字段为 sessionId、agent、title、phase、tool、timestamp 和可选 command。timestamp 使用带时区的 ISO 8601 时间。录入 working、waiting、completed 或 failed 即可驱动状态切换。
 
@@ -223,9 +232,9 @@ python .\panel\tests\startup.py .\panel\bin\verify\QPet.Panel.dll --scratch .\pa
 | `model/`、`tools/model/` | Q-PET 的模型、纹理、动作、表情与可重建网格的 Rust 工程 |
 | `panel/`、`desktop/`、`tools/` | 本机服务与两种渲染器、Electron 分身、安装脚本与测试 |
 | `~/.codex/pets/q-pet/` | 安装到 Codex 的 `pet.json` 和 `spritesheet.webp` |
-| `%LOCALAPPDATA%\Q-PET\builds`、`%LOCALAPPDATA%\Q-PET\desktop` | 已安装的服务与独立分身 |
-| `%LOCALAPPDATA%\Q-PET\suite` | 整套组件、隔离运行环境、配置、日志与各引擎本机实例；不要上传个人运行目录 |
-| `%LOCALAPPDATA%\Q-PET\pet-state.json`、`%LOCALAPPDATA%\Q-PET\social\memory\` | 本机养成存档，以及按范围分开的 `active` 近期卡和 `archive` 全量档案 |
+| `.runtime/qpet/builds`、`.runtime/qpet/desktop` | 已安装的服务与独立分身 |
+| `.runtime/suite` | 整套组件、隔离运行环境、配置、日志与各引擎本机实例；不要上传个人运行目录 |
+| `.runtime/qpet/pet-state.json`、`.runtime/qpet/social/memory/` | 本机养成存档，以及按范围分开的 `active` 近期卡和 `archive` 全量档案 |
 
 ## 五、验证与排查
 

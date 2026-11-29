@@ -1,5 +1,6 @@
 #panel-suite { max-width: none; padding-bottom: 32px; }
 .suite-intro { line-height: 1.7; color: var(--text-dim); }
+.suite-steps { display: flex; flex-wrap: wrap; gap: 12px 36px; padding-left: 24px; line-height: 1.6; }
 .tabs { flex-wrap: wrap; }
 .suite-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
 .suite-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
@@ -15,11 +16,21 @@
 .suite-form legend { font-weight: 650; padding: 0 6px; }
 .suite-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
 .suite-fields label { display: flex; flex-direction: column; gap: 7px; }
-.suite-fields input, .suite-fields textarea { width: 100%; box-sizing: border-box; }
+.suite-fields input, .suite-fields textarea, .suite-fields select { width: 100%; box-sizing: border-box; min-width: 0; }
+.suite-fields[hidden], .suite-fields [hidden] { display: none; }
 .suite-fields textarea { min-height: 78px; resize: vertical; }
 .suite-check { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; }
 .suite-status { min-height: 1.5em; line-height: 1.65; overflow-wrap: anywhere; }
 .suite-status[data-error="true"] { color: var(--bad); }
+.suite-model-result { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; max-height: 220px; overflow-y: auto; }
+.suite-model-result:empty { display: none; }
+.suite-cooperation { margin: 18px 0; border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+.suite-cooperation h3 { margin-top: 0; }
+.suite-cooperation p, .suite-task-list { line-height: 1.65; overflow-wrap: anywhere; }
+.suite-task-list { padding-left: 20px; font-size: 13px; }
+.suite-task-list:empty { display: none; }
+.suite-source-details { margin: 12px 0; font-size: 12px; line-height: 1.6; }
+.suite-source-details p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .suite-private-note, .suite-path { font-size: 12px; line-height: 1.6; color: var(--text-dim); overflow-wrap: anywhere; }
 .suite-form details { margin-bottom: 16px; }
 .suite-form details .suite-fields { margin-top: 14px; }

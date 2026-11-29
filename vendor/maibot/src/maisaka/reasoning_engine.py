@@ -857,6 +857,15 @@ class MaisakaReasoningEngine:
         silence_triggered = self._runtime._message_turn_scheduler.consume_silence_trigger()
         silent_reply_frequency = self._runtime._is_reply_frequency_silent()
 
+        # Q-PET owns the proactive schedule for its managed conversations.
+        # Ordinary messages, explicit Q-PET proactive tasks and pending-message
+        # continuations still enter the complete Maisaka pipeline; idle timers
+        # must not bypass Q-PET's enabled/time/idle/cooldown settings.
+        if self._runtime.chat_stream.scope == "qpet-cooperation":
+            silence_triggered = False
+            if not self._runtime._has_pending_messages():
+                timeout_triggered = False
+
         # 定时信号入队后，最后一轮可能才完成记账。
         timeout_triggered = timeout_triggered and self._runtime._message_turn_scheduler.allows_timed_wakeup
         if not (message_triggered or timeout_triggered or proactive_triggered or silence_triggered):

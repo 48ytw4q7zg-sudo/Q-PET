@@ -27,6 +27,39 @@ try {
     Assert-That (!$plan.modifiesFiles -and !$plan.performsDownloads -and !$plan.startAfterInstall) 'Plan flags must match actual behavior.'
     Assert-That (!(Test-Path -LiteralPath $planRoot)) 'Plan must not create the runtime directory.'
     Assert-That (@($plan.components).Count -eq 6) 'All six pinned components must be in the plan.'
+    Assert-That ($plan.sourceMode -ceq 'Vendor') 'A fresh install must use local vendored source by default.'
+    $buildPlan = (& $shell -NoProfile -File (Join-Path $repo 'tools/Build-QPetSources.ps1') -Root $planRoot -Plan | Out-String) | ConvertFrom-Json
+    Assert-That (!$buildPlan.modifiesFiles -and !$buildPlan.performsDownloads -and !(Test-Path -LiteralPath $planRoot)) 'Build planning must not create files or download tools.'
+
+    # A real controller copy must exclude ignored former installs and secrets,
+    # rather than trusting gitignore (Copy-Item does not consult it).
+    $copySource = Join-Path $testRoot 'controller source'
+    foreach ($relative in @('tools/Install-QPetSuite.ps1', 'tools/Start-QPetSuite.ps1', 'tools/Stop-QPetSuite.ps1',
+        'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'tools/suite/configure.py',
+        'deploy/components.lock.json', 'deploy/suite.example.json', 'deploy/local/secret.txt', 'deploy/suite.json',
+        'tools/suite/__pycache__/private.pyc', 'integrations/bridge/plugin.py', 'integrations/bridge/__pycache__/private.pyc')) {
+        $fixture = Join-Path $copySource $relative
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $fixture))
+        [IO.File]::WriteAllText($fixture, 'fixture')
+    }
+    $copyTarget = Join-Path $testRoot 'controller target'
+    Copy-QPetSuiteController $copyTarget $copySource
+    Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/integrations/bridge/plugin.py')) 'The bridge source must be deployed.'
+    foreach ($relative in @('deploy/local', 'deploy/suite.json', 'tools/suite/__pycache__', 'integrations/bridge/__pycache__')) {
+        Assert-That (!(Test-Path -LiteralPath (Join-Path $copyTarget ('control/' + $relative)))) 'Private/ignored data must never be copied into the controller.'
+    }
+    # Both bridges must be physically present where the upstream plugin loaders
+    # scan, and reinstalling must retain their instance-owned data.
+    $bridgeRoot = Join-Path $testRoot 'bridge deployment'
+    $bridges = Install-QPetSuiteBridges $bridgeRoot $repo
+    Assert-That (Test-Path -LiteralPath (Join-Path $bridges.maibotBridge '_manifest.json')) 'MaiBot must receive the real bridge manifest.'
+    Assert-That (Test-Path -LiteralPath (Join-Path $bridges.astrbotBridge 'main.py')) 'AstrBot must receive the real Q-PET tools.'
+    $privatePluginData = Join-Path $bridges.maibotBridge 'user-state.txt'
+    [IO.File]::WriteAllText($privatePluginData, 'retain this state')
+    Install-QPetSuiteBridges $bridgeRoot $repo | Out-Null
+    Assert-That ([IO.File]::ReadAllText($privatePluginData) -ceq 'retain this state') 'Reinstall must retain plugin-created data.'
+    Remove-Item -LiteralPath (Join-Path $bridges.maibotBridge '.qpet-managed.json') -Force
+    Assert-Throws { Install-QPetSuiteBridges $bridgeRoot $repo } 'An unmanaged plugin directory must not be overwritten.'
 
     $manifest = Get-QPetSuiteManifest
     Assert-That ($manifest.components.llbot.artifact.sha256.Length -eq 64) 'The pinned LLBot download must be verified.'

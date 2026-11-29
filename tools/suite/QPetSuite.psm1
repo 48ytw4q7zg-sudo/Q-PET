@@ -72,7 +72,7 @@ function Initialize-QPetSuiteRoot {
 function Read-QPetSuiteJson {
     param([string]$Path)
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
-    if ((Get-Item -LiteralPath $Path).Length -gt 2MB) { throw "Unexpectedly large state file: $Path" }
+    if ((Get-Item -LiteralPath $Path -Force).Length -gt 2MB) { throw "Unexpectedly large state file: $Path" }
     return [IO.File]::ReadAllText($Path, $script:Utf8) | ConvertFrom-Json
 }
 
@@ -180,18 +180,101 @@ function Invoke-QPetSuiteNative {
     if ($LASTEXITCODE -ne 0) { throw "Command failed (exit $LASTEXITCODE): $([IO.Path]::GetFileName($Executable))" }
 }
 
+function Copy-QPetSuiteController {
+    param([string]$Root, [string]$Repository)
+    $controller = Join-Path $Root 'control'
+    $files = @('tools/Install-QPetSuite.ps1', 'tools/Start-QPetSuite.ps1', 'tools/Stop-QPetSuite.ps1',
+        'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'deploy/components.lock.json', 'deploy/suite.example.json')
+    # Keep deploy/local, deploy/suite.json, caches and runtime data out of the
+    # installed controller even when they exist in the developer checkout.
+    foreach ($path in @(Get-ChildItem -LiteralPath (Join-Path $Repository 'tools/suite') -File -Force)) {
+        if ($path.Extension -in @('.ps1', '.psm1', '.py', '.md')) { $files += 'tools/suite/' + $path.Name }
+    }
+    foreach ($directory in @('third_party', 'integrations', 'contracts', 'personas')) {
+        $base = Join-Path $Repository $directory
+        if (!(Test-Path -LiteralPath $base -PathType Container)) { continue }
+        foreach ($path in @(Get-ChildItem -LiteralPath $base -Recurse -File -Force)) {
+            $relative = $path.FullName.Substring($Repository.TrimEnd('\', '/').Length + 1).Replace('\', '/')
+            if ($relative -match '(^|/)(\.git|\.runtime|node_modules|\.venv|__pycache__|\.env)(/|$)' -or
+                $path.Extension -in @('.pyc', '.pyo')) { continue }
+            if ($path.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Controller source must not contain file links.' }
+            $files += $relative
+        }
+    }
+    foreach ($relative in $files) {
+        $source = Join-Path $Repository $relative
+        $destination = Join-Path $controller $relative
+        if ([IO.Path]::GetFullPath($source) -ieq [IO.Path]::GetFullPath($destination)) { continue }
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
+        Copy-Item -LiteralPath $source -Destination $destination -Force
+    }
+}
+
+function Install-QPetSuiteBridges {
+    param([string]$Root, [string]$Repository)
+    $installed = [ordered]@{}
+    $specs = @(
+        @{ id = 'maibotBridge'; source = 'integrations/maibot-qpet-bridge'; target = 'instances/maibot/plugins/qpet-cooperation-bridge'; required = @('plugin.py', '_manifest.json') },
+        @{ id = 'astrbotBridge'; source = 'integrations/astrbot_plugin_qpet'; target = 'instances/astrbot/data/plugins/astrbot_plugin_qpet'; required = @('main.py', 'metadata.yaml') }
+    )
+    foreach ($spec in $specs) {
+        $source = Join-Path $Repository $spec.source
+        $destination = Join-Path $Root $spec.target
+        $markerPath = Join-Path $destination '.qpet-managed.json'
+        foreach ($name in $spec.required) {
+            if (!(Test-Path -LiteralPath (Join-Path $source $name) -PathType Leaf)) { throw ('Missing Q-PET bridge source: ' + $spec.source + '/' + $name) }
+        }
+        if (Test-Path -LiteralPath $destination) {
+            $marker = Read-QPetSuiteJson $markerPath
+            if (!$marker -or $marker.id -cne $spec.id) { throw ('An unmanaged plugin occupies the Q-PET bridge directory: ' + $spec.target) }
+        }
+        [void][IO.Directory]::CreateDirectory($destination)
+        $hashes = [ordered]@{}
+        foreach ($file in @(Get-ChildItem -LiteralPath $source -Recurse -File -Force)) {
+            $relative = $file.FullName.Substring($source.TrimEnd('\', '/').Length + 1).Replace('\', '/')
+            if ($relative -match '(^|/)(__pycache__|\.git|node_modules|\.venv)(/|$)' -or $file.Extension -in @('.pyc', '.pyo')) { continue }
+            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Bridge code must not contain file links.' }
+            $target = Join-Path $destination $relative
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+            Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+            $hashes[$relative] = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        # Only source files are overwritten: plugin-created settings, data and
+        # logs not present in the repository are retained across upgrades.
+        Write-QPetSuiteJson $markerPath @{ schemaVersion = 1; id = $spec.id; files = $hashes; installedAt = [DateTime]::UtcNow.ToString('o') }
+        $installed[$spec.id] = $destination
+    }
+    return [pscustomobject]$installed
+}
+
 function Set-QPetSuiteEnvironment {
     param([string]$Root, $Installation)
     $env:Q_PET_SUITE_ROOT = $Root
+    $env:POWERSHELL_TELEMETRY_OPTOUT = '1'
+    $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+    $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
+    $env:YARN_ENABLE_TELEMETRY = '0'
+    $env:BUN_TELEMETRY_DISABLE = '1'
+    $env:DO_NOT_TRACK = '1'
+    $env:Q_PET_SUITE_CONFIG = Join-Path $Root 'config/suite.json'
     $env:UV_TOOL_DIR = Join-Path $Root 'runtime\uv-tools'
     $env:UV_TOOL_BIN_DIR = Join-Path $Root 'runtime\bin'
     $env:UV_PYTHON_INSTALL_DIR = Join-Path $Root 'runtime\python'
+    $env:UV_CACHE_DIR = Join-Path $Root 'cache/uv'
+    $env:npm_config_cache = Join-Path $Root 'cache/npm'
+    $env:YARN_GLOBAL_FOLDER = Join-Path $Root 'cache/yarn'
+    $env:BUN_INSTALL_CACHE_DIR = Join-Path $Root 'cache/bun'
+    $env:ELECTRON_CACHE = Join-Path $Root 'cache/electron'
+    $env:NUGET_PACKAGES = Join-Path $Root 'cache/nuget'
+    $env:DOTNET_CLI_HOME = Join-Path $Root 'runtime/dotnet-home'
     # Upstream environment overrides take precedence over current-directory/config
     # defaults. Confine managed instances even when another Bot set these globally.
     $env:ASTRBOT_ROOT = Join-Path $Root 'instances\astrbot'
     $env:HTTP_HOST = '127.0.0.1'
     $paths = @($env:UV_TOOL_BIN_DIR)
     if ($Installation) {
+        $qpetHome = Get-QPetSuiteProperty $Installation 'qpetHome'
+        if ($qpetHome) { $env:Q_PET_HOME = $qpetHome }
         foreach ($name in @('uv', 'node', 'dotnet')) {
             $path = Get-QPetSuiteProperty $Installation.paths $name
             if ($path) { $paths += Split-Path -Parent $path }
@@ -225,12 +308,8 @@ function Install-QPetSuiteUv {
 
 function Install-QPetSuiteNode {
     param([string]$Root)
-    $existing = Get-Command node.exe -ErrorAction SilentlyContinue
-    if ($existing) {
-        $version = (& $existing.Source --version | Out-String).Trim()
-        if ($LASTEXITCODE -eq 0 -and $version -match '^v(\d+)\.' -and [int]$Matches[1] -ge 24 -and
-            (Test-Path -LiteralPath (Join-Path (Split-Path $existing.Source) 'npm.cmd'))) { return $existing.Source }
-    }
+    # A private runtime makes a checkout self-contained even if another app
+    # upgrades/removes its globally installed Node later.
     $releases = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing
     $release = @($releases | Where-Object { $_.version -match '^v24\.' -and $_.lts -and 'win-x64-zip' -in $_.files })[0]
     if (!$release) { throw 'No supported Node 24 LTS Windows x64 release was found in official metadata.' }
@@ -257,11 +336,6 @@ function Install-QPetSuiteNode {
 
 function Install-QPetSuiteDotnet {
     param([string]$Root)
-    $existing = Get-Command dotnet.exe -ErrorAction SilentlyContinue
-    if ($existing) {
-        $sdks = & $existing.Source --list-sdks
-        if ($LASTEXITCODE -eq 0 -and @($sdks | Where-Object { $_ -match '^10\.0\.' }).Count -gt 0) { return $existing.Source }
-    }
     $metadata = Invoke-RestMethod -Uri 'https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json' -UseBasicParsing
     $version = $metadata.'latest-sdk'
     $sdk = $null
@@ -452,9 +526,13 @@ function Get-QPetSuiteStatus {
         }
         $items += [pscustomobject]@{ id = $id; label = switch ($id) { 'llbot' { 'LLBot' }; 'astrbot' { 'AstrBot' }; 'maibot' { 'MaiBot' } }
             installed = $installed; running = [bool]$running; port = $port; portListening = [bool]$listening
+            executable = $path; sourceMode = (Get-QPetSuiteProperty $installation 'sourceMode' 'Release')
+            buildId = (Get-QPetSuiteProperty (Get-QPetSuiteProperty $installation 'sourceBuild') 'buildId')
             health = $health; message = $message; url = ('http://127.0.0.1:' + $webPort + '/') }
     }
     return [pscustomobject]@{ schemaVersion = 1; root = $Root; installed = [bool]$installation
+        qpetHome = (Get-QPetSuiteProperty $installation 'qpetHome'); sourceMode = (Get-QPetSuiteProperty $installation 'sourceMode' 'Release')
+        sourceBuild = (Get-QPetSuiteProperty $installation 'sourceBuild')
         components = $items; startup = (Get-QPetSuiteStartup $Root); checkedAt = [DateTime]::UtcNow.ToString('o') }
 }
 

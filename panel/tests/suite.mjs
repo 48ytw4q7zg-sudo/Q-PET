@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseGroups, validateGroupOwnership } from '../www/suite.mjs';
+import { parseGroups, validateGroupOwnership, modelPatch, suitePatch } from '../www/suite.mjs';
 
 test('group input accepts Chinese separators, preserves IDs as strings and removes exact duplicates', () => {
   assert.deepEqual(parseGroups('123456，987654\n123456；12345678901234567890'),
@@ -23,4 +23,52 @@ test('limits match the QQ bridge and reject numeric coercion, commands and Unico
   assert.throws(() => validateGroupOwnership({ qpetGroups: '123456' }), /有效群号/);
   assert.throws(() => validateGroupOwnership({ qpetGroups: Array.from({ length: 33 }, (_, i) => String(10000 + i)) }), /32/);
   assert.equal(validateGroupOwnership({ qpetGroups: ['1', '12345678901234567890'] }), true);
+});
+
+const form = {
+  modelEnabled: true, modelId: 'cn/hy4flash-free', baseUrl: 'https://example.test/openai/v1',
+  apiKey: 'test-key', maxTokens: '4096', agentBackend: 'proxy', mode: 'cooperative',
+  dialogueAgent: 'maibot', toolAgent: 'astrbot', cooperationGroups: '12345，67890',
+  botQQ: '1111', ownerQQ: '2222', qqEnabled: false,
+  llbotWeb: '3080', onebot: '6700', astrbotWeb: '6185', astrbotWs: '6199', maibotWeb: '8001', qpetBridge: '17670', maiBridge: '17671',
+};
+
+test('model discovery and tests preserve full IDs and omit blank secrets', () => {
+  const value = modelPatch({ ...form, apiKey: '' });
+  assert.equal(value.model.id, 'cn/hy4flash-free');
+  assert.equal(value.model.baseUrl, 'https://example.test/openai/v1');
+  assert.equal(Object.hasOwn(value.model, 'apiKey'), false);
+  assert.equal(Object.hasOwn(value.model, 'clearApiKey'), false);
+  assert.equal(modelPatch({ ...form, apiKey: '', clearApiKey: true }).model.clearApiKey, true);
+});
+
+test('desktop cooperative setup does not implicitly enable QQ or require accounts', () => {
+  const value = suitePatch({ ...form, botQQ: '', ownerQQ: '', cooperationGroups: '' });
+  assert.equal(value.cooperation.enabled, true);
+  assert.equal(value.qq.enabled, false);
+  assert.deepEqual(value.cooperation.groups, []);
+  assert.equal(value.cooperation.dialogueAgent, 'maibot');
+  assert.equal(value.cooperation.toolAgent, 'astrbot');
+  assert.equal(value.ports.qpetBridge, 17670);
+  assert.equal(value.ports.maiBridge, 17671);
+});
+
+test('MaiBot and AstrBot use the actual shared API, while Q-PET can select an installed CLI', () => {
+  const mai = suitePatch({ ...form, agentBackend: 'pi' });
+  assert.equal(mai.model.agentBackend, 'proxy');
+  const astr = suitePatch({ ...form, dialogueAgent: 'astrbot', toolAgent: 'disabled', agentBackend: 'codex' });
+  assert.equal(astr.model.agentBackend, 'proxy');
+  assert.equal(astr.cooperation.toolAgent, 'astrbot');
+  const qpet = suitePatch({ ...form, dialogueAgent: 'qpet', agentBackend: 'pi' });
+  assert.equal(qpet.model.agentBackend, 'pi');
+  assert.equal(qpet.cooperation.toolAgent, 'disabled');
+});
+
+test('saved independent routing survives selecting cooperative groups', () => {
+  const value = suitePatch({ ...form, qpetGroups: '12345', astrbotGroups: '67890', maibotGroups: '' });
+  assert.deepEqual(value.cooperation.groups, ['12345', '67890']);
+  assert.deepEqual(value.qq.qpetGroups, ['12345']);
+  assert.deepEqual(value.qq.astrbotGroups, ['67890']);
+  assert.equal(suitePatch({ ...form, mode: 'independent' }).cooperation.enabled, false);
+  assert.equal(suitePatch({ ...form, modelEnabled: false }).cooperation.enabled, false);
 });

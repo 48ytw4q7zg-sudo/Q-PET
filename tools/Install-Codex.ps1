@@ -1,11 +1,14 @@
-[CmdletBinding()]
-param([string]$CubismCore,[switch]$Desktop,[switch]$Standalone,[switch]$StartOnLogin,[string]$QPetHome,
+﻿[CmdletBinding()]
+param([string]$CubismCore,[switch]$Desktop,[switch]$Standalone,[switch]$StartOnLogin,[switch]$NoStart,[string]$QPetHome,
       [ValidateSet('proxy','pi','codex')][string]$Agent)
 $ErrorActionPreference = 'Stop'
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+if ($NoStart -and $StartOnLogin) { throw '-NoStart cannot enable login startup. Apply startup settings after installation.' }
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
 $codex = if(!$Standalone){(Get-Command codex.cmd -ErrorAction Stop).Source}
 $data = if ([string]::IsNullOrWhiteSpace($QPetHome)) { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET' } else { [IO.Path]::GetFullPath($QPetHome) }
+$env:Q_PET_HOME = $data
 $hadSocialSettings=Test-Path -LiteralPath (Join-Path $data 'social\settings.json')
 $restartDesktop=$null
 $desk=Join-Path $data 'desktop'
@@ -29,11 +32,23 @@ $destination = Join-Path ([IO.Path]::GetFullPath($codexRoot)) 'pets\q-pet'
 $ledger = Join-Path $repo 'SHA256SUMS.txt'
 $utf8 = [Text.UTF8Encoding]::new($false)
 
+function Get-QPetResourceDigest([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $item.LinkType -eq 'SymbolicLink') {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = [Text.Encoding]::UTF8.GetBytes([string]@($item.Target)[0])
+            return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant()
+        } finally { $sha.Dispose() }
+    }
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
 foreach ($line in [IO.File]::ReadAllLines($ledger,$utf8)) {
     $digest,$relative = $line -split '  ',2
     $path = [IO.Path]::GetFullPath((Join-Path $repo $relative))
     if (!$path.StartsWith($repo+'\',[StringComparison]::OrdinalIgnoreCase) -or
-        $digest -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $path).Hash -ne $digest) {
+        $digest -notmatch '^[0-9a-f]{64}$' -or (Get-QPetResourceDigest $path) -cne $digest) {
         throw "Resource checksum failed for $relative"
     }
 }
@@ -94,7 +109,11 @@ if (!$hadRegistration -or $oldDll -ne $dll -or $previous.transport.command -ne $
 }
 }
 if($Standalone -or $Desktop -or $StartOnLogin -or (Test-Path -LiteralPath (Join-Path $data 'desktop\runtime.json'))){
-    & (Join-Path $PSScriptRoot 'Install-Desktop.ps1') -Assembly $dll
+    & (Join-Path $PSScriptRoot 'Install-Desktop.ps1') -Assembly $dll -QPetHome $data
+}
+if ($NoStart) {
+    [pscustomobject]@{Pet='Q-PET';PanelAssembly=$dll;PanelUrl=$null;Standalone=[bool]$Standalone;RegisteredWithCodex=(!$Standalone);Started=$false}
+    return
 }
 $panelUrl=(& $dotnet $dll --activate-build).Trim()
 if($LASTEXITCODE -ne 0){throw 'The installed Q-PET build did not become the active server.'}

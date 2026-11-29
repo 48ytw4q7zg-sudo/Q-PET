@@ -29,10 +29,25 @@ try {
     Write-Host 'Complete first-run license/login prompts here if the upstream asks for them.'
     switch ($Component) {
         'llbot' {
-            Set-Location -LiteralPath (Split-Path -Parent $installation.paths.llbot)
-            $child = Start-Process -FilePath $installation.paths.llbot -WorkingDirectory (Get-Location).Path -PassThru
-            $child.WaitForExit()
-            if ($child.ExitCode -ne 0) { throw "LLBot exited with code $($child.ExitCode)." }
+            $node = Get-QPetSuiteProperty $installation.paths 'llbotExecutable'
+            if ($node) {
+                $plugins = $installation.paths.llbotPlugins
+                foreach ($name in @('@luckylillia-dev/plugin-nt-protocol', '@luckylillia-dev/plugin-onebot11')) {
+                    $package = Read-QPetSuiteJson (Join-Path (Join-Path $plugins $name) 'package.json')
+                    if (!$package -or $package.name -cne $name -or
+                        !(Test-Path -LiteralPath (Join-Path (Join-Path $plugins $name) 'lib/index.js') -PathType Leaf)) {
+                        throw ('Missing locally built plugin: ' + $name + '. Rebuild/install the suite; automatic registry substitution is disabled.')
+                    }
+                }
+                Set-Location -LiteralPath $installation.paths.llbotWorkingDirectory
+                Invoke-QPetSuiteNative $node @($installation.paths.llbot, '--instance', 'qpet-suite', '--plugin-dir', $plugins,
+                    '--plugin', '@luckylillia-dev/plugin-nt-protocol', '--plugin', '@luckylillia-dev/plugin-onebot11')
+            } else {
+                Set-Location -LiteralPath (Split-Path -Parent $installation.paths.llbot)
+                $child = Start-Process -FilePath $installation.paths.llbot -WorkingDirectory (Get-Location).Path -PassThru
+                $child.WaitForExit()
+                if ($child.ExitCode -ne 0) { throw "LLBot exited with code $($child.ExitCode)." }
+            }
         }
         'astrbot' {
             Set-Location -LiteralPath $installation.paths.astrbotInstance

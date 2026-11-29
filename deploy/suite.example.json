@@ -15,7 +15,8 @@
     "id": "",
     "apiKey": "",
     "maxTokens": 4096,
-    "allowEmptyApiKey": false
+    "allowEmptyApiKey": false,
+    "agentBackend": "proxy"
   },
   "ports": {
     "llbotWeb": 3080,
@@ -29,6 +30,8 @@
   "onebotToken": "",
   "cooperation": {
     "enabled": false,
+    "dialogueAgent": "maibot",
+    "toolAgent": "astrbot",
     "botQQ": "",
     "ownerQQ": "",
     "groups": [],
@@ -36,6 +39,6 @@
     "astrbotAgentUrl": "http://127.0.0.1:6185/",
     "astrbotApiKey": "",
     "astrbotKeyId": "",
-    "astrbotConfigId": ""
+    "astrbotConfigId": "default"
   }
 }

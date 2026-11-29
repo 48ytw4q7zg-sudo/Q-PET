@@ -613,6 +613,15 @@ class ComponentQueryService:
 
         payload = dict(invocation.arguments)
         context_payload = ComponentQueryService._build_tool_context_payload(context)
+        # Q-PET cooperation tools receive their authority from the Host's real
+        # conversation context, never from model-selected keyword arguments.
+        # Keep this reserved payload separate from the upstream compatibility
+        # fields, whose existing semantics are intentionally unchanged.
+        if invocation.tool_name == "qpet_lookup":
+            payload["_qpet_context"] = {
+                **context_payload,
+                "call_id": invocation.call_id,
+            }
         for key, value in context_payload.items():
             if key not in payload or not payload.get(key):
                 payload[key] = value

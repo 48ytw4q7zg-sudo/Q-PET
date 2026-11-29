@@ -88,6 +88,8 @@ internal static class SuiteChecks
             });
         });
         server.MapGet("/v1/models", () => Results.Json(new { data = new[] { new { id = "cn/hy4flash-free" } } }));
+        server.MapGet("/redirect/models", () => Results.Redirect("/v1/models"));
+        server.MapGet("/invalid/models", () => Results.Json(new[] { "unexpected-array" }));
         await server.StartAsync();
         try
         {
@@ -129,7 +131,60 @@ internal static class SuiteChecks
             File.WriteAllText(configFile, fixture.ToJsonString());
             var rejected = false;
             try { LocalModel.SuiteModel(configFile); } catch (InvalidDataException) { rejected = true; }
-            check(rejected, "suite model binding rejects non-loopback endpoints");
+            check(rejected, "remote suite model endpoints cannot inherit the loopback empty-key exemption");
+            fixture["model"]!["apiKey"] = "remote-model-key-fixture";
+            fixture["model"]!["baseUrl"] = "https://example.com/openai/v1";
+            File.WriteAllText(configFile, fixture.ToJsonString());
+            check(LocalModel.SuiteModel(configFile).BaseUrl == "https://example.com/openai/v1" &&
+                !LocalModel.SuiteUri("http://example.com/v1", out _) &&
+                !LocalModel.SuiteUri("https://user:secret@example.com/v1", out _) &&
+                !LocalModel.SuiteUri("https://example.com/v1?key=secret", out _),
+                "explicit suite HTTPS supports provider-specific roots while refusing remote cleartext and URL credentials");
+
+            var modelSuite = Path.Combine(directory, "api-onboarding");
+            Directory.CreateDirectory(Path.Combine(modelSuite, "config"));
+            fixture["model"]!["baseUrl"] = address + "/v1";
+            fixture["model"]!["id"] = "cn/hy4flash-free";
+            fixture["model"]!["apiKey"] = "private-model-key-fixture";
+            fixture["model"]!["agentBackend"] = "proxy";
+            File.WriteAllText(Path.Combine(modelSuite, "config", "suite.json"), fixture.ToJsonString());
+            Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", modelSuite);
+            try
+            {
+                var manager = new CompanionSuite(directory);
+                var emptyPatch = JsonSerializer.SerializeToElement(new { model = new { apiKey = "" } }, json);
+                var discoveredModel = JsonSerializer.SerializeToElement(await manager.GetModelsAsync(emptyPatch, deadline.Token), json);
+                check(discoveredModel.GetProperty("models")[0].GetString() == "cn/hy4flash-free" &&
+                    !discoveredModel.GetRawText().Contains("private-model-key-fixture"),
+                    "unified onboarding discovers actual API models without saving or echoing the credential");
+                var testedModel = JsonSerializer.SerializeToElement(await manager.TestModelAsync(emptyPatch, deadline.Token), json);
+                check(testedModel.GetProperty("ok").GetBoolean() && testedModel.GetProperty("model").GetString() == "cn/hy4flash-free" &&
+                    calls.TryDequeue(out var tested) && tested.Model == "cn/hy4flash-free" && tested.Auth == "Bearer private-model-key-fixture",
+                    "unified model test performs a real request with the selected full model and saved key");
+                var switchedWithoutKey = JsonSerializer.SerializeToElement(new { model = new { baseUrl = "https://different.example.test/v1" } }, json);
+                rejected = false;
+                try { manager.ModelSettings(switchedWithoutKey); } catch (ArgumentException) { rejected = true; }
+                check(rejected, "changing provider authority cannot silently send an existing key to another service");
+                var customRoot = manager.ModelSettings(JsonSerializer.SerializeToElement(new { model = new { baseUrl = "https://example.test/custom/api", apiKey = "replacement-key" } }, json));
+                check(customRoot.BaseUrl == "https://example.test/custom/api" && customRoot.Id == "cn/hy4flash-free",
+                    "onboarding retains a custom OpenAI-compatible API root and full model namespace");
+                var wrongRoot = JsonSerializer.SerializeToElement(new { model = new { baseUrl = address + "/v1/chat/completions" } }, json);
+                rejected = false;
+                try { manager.ModelSettings(wrongRoot); } catch (ArgumentException) { rejected = true; }
+                check(rejected, "onboarding catches a pasted completion endpoint before attempting /chat/completions twice");
+                var malformedBudget = JsonSerializer.SerializeToElement(new { model = new { maxTokens = "not-a-number" } }, json);
+                rejected = false;
+                try { manager.ModelSettings(malformedBudget); } catch (ArgumentException) { rejected = true; }
+                check(rejected, "onboarding rejects malformed field types without leaking a private configuration exception");
+                foreach (var endpoint in new[] { "/redirect", "/invalid" })
+                {
+                    rejected = false;
+                    try { await manager.GetModelsAsync(JsonSerializer.SerializeToElement(new { model = new { baseUrl = address + endpoint } }, json), deadline.Token); }
+                    catch (SuiteOperationException) { rejected = true; }
+                    check(rejected, "model discovery does not follow credential-bearing redirects or accept malformed catalogs");
+                }
+            }
+            finally { Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", previousSuiteRoot); }
 
             fixture["model"]!["enabled"] = false;
             fixture["qq"]!["enabled"] = false;

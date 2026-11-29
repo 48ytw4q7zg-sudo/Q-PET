@@ -152,6 +152,24 @@ internal static class Program
         var sessions = Environment.GetEnvironmentVariable("Q_PET_SESSIONS_DIR") ?? Path.Combine(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"), "sessions");
         await using var service = new PanelService(DataDirectory, sessions, models);
         var suite = new CompanionSuite(DataDirectory);
+        CooperationHost? bridgeHost=null;
+        string? bridgeError=null;
+        var bridgeRetry=DateTimeOffset.MinValue;
+        async Task SyncBridgeAsync(CancellationToken token)
+        {
+            var desired=service.Social.Cooperation.Enabled?service.Social.CooperationPort:0;
+            if(bridgeHost is not null&&bridgeHost.Port==desired)return;
+            if(bridgeHost is not null){await bridgeHost.DisposeAsync();bridgeHost=null;}
+            if(desired==0){bridgeError=null;return;}
+            if(DateTimeOffset.UtcNow<bridgeRetry)return;
+            var candidate=new CooperationHost(service.Social.Cooperation);
+            try{await candidate.StartAsync(desired,token);bridgeHost=candidate;bridgeError=null;}
+            catch(Exception error)when(error is IOException or InvalidOperationException or System.Net.Sockets.SocketException){
+                await candidate.DisposeAsync();
+                bridgeError=$"协作端口 {desired} 未能监听，请关闭占用此端口的旧实例或在统一配置修改端口。";
+                bridgeRetry=DateTimeOffset.UtcNow.AddSeconds(10);
+            }
+        }
         var lastRequest = Stopwatch.GetTimestamp();
         app.Use(async (context, next) =>
         {
@@ -160,10 +178,9 @@ internal static class Program
             if (context.Connection.RemoteIpAddress is not { } remote || !IPAddress.IsLoopback(remote) || req.Host.Value != address)
             { context.Response.StatusCode = 403; return; }
             var origin = req.Headers.Origin.ToString(); var site = req.Headers["Sec-Fetch-Site"].ToString();
-            var internalBridge = req.Path.StartsWithSegments("/bridge/v1") && req.Headers["X-Q-Pet-Bridge"] == "companion";
             bool page = req.Path == "/" && req.Method == "GET";
-            if (!internalBridge && ((origin.Length > 0 && origin != "http://" + address) || (!page && site is "cross-site" or "same-site") ||
-               (req.Method == "POST" && (origin != "http://" + address || req.Headers["X-Q-Pet"] != "panel" || !req.HasJsonContentType()))))
+            if ((origin.Length > 0 && origin != "http://" + address) || (!page && site is "cross-site" or "same-site") ||
+               (req.Method == "POST" && (origin != "http://" + address || req.Headers["X-Q-Pet"] != "panel" || !req.HasJsonContentType())))
             { context.Response.StatusCode = 403; return; }
             Interlocked.Exchange(ref lastRequest, Stopwatch.GetTimestamp());
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
@@ -179,6 +196,17 @@ internal static class Program
         });
         app.MapGet("/api/state", async (CancellationToken ct) => Results.Json(await service.ReadAsync(ct), Json));
         app.MapGet("/api/suite", async (CancellationToken ct) => Results.Json(await suite.StateAsync(ct), Json));
+        app.MapGet("/api/cooperation",()=>Results.Json(new{
+            runtime=service.Social.Cooperation.Snapshot,tasks=service.Social.Cooperation.RecentTasks,
+            host=new{running=bridgeHost is not null,port=bridgeHost?.Port,error=bridgeError}},Json));
+        app.MapPost("/api/suite/models",async(HttpRequest request,CancellationToken ct)=>{
+            using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
+            return Results.Json(await suite.GetModelsAsync(doc.RootElement,ct),Json);
+        });
+        app.MapPost("/api/suite/model-test",async(HttpRequest request,CancellationToken ct)=>{
+            using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
+            return Results.Json(await suite.TestModelAsync(doc.RootElement,ct),Json);
+        });
         app.MapPost("/api/suite/action", async (HttpRequest request, CancellationToken ct) =>
         {
             using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
@@ -232,7 +260,6 @@ internal static class Program
         app.MapPost("/api/providers/clear",()=>Results.Json(service.Social.ClearProviders(),Json));
         app.MapPost("/api/providers/select",(ProviderChoice p)=>Results.Json(service.Social.SelectProvider(p.Key),Json));
         app.MapPost("/api/providers/test",async(ModelChoice m,CancellationToken ct)=>Results.Json(await service.Social.TestProviderAsync(m.Model,ct),Json));
-        new CooperationHost(new CompanionOrchestrator()).Map(app);
         app.MapGet("/api/startup",()=>Results.Json(LoginStartup.State(),Json));
         app.MapPost("/api/startup",async(HttpRequest req,CancellationToken ct)=>{
             using var doc=await JsonDocument.ParseAsync(req.Body,cancellationToken:ct);
@@ -322,17 +349,19 @@ internal static class Program
         var announcement = AnnounceAsync(url, app.Lifetime);
         try
         {
+            await SyncBridgeAsync(ct);
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
             while (await timer.WaitForNextTickAsync(ct))
             {
                 if (!service.Social.RequiresResidency && Stopwatch.GetElapsedTime(Interlocked.Read(ref lastRequest)) > TimeSpan.FromMinutes(15)) break;
                 models.Refresh(); await service.TickAsync(ct);
                 await service.Social.TickAsync(DateTimeOffset.UtcNow,ct);
+                await SyncBridgeAsync(ct);
                 if (announcement.IsFaulted) await announcement;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        finally { await app.StopAsync(); try { await announcement; } catch (OperationCanceledException) when (ct.IsCancellationRequested) { } }
+        finally { if(bridgeHost is not null)await bridgeHost.DisposeAsync();await app.StopAsync(); try { await announcement; } catch (OperationCanceledException) when (ct.IsCancellationRequested) { } }
     }
 
     private static async Task McpAsync()

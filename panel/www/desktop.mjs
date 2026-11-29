@@ -85,6 +85,12 @@ function applySnapshot(snap) {
     else addHistory('pet', snap.feedback.trim());
   }
   if (snap.gesture) { try { stage.play(snap.gesture); } catch (e) { console.warn('gesture failed', e); } }
+  if(snap.socialAction?.id&&snap.socialAction.id!==state.lastActionId){
+    state.lastActionId=snap.socialAction.id;
+    if(Date.now()-Date.parse(snap.socialAction.at)<30000&&!snap.settings?.reducedMotion){
+      try{stage.play(snap.socialAction.gesture);}catch(error){console.warn('companion action failed',error);}
+    }
+  }
 
   const parts = [];
   if (snap.builtInModel && snap.settings?.renderer==='live2d') parts.push('Q-PET · Live2D');
@@ -136,6 +142,7 @@ async function pollBubble() {
     }
     if (typeof b.text !== 'string' || !b.text.trim() || !Number.isFinite(Date.parse(b.at)) || Date.now()-Date.parse(b.at)>120000) return;
     setLine('miniText', b.text.trim());
+    addHistory('pet',b.text.trim());
     $('miniBubble').hidden = false;
     if(document.visibilityState==='visible'&&state.snapshot?.settings?.idleGestures&&!state.snapshot?.settings?.reducedMotion){
       try{stage.play('stretch');}catch(error){console.warn('bubble gesture failed',error);}

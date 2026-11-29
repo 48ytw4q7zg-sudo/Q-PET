@@ -1,0 +1,221 @@
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Get-QPetSuiteNpmCli {
+    param([string]$Node)
+    $directory = Split-Path -Parent $Node
+    foreach ($relative in @('node_modules/npm/bin/npm-cli.js', '../lib/node_modules/npm/bin/npm-cli.js')) {
+        $candidate = [IO.Path]::GetFullPath((Join-Path $directory $relative))
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    throw 'The managed Node installation is missing npm.'
+}
+
+function Install-QPetSuiteBuildTool {
+    param([string]$Root, [string]$Name, $Spec, [string]$Python)
+    $target = Join-Path $Root ('runtime/build-tools/' + $Name + '/' + $Spec.version)
+    $entry = Join-Path $target $Spec.entryPoint
+    if (Test-Path -LiteralPath $entry -PathType Leaf) { return $entry }
+    $artifact = $Spec.artifact
+    $algorithm = Get-QPetSuiteProperty $artifact 'algorithm' 'SHA256'
+    $digest = Get-QPetSuiteProperty $artifact 'sha256'
+    if ($algorithm -eq 'SHA512') { $digest = $artifact.sha512 }
+    $archive = Get-QPetSuiteDownload $Root $artifact.url $artifact.filename $digest $algorithm
+    $stage = Join-Path $Root ('cache/tool-' + [guid]::NewGuid().ToString('N'))
+    try {
+        if ($artifact.kind -eq 'zip') { Expand-QPetSuiteZip $archive $stage }
+        else { Invoke-QPetSuiteNative $Python @((Join-Path $PSScriptRoot 'extract_archive.py'), $archive, $stage) | Out-Host }
+        $source = Join-Path $stage $Spec.archiveRoot
+        if (!(Test-Path -LiteralPath (Join-Path $source $Spec.entryPoint) -PathType Leaf)) { throw "Missing $Name entry point in its pinned archive." }
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+        if (Test-Path -LiteralPath $target) { throw "Incomplete managed build tool: $target" }
+        [IO.Directory]::Move($source, $target)
+    } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } }
+    return $entry
+}
+
+function Invoke-QPetSuiteBuildStep {
+    param([string]$Directory, [string]$Executable, [string[]]$Arguments)
+    Push-Location -LiteralPath $Directory
+    try { Invoke-QPetSuiteNative $Executable $Arguments | Out-Host }
+    finally { Pop-Location }
+}
+
+function Copy-QPetSuiteBuildTree {
+    param([string]$Source, [string]$Destination)
+    if (!(Test-Path -LiteralPath $Source -PathType Container)) { throw "Missing build output: $Source" }
+    [void][IO.Directory]::CreateDirectory($Destination)
+    Get-ChildItem -LiteralPath $Source -Force | Copy-Item -Destination $Destination -Recurse -Force
+}
+
+function Install-QPetSuitePluginDependencies {
+    param([string]$PackageRoot, [string]$Node, [string]$Npm)
+    $package = Read-QPetSuiteJson (Join-Path $PackageRoot 'package.json')
+    # These must resolve to the host's actual singleton objects. A second Cordis
+    # or SDK copy breaks service injection even when the versions are equal.
+    $shared = @('@luckylillia-dev/plugin-sdk', '@luckylillia/plugin-sdk', 'cordis', 'cosmokit', 'schemastery',
+        '@standard-schema/spec', '@satorijs/element', '@satorijs/protocol')
+    $dependencies = @{}; $optional = @{}
+    foreach ($section in @('dependencies', 'optionalDependencies')) {
+        $values = Get-QPetSuiteProperty $package $section
+        if ($values) {
+            foreach ($property in $values.PSObject.Properties) {
+                if ($property.Name -in $shared) { continue }
+                if ($section -eq 'dependencies') { $dependencies[$property.Name] = $property.Value }
+                else { $optional[$property.Name] = $property.Value }
+            }
+        }
+    }
+    if ($dependencies.Count -eq 0 -and $optional.Count -eq 0) { return }
+    $stage = Join-Path (Split-Path -Parent $PackageRoot) ('dependencies-' + [guid]::NewGuid().ToString('N'))
+    try {
+        Write-QPetSuiteJson (Join-Path $stage 'package.json') @{
+            name = 'qpet-runtime-dependencies'; version = '1.0.0'; private = $true
+            dependencies = $dependencies; optionalDependencies = $optional
+        }
+        Invoke-QPetSuiteBuildStep $stage $Node @($Npm, 'install', '--omit=dev', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--no-fund')
+        $modules = Join-Path $stage 'node_modules'
+        if (Test-Path -LiteralPath $modules) {
+            # Package executables are not used by the plugin loader. Removing
+            # .bin also keeps these portable runtime artifacts free of links.
+            $bins = Join-Path $modules '.bin'
+            if (Test-Path -LiteralPath $bins) { Remove-Item -LiteralPath $bins -Recurse -Force }
+            [IO.Directory]::Move($modules, (Join-Path $PackageRoot 'node_modules'))
+        }
+    } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } }
+}
+
+function Build-QPetSuiteSources {
+    param([string]$Root, [string]$Repository, $Paths, $Manifest, [switch]$Force)
+    $helper = Join-Path $PSScriptRoot 'source_build.py'
+    $python = $Paths.python; $node = $Paths.node; $uv = $Paths.uv
+    $npm = Get-QPetSuiteNpmCli $node
+    $description = Invoke-QPetSuiteNative $python @($helper, 'plan', $Repository) | Out-String | ConvertFrom-Json
+    $buildRoot = Join-Path $Repository ('.runtime/build/vendor-' + $description.buildId.Substring(0, 20))
+    $resultFile = Join-Path $buildRoot 'build.json'
+    $artifacts = Join-Path $buildRoot 'artifacts'
+    $checksums = Join-Path $buildRoot 'artifacts.sha256.json'
+    $previous = Read-QPetSuiteJson $resultFile
+    if (!$Force -and $previous -and $previous.buildId -ceq $description.buildId) {
+        Invoke-QPetSuiteNative $python @($helper, 'verify', $artifacts, $checksums) | Out-Host
+        Write-Host ('Using verified source build ' + $description.buildId.Substring(0, 20))
+        return $previous
+    }
+    if (Test-Path -LiteralPath $buildRoot) {
+        # This location is derived from a SHA-256 below the ignored build tree;
+        # instances, user settings and vendor sources are never removed here.
+        Remove-Item -LiteralPath $buildRoot -Recurse -Force
+    }
+    [void][IO.Directory]::CreateDirectory($buildRoot)
+    $source = Join-Path $buildRoot 'src'
+    Invoke-QPetSuiteNative $python @($helper, 'stage', $Repository, $source) | Out-Host
+    Write-QPetSuiteJson (Join-Path $buildRoot 'sources.json') $description
+    $yarn = Install-QPetSuiteBuildTool $Root 'yarn' $Manifest.bootstrap.yarn $python
+    $pnpm = Install-QPetSuiteBuildTool $Root 'pnpm' $Manifest.bootstrap.pnpm $python
+    $bun = Get-QPetSuiteProperty $Paths 'bun'
+    if (!$bun) { $bun = Install-QPetSuiteBuildTool $Root 'bun' $Manifest.bootstrap.bun $python }
+    $env:PATH = (Split-Path -Parent $bun) + [IO.Path]::PathSeparator + $env:PATH
+    $savedElectronSkip = $env:ELECTRON_SKIP_BINARY_DOWNLOAD
+    $savedDashboardBuild = $env:ASTRBOT_BUILD_DASHBOARD
+    $env:ELECTRON_SKIP_BINARY_DOWNLOAD = '1'
+    $env:ASTRBOT_BUILD_DASHBOARD = '0'
+    try {
+        $coreSource = Join-Path $source 'llbot-core'
+        Write-Host 'Building vendored LLBot core and WebUI...'
+        Invoke-QPetSuiteBuildStep $coreSource $node @($yarn, 'install', '--no-immutable')
+        Invoke-QPetSuiteBuildStep $coreSource $node @($yarn, 'build')
+        Invoke-QPetSuiteBuildStep $coreSource $node @($yarn, 'build-webui')
+        $core = Join-Path $artifacts 'llbot'
+        Copy-QPetSuiteBuildTree (Join-Path $coreSource 'dist') $core
+        foreach ($required in @('llbot.js', 'llbot-manager.js', 'llbot-core.js', 'webui/index.html', 'node_modules/@luckylillia-dev/plugin-sdk/package.json')) {
+            if (!(Test-Path -LiteralPath (Join-Path $core $required) -PathType Leaf)) { throw "LLBot source build lacks $required" }
+        }
+        Copy-Item -LiteralPath (Join-Path $coreSource 'LICENSE') -Destination (Join-Path $core 'LICENSE')
+
+        Write-Host 'Restoring the verified NTQQ native bundle and building both local plugins...'
+        $ntqqSource = Join-Path $source 'llbot-ntqq'
+        $ntqqSpec = $Manifest.components.ntqq
+        $nativeArchive = Get-QPetSuiteDownload $Root $ntqqSpec.artifact.url $ntqqSpec.artifact.filename $ntqqSpec.artifact.sha256
+        $nativeStage = Join-Path $buildRoot 'native-release'
+        Invoke-QPetSuiteNative $python @((Join-Path $PSScriptRoot 'extract_archive.py'), $nativeArchive, $nativeStage) | Out-Host
+        Copy-QPetSuiteBuildTree (Join-Path $nativeStage 'package/native/production') (Join-Path $ntqqSource 'native/production')
+        Invoke-QPetSuiteBuildStep $ntqqSource $node @($npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund')
+        Invoke-QPetSuiteBuildStep $ntqqSource $node @($npm, 'run', 'check')
+        Invoke-QPetSuiteBuildStep $ntqqSource $node @($npm, 'run', 'build')
+        $onebotSource = Join-Path $source 'llbot-onebot11'
+        Invoke-QPetSuiteBuildStep $onebotSource $node @($npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund')
+        $registryNtqq = Join-Path $onebotSource 'node_modules/@luckylillia-dev/plugin-nt-protocol'
+        if (Test-Path -LiteralPath $registryNtqq) { Remove-Item -LiteralPath $registryNtqq -Recurse -Force }
+        Invoke-QPetSuiteBuildStep $onebotSource $node @('scripts/use-ntqq.mjs', $ntqqSource)
+        Invoke-QPetSuiteBuildStep $onebotSource $node @($npm, 'run', 'check')
+        Invoke-QPetSuiteBuildStep $onebotSource $node @($npm, 'run', 'build')
+        $plugins = Join-Path $core 'data/plugins'
+        foreach ($pair in @(@('ntqq', $ntqqSource), @('onebot11', $onebotSource))) {
+            $spec = Get-QPetSuiteProperty $Manifest.components $pair[0]
+            $plugin = Join-Path $plugins $spec.pluginDirectory
+            [void][IO.Directory]::CreateDirectory($plugin)
+            foreach ($name in @('package.json', 'README.md', 'LICENSE')) {
+                Copy-Item -LiteralPath (Join-Path $pair[1] $name) -Destination (Join-Path $plugin $name)
+            }
+            Copy-QPetSuiteBuildTree (Join-Path $pair[1] 'lib') (Join-Path $plugin 'lib')
+            if ($pair[0] -eq 'ntqq') {
+                Copy-QPetSuiteBuildTree (Join-Path $pair[1] 'assets') (Join-Path $plugin 'assets')
+                Copy-QPetSuiteBuildTree (Join-Path $pair[1] 'native/production') (Join-Path $plugin 'native/production')
+            }
+            Install-QPetSuitePluginDependencies $plugin $node $npm
+        }
+
+        Write-Host 'Building vendored AstrBot dashboard and local wheel...'
+        $astrSource = Join-Path $source 'astrbot'
+        $astrDashboard = Join-Path $astrSource 'dashboard'
+        Invoke-QPetSuiteBuildStep $astrDashboard $node @($pnpm, 'install', '--frozen-lockfile', '--store-dir', (Join-Path $Root 'cache/pnpm-store'))
+        Invoke-QPetSuiteBuildStep $astrDashboard $node @($pnpm, 'run', 'build')
+        $versionFile = Join-Path $astrDashboard 'dist/assets/version'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $versionFile))
+        [IO.File]::WriteAllText($versionFile, ('v' + $Manifest.components.astrbot.version + "`n"), [Text.UTF8Encoding]::new($false))
+        Copy-QPetSuiteBuildTree (Join-Path $astrDashboard 'dist') (Join-Path $astrSource 'astrbot/dashboard/dist')
+        $wheels = Join-Path $artifacts 'wheels'
+        Invoke-QPetSuiteBuildStep $astrSource $uv @('build', '--python', '3.12', '--wheel', '--out-dir', $wheels, $astrSource)
+        $astrWheel = Join-Path $wheels ('astrbot-' + $Manifest.components.astrbot.version + '-py3-none-any.whl')
+        Invoke-QPetSuiteNative $python @($helper, 'wheel', $astrWheel, '--package', 'astrbot') | Out-Host
+
+        Write-Host 'Building vendored MaiBot dashboard and local wheels...'
+        $maiSource = Join-Path $source 'maibot'
+        $maiDashboard = Join-Path $maiSource 'dashboard'
+        if ($env:GITHUB_ACTIONS -eq 'true') {
+            # Match the pinned upstream CI transport policy. Package versions
+            # and integrity hashes stay unchanged; only mirror URLs change.
+            $bunLock = Join-Path $maiDashboard 'bun.lock'
+            $lockText = [IO.File]::ReadAllText($bunLock).Replace('https://mirrors.cloud.tencent.com/npm/', 'https://registry.npmjs.org/').Replace('https://registry.npmmirror.com/', 'https://registry.npmjs.org/')
+            [IO.File]::WriteAllText($bunLock, $lockText, [Text.UTF8Encoding]::new($false))
+        }
+        Invoke-QPetSuiteBuildStep $maiDashboard $bun @('install', '--frozen-lockfile')
+        Invoke-QPetSuiteBuildStep $maiDashboard $bun @('run', 'build')
+        $dashboardPackage = Join-Path $buildRoot 'maibot-dashboard-package'
+        Invoke-QPetSuiteNative $python @($helper, 'dashboard', $maiSource, $dashboardPackage) | Out-Host
+        Invoke-QPetSuiteBuildStep $dashboardPackage $uv @('build', '--python', '3.13', '--wheel', '--out-dir', $wheels, $dashboardPackage)
+        Invoke-QPetSuiteBuildStep $maiSource $uv @('build', '--python', '3.13', '--wheel', '--out-dir', $wheels, $maiSource)
+        $maiWheel = Join-Path $wheels ('maibot-' + $Manifest.components.maibot.version + '-py3-none-any.whl')
+        $dashboardVersion = (Read-QPetSuiteJson (Join-Path $maiDashboard 'package.json')).version
+        $dashboardWheel = Join-Path $wheels ('maibot_dashboard-' + $dashboardVersion + '-py3-none-any.whl')
+        Invoke-QPetSuiteNative $python @($helper, 'wheel', $maiWheel, '--package', 'src') | Out-Host
+        Invoke-QPetSuiteNative $python @($helper, 'wheel', $dashboardWheel, '--package', 'maibot_dashboard', '--dashboard') | Out-Host
+        Copy-QPetSuiteBuildTree (Join-Path $source 'maibot-onebot') (Join-Path $artifacts 'maibot-onebot')
+        Invoke-QPetSuiteNative $python @($helper, 'manifest', $artifacts, $checksums) | Out-Host
+        $build = [ordered]@{
+            schemaVersion = 1; sourceMode = 'Vendor'; buildId = $description.buildId; sources = $description.sources
+            createdAt = [DateTime]::UtcNow.ToString('o'); artifactDirectory = $artifacts; checksums = $checksums
+            artifacts = @{ llbot = $core; astrbotWheel = $astrWheel; maibotWheel = $maiWheel; maibotDashboardWheel = $dashboardWheel
+                maiOneBot = (Join-Path $artifacts 'maibot-onebot') }
+            toolVersions = @{ node = (& $node --version | Out-String).Trim(); uv = (& $uv --version | Out-String).Trim()
+                yarn = $Manifest.bootstrap.yarn.version; pnpm = $Manifest.bootstrap.pnpm.version; bun = (& $bun --version | Out-String).Trim() }
+        }
+        Write-QPetSuiteJson $resultFile $build
+        return [pscustomobject]$build
+    } finally {
+        $env:ELECTRON_SKIP_BINARY_DOWNLOAD = $savedElectronSkip
+        $env:ASTRBOT_BUILD_DASHBOARD = $savedDashboardBuild
+    }
+}
+
+Export-ModuleMember -Function '*-QPetSuite*'

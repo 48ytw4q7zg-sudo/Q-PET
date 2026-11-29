@@ -349,6 +349,8 @@ class RuntimeCoreCapabilityMixin:
             chat_session = chat_manager.get_existing_session_by_session_id(stream_id)
             if chat_session is None:
                 return {"success": False, "error": f"未找到已存在的聊天流: {stream_id}"}
+            if chat_session.scope == "qpet-cooperation" and plugin_id != "qpet.cooperation-bridge":
+                return {"success": False, "error": "Q-PET 协作会话的主动发言由 Q-PET 统一调度。", "error_code": "qpet_scheduler_required"}
 
             runtime = await heartflow_manager.get_or_create_heartflow_chat(stream_id)
             result = await runtime.enqueue_proactive_task(
