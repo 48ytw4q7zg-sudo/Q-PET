@@ -5,6 +5,7 @@ No QQ, provider, or upstream program is started by these tests.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import datetime as dt
 import importlib.util
 import json
@@ -329,7 +330,7 @@ class SuiteConfigTests(unittest.TestCase):
         self.assertEqual(desktop["private"]["allow_ids"], ["desktop"])
         self.assertEqual(desktop["group"]["allow_ids"], [])
         config = self.read_json("config/suite.json")
-        with sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db") as db:
+        with closing(sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db")) as db, db:
             row = db.execute("SELECT key_hash,scopes,created_by FROM api_keys WHERE key_id=?", (config["cooperation"]["astrbotKeyId"],)).fetchone()
         expected = hashlib.pbkdf2_hmac("sha256", config["cooperation"]["astrbotApiKey"].encode(), b"astrbot_api_key", 100_000).hex()
         self.assertEqual(row, (expected, '["chat"]', suite.INSTANCE))
@@ -362,8 +363,34 @@ class SuiteConfigTests(unittest.TestCase):
         self.assertEqual(before["astrbotApiKey"], after["astrbotApiKey"])
         self.assertEqual(before["astrbotKeyId"], after["astrbotKeyId"])
         self.assertEqual(after["astrbotAgentUrl"], "http://127.0.0.1:16185/")
-        with sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db") as db:
+        with closing(sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db")) as db, db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM api_keys").fetchone()[0], 1)
+
+    def test_sqlite_connections_close_after_success_early_return_and_conflict(self):
+        connections = []
+        connect = sqlite3.connect
+
+        def record_connection(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connections.append(connection)
+            self.addCleanup(connection.close)
+            return connection
+
+        with patch.object(suite.sqlite3, "connect", side_effect=record_connection):
+            self.initialize()
+            files = suite.Files(self.root)
+            self.assertIsNone(suite.astrbot_persona(files, "absent-persona"))
+            conflict = self.read_json("config/suite.json")
+            conflict["cooperation"]["astrbotApiKey"] += "-conflict"
+            with self.assertRaises(suite.ConfigError):
+                suite.provision_astrbot_key(files, conflict)
+
+        # Retain every connection object so GC cannot mask an open handle.
+        # This verifies the Windows file-lock regression on every platform.
+        self.assertGreaterEqual(len(connections), 3)
+        for connection in connections:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                connection.execute("SELECT 1")
 
     def test_source_build_llbot_keeps_mutable_data_out_of_versioned_artifacts(self):
         self.write_json("state/install.json", {"sourceMode": "Vendor", "paths": {"llbotWorkingDirectory": str(self.root / "instances/llbot")}})
@@ -406,7 +433,7 @@ class SuiteConfigTests(unittest.TestCase):
         self.assertEqual(current["personality"]["reply_style"], expected["voice"])
         astr = self.read_json("instances/astrbot/data/cmd_config.json")
         self.assertEqual(astr["agent_runner"]["config"]["persona"]["persona_id"], suite.ASTR_PERSONA)
-        with sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db") as db:
+        with closing(sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db")) as db, db:
             self.assertEqual(db.execute("SELECT system_prompt FROM personas WHERE persona_id=?", (suite.ASTR_PERSONA,)).fetchone()[0], expected["prompt"])
             db.execute("UPDATE personas SET system_prompt=? WHERE persona_id=?", ("用户编辑的 AstrBot 人设", suite.ASTR_PERSONA))
         current["bot"]["nickname"] = "用户的桌宠"
@@ -416,7 +443,7 @@ class SuiteConfigTests(unittest.TestCase):
         current = self.read_toml("instances/maibot/config/bot_config.toml")
         self.assertEqual(current["bot"]["nickname"], "用户的桌宠")
         self.assertEqual(current["personality"]["personality"], "用户编辑的 MaiBot 人设")
-        with sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db") as db:
+        with closing(sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db")) as db, db:
             self.assertEqual(db.execute("SELECT system_prompt FROM personas WHERE persona_id=?", (suite.ASTR_PERSONA,)).fetchone()[0], "用户编辑的 AstrBot 人设")
         self.assertEqual(self.read_json("state/persona.json")["fingerprint"], expected["fingerprint"])
 

@@ -8,6 +8,7 @@ Never put credentials in command-line arguments; use ``apply --stdin``.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import copy
 import datetime as dt
 import hashlib
@@ -572,7 +573,7 @@ def astrbot_persona(files: Files, identifier: str) -> str | None:
     if not path.exists():
         return None
     try:
-        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5) as database:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as database:
             if not database.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personas'").fetchone():
                 return None
             row = database.execute("SELECT system_prompt FROM personas WHERE persona_id=?", (identifier,)).fetchone()
@@ -740,7 +741,10 @@ def provision_astrbot_key(files: Files, config: dict) -> None:
     key_hash = hashlib.pbkdf2_hmac("sha256", value["astrbotApiKey"].encode(), b"astrbot_api_key", 100_000).hex()
     now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).isoformat(" ")
     try:
-        with sqlite3.connect(path, timeout=5) as database:
+        # sqlite3's own context manager commits/rolls back but does not close
+        # the connection. Close it after the transaction so Windows can reopen
+        # or replace the database immediately, including on error paths.
+        with closing(sqlite3.connect(path, timeout=5)) as database, database:
             database.execute("""CREATE TABLE IF NOT EXISTS api_keys (
                 created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL,
                 inner_id INTEGER PRIMARY KEY AUTOINCREMENT, key_id VARCHAR(36) NOT NULL UNIQUE,

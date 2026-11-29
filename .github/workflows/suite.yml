@@ -86,7 +86,6 @@ jobs:
         run: ./tools/tests/suite-installer.tests.ps1 -WindowsLifecycle
   source-install:
     name: Build and install the complete Windows source suite
-    needs: check
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
