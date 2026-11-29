@@ -23,7 +23,7 @@ Q-PET 是 Windows 上的蓝发小鲸鱼桌宠。在你切换窗口时，她会�
 
 ## 二、首次安装
 
-使用有仓库访问权限的 GitHub 账号，点上方「下载主分支源码」，解压，在含有 `README.md` 和 `tools` 的目录打开 PowerShell。已使用 GitHub CLI 登录的用户也可以直接克隆仓库。首次在 Windows 上从零安装、配置 OpenQQ、CLIProxyAPI 和 CC Switch，检查 OpenQQ 启动前状态，或设置登录自启动，见 [Windows 从零安装与真机配置步骤](INSTALL-WINDOWS.md)。
+使用有仓库访问权限的 GitHub 账号，点上方「下载主分支源码」，解压，在含有 `README.md` 和 `tools` 的目录打开 PowerShell。已使用 GitHub CLI 登录的用户也可以直接克隆仓库。首次在 Windows 上从零安装、配置 OpenQQ、CLIProxyAPI 和 CC Switch，检查 OpenQQ 启动前状态和运行状态，或设置登录自启动，见 [Windows 从零安装与真机配置步骤](INSTALL-WINDOWS.md)。
 
 ```powershell
 gh repo clone 48ytw4q7zg-sudo/Q-PET
