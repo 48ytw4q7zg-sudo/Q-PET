@@ -1,12 +1,12 @@
 # Q-PET Windows 完整安装（按本机现状核对）
 
-这份指南以**当前本地文件**为准，补齐“点什么、复制哪一层、PowerShell 在哪里打开、配置怎么生成、CC Switch 字段怎么填”。代码基线是 `0992087`，后续新增的 Windows 文档和脚本会单独提交。系统假设是 Windows 10/11 64 位；本机已安装或已部署的软件不要重复安装，也不要覆盖已有配置。
+这份指南以**当前本地文件**为准，补齐“点什么、复制哪一层、PowerShell 在哪里打开、配置怎么生成、CC Switch 字段怎么填”。代码基线包含 `665c8f4` 的 Windows 文档和辅助脚本。系统假设是 Windows 10/11 64 位；本机已有的运行环境和凭据不要重复安装或覆盖。仅文档或辅助脚本变更时无需重新构建；以后修改 `panel/`、`desktop/` 等运行代码，仍必须重新构建并部署到已安装目录。
 
 ## 0. 本机当前状态（2026-11-29 核对）
 
 | 项目 | 本机实际值 | 结论 |
 | --- | --- | --- |
-| 仓库 | `C:\Users\Administrator\Documents\Codex\2026-11-28\pets-plugin-work-pets-openai-curated\work\Q-pet`，`main = 0992087` | 已更新 |
+| 仓库 | `C:\Users\Administrator\Documents\Codex\2026-11-28\pets-plugin-work-pets-openai-curated\work\Q-pet`，`main = 665c8f4` | 已更新 |
 | .NET SDK | `10.0.100` | 满足 Q-PET 的 .NET 10 要求 |
 | Node.js / npm | `v26.13.1` / `11.18.0` | 满足 |
 | Python | `3.14.4`，`sqlite3` 可用 | 满足 CC Switch 导入 |
@@ -15,7 +15,7 @@
 | OpenQQ | `%USERPROFILE%\QPet-Deploy\OpenQQ\openqq.cmd` 不存在 | **尚未安装** |
 | Q-PET 桌宠 | 已安装并可运行，`cn/hy4flash-free` 已实测 | 已可用 |
 
-因此：**不要再下载/覆盖当前 CLIProxyAPI 与 CC Switch 配置**。下面 A、D、E 段本机已有环境，只给“如果换电脑/重装”的做法；真正还需要做的是 OpenQQ、可选开机启动与托盘验证。
+因此：**不要再下载/覆盖当前 CLIProxyAPI 与 CC Switch 配置**。下面 A、D、E 段本机已有环境，只给“如果换电脑/重装”的做法；真正还需要做的是 OpenQQ、真实 QQ 收发、可选开机启动、托盘与重启验收。
 
 ## 1. 两种窗口
 
@@ -42,7 +42,7 @@ python --version
 python -c "import sqlite3; print('Python/SQLite OK')"
 ```
 
-五项都要输出版本号或 `Python/SQLite OK`。其中 `npm.cmd` 用于避开 PowerShell 执行策略对 `npm.ps1` 的限制。复制源码后也可运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\tools\Check-WindowsSetup.ps1"`，它只列出基础软件与部署路径，不修改配置。
+五项都要输出版本号或 `Python/SQLite OK`。其中 `npm.cmd` 用于避开 PowerShell 执行策略对 `npm.ps1` 的限制。复制源码后可运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\tools\Check-WindowsSetup.ps1"`；它会创建部署目录并列出基础软件与部署路径，**不是完整部署验收**，也不会构建 Q-PET 或验证 QQ、模型、托盘。
 
 ## 3. B 段：下载并复制 Q-PET 源码
 
@@ -80,7 +80,7 @@ Test-Path -LiteralPath ".\SHA256SUMS.txt"
 
 ### 3.3 安装
 
-本机如已安装，不需要为了更新重复安装；换电脑时运行：
+本次 `665c8f4` 只包含文档和辅助脚本，无需为了这次变更重新安装 Q-PET。换电脑或以后修改 `panel/`、`desktop/` 运行代码时运行：
 
 ```powershell
 Set-Location -LiteralPath "$env:USERPROFILE\QPet-Deploy\Q-PET"
@@ -124,10 +124,12 @@ Stop-Transcript
 ```powershell
 Set-Location -LiteralPath "$env:USERPROFILE\QPet-Deploy\OpenQQ"
 Test-Path -LiteralPath ".\openqq.cmd"
+Test-Path -LiteralPath ".\native\bin\openqq-launch.exe"
+Test-Path -LiteralPath ".\native\bin\openqq-bootstrap.dll"
 .\openqq.cmd doctor
 ```
 
-`doctor` 中应看到 `arch=x64`、`detected.qq.valid=true`、`detected.native.ready=true`、`detected.qqRunning=false`、`qq.supported=true`、`qq.missingExports=[]`。若 QQ 正在运行，回到 4.1 真正退出。
+`doctor` 中应看到 `platform=win32`、`arch=x64`、`detected.qq.valid=true`、`detected.native.ready=true`、`detected.qqRunning=false`、`qq.supported=true`、`qq.missingExports=[]`。若 QQ 正在运行，回到 4.1 从托盘菜单退出。若 `detected.native.ready=false`，检查是否下载成源码包以及两个原生文件是否存在。若 `detected.qq.valid=false`，找到含 `QQ.exe` 的安装根目录，运行 `.\openqq.cmd doctor --qq-root <目录>`，并在后面的向导中填同一目录。单独出现 `qq.targetMatch=false` 不能单独判定失败，继续看 `qq.supported` 和缺失导出检查。
 
 ### 4.3 向导必须点的选项
 
@@ -144,9 +146,9 @@ Test-Path -LiteralPath ".\openqq.cmd"
 | 连接方式 | 选 **正向 WebSocket**；监听 **仅本机 127.0.0.1**；端口 **6700**；下一步 |
 | 访问密钥 | 保留生成的 **OneBot Access Token**；WebUI 端口保持 `17860`；下一步 |
 | 确认配置 | 正向 WS 监听本机、WS `6700`、WebUI `17860` → **保存配置** |
-| 完成 | 复制 **Access Token** → **启动 OpenQQ** |
+| 完成 | 复制 **OneBot Access Token** → **启动 OpenQQ** |
 
-OpenQQ v0.5.0 没有 `array` 选择框。之后在弹出的 QQ 窗口登录桌宠 QQ，等终端出现 **QQ 会话就绪**，把终端最小化保持运行。
+配置网址中 `#token=` 后面的值只用于打开 OpenQQ 管理网页；稍后填入 Q-PET 的是 **OneBot Access Token**，两者不同。OpenQQ v0.5.0 没有 `array` 选择框。之后在弹出的 QQ 窗口登录桌宠 QQ，等终端出现 **QQ 会话就绪**，把终端最小化保持运行。
 
 ### 4.4 把令牌填进 Q-PET
 
@@ -159,7 +161,7 @@ OpenQQ v0.5.0 没有 `array` 选择框。之后在弹出的 QQ 窗口登录桌�
 - 勾选 **启用 QQ 连接**，保持 **使用实时模型** 关闭。
 - 点 **保存设置** → **立即重连**。
 
-期望状态：`OneBot v11 已连接`。然后用主人 QQ 私聊“你好，能收到我的消息吗？”，收到本地回应即完成。
+先粘贴并保存 OneBot Access Token，令牌框保存后清空是正常行为。然后填写网关 `ws://127.0.0.1:6700/`、主人 QQ，群白名单留空，勾选 **启用 QQ 连接**，暂时关闭 **使用实时模型** 与 **启用主动发言**，点 **保存设置** → **立即重连**。期望状态：`OneBot v11 已连接`。短暂显示 `WebSocket 已握手，等待 OneBot v11 事件确认` 表示已握手，仍在等事件确认。然后用另一个主人 QQ 私聊“你好，能收到我的消息吗？”，收到本地回应即完成；不能用桌宠 QQ 给自己发消息验证。
 
 ## 5. D 段：CLIProxyAPI（本机已装 8.1.8，不要覆盖）
 
@@ -240,14 +242,14 @@ Q-PET 只读 CC Switch 已保存配置，**不要求点“启用”**。本机 C
 
 5. 模型配置：点 **获取模型列表**，选你有权调用的完整 ID（例如 `cn/hy4flash-free`），展开检查：模型 ID、显示名称、上下文窗口（正数）、最大输出（正数）。获取列表只保证 ID，不保证补齐后两项；按真实服务文档填写。保存后供应商列表应出现 **Q-PET 本机模型**。
 
-导入 Q-PET：角色右键 → 设置 → 连接与记忆 → **一键导入 CC Switch 配置** → 选 **Q-PET 本机模型** → **使用所选接口** → **获取模型列表** → 选完整模型 ID → 对话智能体首次验证可选 **本机代理**，本机 `pi` 已实测可用时可继续用 `pi` → 生成预算 `4096`（不超过模型上限）→ 勾选 **使用实时模型** → **保存设置** → **测试所选模型回答**。
+已有模型配置不要重建。QQ 本地收发通过后，回到角色右键 → 设置 → 连接与记忆，确认原接口、完整模型 ID `cn/hy4flash-free` 和已成功的对话智能体路线仍在，重新勾选 **使用实时模型** → **保存设置** → **测试所选模型回答**。换电脑或新增供应商时：一键导入 CC Switch 配置 → 选 **Q-PET 本机模型** → **使用所选接口** → **获取模型列表** → 选完整模型 ID → 对话智能体首次验证可选 **本机代理**，本机 `pi` 已实测可用时可继续用 `pi` → 生成预算 `4096`（不超过模型上限）→ 勾选 **使用实时模型** → **保存设置** → **测试所选模型回答**。
 
 成功标准是看到模型实际回答；若显示“已使用本地回应”，真实模型尚未通过。HTTP 400 时检查界面显示的协议、完整 ID、请求路径、生成预算。当前代码会输出这些诊断。
 
 ## 7. F/G 段：启动、托盘、活泼度
 
-- Q-PET 自启动：设置 → 连接与记忆 → 勾选 **登录系统后自动启动 Q-PET** → 点 **应用自启设置**（普通“保存设置”不够）。任务管理器禁用时，在“启动应用”中启用。
-- OpenQQ / CLIProxyAPI 自启动：在复制了源码的目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\tools\Create-StartupShortcuts.ps1"`。脚本会先找 `%USERPROFILE%\QPet-Deploy\OpenQQ\openqq.cmd`，并优先使用本机现有的 `D:\AI\CLIProxyAPI\app\8.1.8\cli-proxy-api.exe`；换电脑时可用 `-OpenQqCmd`、`-ProxyExe`、`-ProxyConfig` 覆盖路径。普通 QQ 若也自启，在任务管理器禁用普通 QQ 的启动项，让 OpenQQ 按顺序启动 QQ。
+- Q-PET 自启动必须先勾选 **登录系统后自动启动 Q-PET**，再点 **应用自启设置**；普通“保存设置”不会替代这一步。若任务管理器禁用了启动项，在“启动应用”中重新启用。
+- OpenQQ / CLIProxyAPI 自启动：先手动完成 QQ 收发和模型测试，再在复制了源码的目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\tools\Create-StartupShortcuts.ps1"`。脚本会先找 `%USERPROFILE%\QPet-Deploy\OpenQQ\openqq.cmd`，优先使用本机现有的 `D:\AI\CLIProxyAPI\app\8.1.8\cli-proxy-api.exe`，并把 CLIProxyAPI 快捷方式起始位置设为 `D:\AI\CLIProxyAPI`；换电脑时可用 `-OpenQqCmd`、`-ProxyExe`、`-ProxyConfig` 覆盖路径。若启动文件夹或任务管理器已有可正常运行的 CLIProxyAPI 自启动项，保留原项即可。普通 QQ 若也自启，在任务管理器禁用普通 QQ 的启动项，让 OpenQQ 按顺序启动 QQ。
 - 托盘：右击角色可见身体 → **最小化到托盘** → 点/双击托盘图标恢复。OpenQQ 与 CLIProxyAPI 只最小化窗口，它们的终端不会变成托盘程序。隐藏桌宠不等于停止 QQ 收发；要停止 QQ 回复，取消“启用 QQ 连接”并保存。
 - 自动小动作：设置中勾选 **闲置时自发小动作**、**跟随指针**，取消 **减少动效**，保存。当前版本在 idle/working 下以约 6～12 秒随机等待触发小动作。
 - 主动搭话：连接与记忆中设置空闲 1 分钟、冷却 2 分钟、时段覆盖当前时间，保存。桌面对话发“我准备明天整理电脑里的照片。”，到记忆证据看本人范围是否出现意图，再点 **预览主动搭话**，然后停止对话等待。日常可改为空闲 5 分钟、冷却 15 分钟、09:00～23:00。每条意图只使用一次，冷却不是固定每分钟播报。
@@ -266,4 +268,11 @@ Q-PET 只读 CC Switch 已保存配置，**不要求点“启用”**。本机 C
 | 模型 | 测试所选模型回答成功 |
 | 托盘 | 桌宠隐藏后能恢复 |
 
-QQ 要求再次扫码时必须扫码；启动快捷方式不能替代账号验证。
+QQ 要求再次扫码时必须扫码；启动快捷方式不能替代账号验证。端口检查可运行：
+
+```powershell
+Test-NetConnection 127.0.0.1 -Port 6700 -InformationLevel Quiet
+Test-NetConnection 127.0.0.1 -Port 8317 -InformationLevel Quiet
+```
+
+两项都应返回 `True`。端口只说明服务监听，QQ 登录、令牌和模型生成仍以功能测试为准。若 `6700` 为 `False`，先查 OpenQQ 终端和正向 WebSocket 端口；若模型测试报 HTTP 401/403，重查 OneBot Access Token 或代理本机密钥；若提示“检查 NapCat 登录状态”，这是 Q-PET 的旧文案，实际检查 OpenQQ 和 QQ 登录。
