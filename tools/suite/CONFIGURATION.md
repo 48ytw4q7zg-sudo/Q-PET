@@ -26,6 +26,8 @@
 
 LLBot Auth Token、QQ 登录状态、LLBot WebUI 密码与模型 API Key、OneBot Token 是不同的凭据。此工具不生成、不读取、不修改 LLBot Auth Token，也不会接受其许可或代替 QQ 登录。
 
+安装目录移动后，安装器比较当前路径与 `state/install.json` 的归属，保留实例目录和配置，只重建受管 Python 环境与启动器。`state/relocation-pending.json` 在修复完成后移除；它存在时不能启动组件。源码缓存校验使用当前目录的文件，所有产物路径从固定布局重新解析，不使用旧记录中的绝对路径。受管 Python 不向全局命令目录或 Python 注册表创建入口。
+
 若统一面板中的桌宠 QQ 与 LLBot 以前成功登录的自动登录账号不同，保存时会清空旧的 `autoLoginUin`。请在 LLBot 界面登录新账号，避免重启后仍使用以前的 QQ；相同账号的自动登录设置会保留。
 
 ## 输入格式
@@ -102,6 +104,8 @@ python configure.py --root ROOT status
 ```
 
 `init` 用于安装器已经初始化的新实例，自动生成 OneBot Token、桥接令牌和 AstrBot 内部 API Key，默认禁用 QQ 与实时模型。再次运行时保留用户设置，并迁移新增的可选字段；默认角色源改变时，只更新仍保持生成值的人设字段，不覆盖用户编辑。检测到无套件输入文件但已有 LLBot 实例、AstrBot 平台/模型或 MaiBot 运行工作区时会拒绝接管；使用新的安装目录即可，不会覆盖原实例。
+
+安装记录和 `config/suite.json` 同时存在时，Q-PET 将模型及 QQ 连接字段交由套件管理，包括模型暂时关闭或协作模式关闭的情况。旧 `/api/social/settings` 可以保存参与度、主动发言与记忆相关偏好；提交受管字段的不同值会失败，兼容旧客户端原样回传相同值。旧供应商导入、选择、清空及 OneBot 令牌写入不能覆盖套件设置。状态响应只提供 `configurationOwner` 的受管标识和说明，不包含任何凭据。统一配置应用使用内部同步路径；安装升级也保留用户在统一页选定的模型和 Agent。
 
 `validate` 与 `apply` 接受同一种部分 JSON 对象：
 

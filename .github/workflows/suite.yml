@@ -172,3 +172,8 @@ jobs:
           $astrbotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/astrbot/Scripts/python.exe'
           & $state.paths.python ./tools/suite/tests/smoke_cooperative_runtime.py --maibot-python $maibotPython --astrbot-python $astrbotPython --qpet-dll $desktop.assembly --dotnet $desktop.dotnet
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Move the complete project, repair paths and run actual components again
+        if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
+        shell: powershell
+        timeout-minutes: 20
+        run: ./tools/tests/suite-relocation.tests.ps1 -Repository $env:GITHUB_WORKSPACE

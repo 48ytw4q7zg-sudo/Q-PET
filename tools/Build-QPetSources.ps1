@@ -35,9 +35,13 @@ try {
     $node = Install-QPetSuiteNode $Root
     $paths = [pscustomobject]@{ uv = $uv; node = $node }
     Set-QPetSuiteEnvironment $Root ([pscustomobject]@{ paths = $paths })
-    Invoke-QPetSuiteNative $uv @('python', 'install', '3.12', '3.13') | Out-Host
-    $python = (Invoke-QPetSuiteNative $uv @('python', 'find', '3.13') | Out-String).Trim()
+    Invoke-QPetSuiteNative $uv @('python', 'install', '--no-bin', '--no-registry', '3.12', '3.13') | Out-Host
+    $python = (Invoke-QPetSuiteNative $uv @('python', 'find', '--system', '3.13') | Out-String).Trim()
     if (!(Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Managed Python 3.13 was not found.' }
+    $pythonRoot = [IO.Path]::GetFullPath((Join-Path $Root 'runtime/python')).TrimEnd('\', '/')
+    if (!$python.StartsWith($pythonRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Python discovery escaped the private suite runtime. No external interpreter was used.'
+    }
     $paths | Add-Member -NotePropertyName python -NotePropertyValue $python
     Build-QPetSuiteSources $Root $repo $paths $manifest -Force:$Force | ConvertTo-Json -Depth 15
 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }

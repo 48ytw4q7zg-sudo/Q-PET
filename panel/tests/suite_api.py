@@ -85,5 +85,50 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
         assert not (suite / "state").exists()
         assert request("/suite.mjs")[0] == 200 and request("/suite.css")[0] == 200
         print("PASS suite HTTP state redaction, CSRF/host guards, action validation, asset serving and no uninstalled mutations")
+
+        standalone = json.loads(request("/api/social/state")[1])
+        assert not standalone["configurationOwner"]["managedBySuite"]
+        assert request("/api/social/settings", {"modelOutputTokens": 2048, "ownerQq": "77777"})[0] == 200
+        assert request("/api/providers/clear", {})[0] == 200
+        assert request("/api/social/settings", standalone["settings"])[0] == 200
+
+        # A local installation record activates a single configuration owner.
+        # No controller or upstream process is launched by this fixture.
+        (suite / "state").mkdir()
+        (suite / "state" / "install.json").write_text('{"schemaVersion":1,"sourceMode":"Vendor"}', encoding="utf-8")
+        status, body = request("/api/social/state")
+        current = json.loads(body)
+        assert status == 200 and current["configurationOwner"]["managedBySuite"]
+        assert b"fixture-private-" not in body
+        assert json.loads(request("/api/providers")[1])["managedBySuite"]
+        settings = current["settings"]
+        for patch in [
+            {"modelEnabled": True}, {"modelId": "a-different-model"}, {"agentBackend": "codex"},
+            {"modelOutputTokens": 2048}, {"qqEnabled": True}, {"gateway": "ws://127.0.0.1:9999/"},
+            {"ownerQq": "77777"}, {"groups": ["88888"]},
+            {"proactiveEnabled": True, "modelEnabled": True},
+        ]:
+            code, body = request("/api/social/settings", patch)
+            assert code == 400 and "统一组件" in json.loads(body)["error"], patch
+        for route, patch in [
+            ("/api/providers/import", {}), ("/api/providers/select", {"key": "pi:unowned"}),
+            ("/api/providers/clear", {}), ("/api/social/qq/token", {"clear": True}),
+            ("/api/social/qq/token", {"token": "another-private-token"}),
+            ("/api/providers/test", {"model": "a-different-model"}),
+        ]:
+            code, body = request(route, patch)
+            assert code == 400 and "统一组件" in json.loads(body)["error"], route
+        # Old clients may send the unchanged settings snapshot; mutable activity
+        # preferences still work and protected values keep their authoritative owner.
+        assert request("/api/social/settings", settings)[0] == 200
+        code, body = request("/api/social/settings", {"proactiveEnabled": True, "idleMinutes": 3,
+                                                    "qqGroupMode": "lively", "cooldownMinutes": 12})
+        updated = json.loads(body)
+        assert code == 200 and updated["settings"]["idleMinutes"] == 3
+        assert updated["settings"]["proactiveEnabled"] and updated["settings"]["qqGroupMode"] == "lively"
+        assert not updated["settings"]["modelEnabled"]
+        assert request("/api/social/qq/reconnect", {})[0] == 200
+        assert config.read_bytes() == original
+        print("PASS managed configuration rejects contrary legacy writes, token/provider bypasses and preserves activity controls")
     finally:
         cli("--stop-panel")

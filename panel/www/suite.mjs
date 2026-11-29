@@ -188,12 +188,13 @@ export function initSuite() {
   function roles() {
     const cooperative = elements.mode.value === 'cooperative';
     const agent = elements.dialogueAgent.value;
+    const locked = busy || snapshot?.status?.relocationRequired === true;
     elements.mode.querySelector('option[value="cooperative"]').disabled = snapshot?.installed && snapshot?.status?.sourceMode !== 'Vendor';
     mount.querySelector('#suite-independent-groups').hidden = cooperative;
     mount.querySelector('[data-cooperative]').hidden = !cooperative;
-    elements.dialogueAgent.disabled = busy || !cooperative;
-    elements.toolAgent.disabled = busy || !cooperative || agent !== 'maibot';
-    elements.agentBackend.disabled = busy || (cooperative && agent !== 'qpet');
+    elements.dialogueAgent.disabled = locked || !cooperative;
+    elements.toolAgent.disabled = locked || !cooperative || agent !== 'maibot';
+    elements.agentBackend.disabled = locked || (cooperative && agent !== 'qpet');
     if (cooperative && agent !== 'qpet') elements.agentBackend.value = 'proxy';
     const explanation = !cooperative ? '独立模式按群分工，三个群列表不能重复；桌面由 Q-PET 对话。'
       : agent === 'maibot' ? 'MaiBot 负责桌面和 QQ 角色对话；开启工具助手后，MaiBot 可通过 Q-PET 调用 AstrBot。'
@@ -203,18 +204,21 @@ export function initSuite() {
   }
 
   function disable() {
+    const repair = snapshot?.status?.relocationRequired === true;
     for (const button of mount.querySelectorAll('button')) {
       const refresh = button.dataset.suiteAction === 'refresh';
-      button.disabled = busy || (!refresh && snapshot?.installed !== true);
+      button.disabled = busy || (!refresh && (snapshot?.installed !== true || repair));
     }
-    for (const field of form.querySelectorAll('input, textarea, select')) field.disabled = busy;
+    for (const field of form.querySelectorAll('input, textarea, select')) field.disabled = busy || repair;
     roles();
   }
 
   function render(value) {
     snapshot = value;
     mount.querySelector('#suite-path').textContent = `安装目录：${value.root || '尚未确定'}`;
-    mount.querySelector('#suite-build-mode').textContent = value.status?.sourceMode === 'Vendor'
+    mount.querySelector('#suite-build-mode').textContent = value.status?.relocationRequired
+      ? '项目目录已经移动或复制。请先在当前目录运行 Install-QPetSuite.cmd，修复运行路径后再启动组件；原配置与实例数据会保留。'
+      : value.status?.sourceMode === 'Vendor'
       ? `本地源码构建 · 构建 ${value.status?.sourceBuild?.buildId || '已记录于安装清单'}`
       : value.installed ? '当前是发布包兼容模式。统一协作需要从当前仓库重新运行 Install-QPetSuite.cmd，安装默认 Vendor 源码模式。' : '';
     const sources = value.status?.sourceBuild?.sources || {};
@@ -238,11 +242,12 @@ export function initSuite() {
       const title = document.createElement('h3'); title.textContent = service.label;
       const description = document.createElement('p'); description.textContent = service.detail;
       const state = document.createElement('p'); state.className = 'suite-state';
-      state.textContent = !row?.installed ? '尚未安装' : row.running ? '进程运行中' : row.portListening ? '端口已占用，请核对进程' : '已安装，未运行';
+      state.textContent = row?.health === 'relocation-required' ? '目录已移动，需要修复' : !row?.installed ? '尚未安装' : row.running ? '进程运行中' : row.portListening ? '端口已占用，请核对进程' : '已安装，未运行';
       const detail = document.createElement('p'); detail.textContent = ({
         'not-installed': '先运行一体化安装入口。', 'listening': '受管进程与端口正常。',
         'starting-or-setup': '正在启动或等待首次设置；可打开管理页查看。',
         'unmanaged-listener': '端口由其他进程占用，请退出旧实例。', 'stopped': '组件已停止。',
+        'relocation-required': '在当前项目目录重新运行 Install-QPetSuite.cmd，生成新位置的启动器。',
       })[row?.health] || '完成一体化安装后将在这里显示状态。';
       const actions = document.createElement('div'); actions.className = 'suite-card-actions';
       for (const [action, label] of [['start', '启动'], ['stop', '停止'], ['open', '管理页']]) {

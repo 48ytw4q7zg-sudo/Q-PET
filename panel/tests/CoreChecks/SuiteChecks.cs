@@ -63,9 +63,26 @@ internal static class SuiteChecks
             var python = Path.Combine(managed, "python.exe");
             File.WriteAllBytes(python, []); // Resolution only: this fixture is never executed.
             File.WriteAllText(Path.Combine(managed, "state", "install.json"),
-                JsonSerializer.Serialize(new { paths = new { python } }));
+                JsonSerializer.Serialize(new { root = managed, paths = new { python } }));
             check(new CompanionSuite(directory).PythonExecutable() == python,
                 "CC Switch can resolve the managed Python without relying on the user's PATH");
+            File.WriteAllText(Path.Combine(managed, "state", "install.json"),
+                JsonSerializer.Serialize(new { root = Path.Combine(directory, "former-install"), paths = new { python } }));
+            var moved = new CompanionSuite(directory);
+            check(moved.RelocationRequired && moved.PythonExecutable() is null,
+                "a copied suite cannot execute a stale Python path even while that executable still exists");
+            var refusedMovedModel = false;
+            try { moved.ModelSettings(JsonSerializer.SerializeToElement(new { model = new { } })); }
+            catch (ArgumentException) { refusedMovedModel = true; }
+            check(refusedMovedModel, "a moved suite must be repaired before model diagnostics can launch an agent");
+            File.WriteAllText(Path.Combine(managed, "state", "install.json"),
+                JsonSerializer.Serialize(new { root = managed, paths = new { python } }));
+            File.WriteAllText(Path.Combine(managed, "state", "relocation-pending.json"), "{}");
+            check(moved.RelocationRequired && moved.PythonExecutable() is null,
+                "an interrupted relocation remains blocked after installation metadata has been rewritten");
+            File.Delete(Path.Combine(managed, "state", "relocation-pending.json"));
+            check(!moved.RelocationRequired && moved.PythonExecutable() == python,
+                "completed relocation restores current-directory Python discovery");
         }
         finally { Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", previousSuiteRoot); }
         var configFile = Path.Combine(directory, "suite.json");
@@ -183,6 +200,54 @@ internal static class SuiteChecks
                     catch (SuiteOperationException) { rejected = true; }
                     check(rejected, "model discovery does not follow credential-bearing redirects or accept malformed catalogs");
                 }
+            }
+            finally { Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", previousSuiteRoot); }
+
+            var ownedSuite = Path.Combine(directory, "owned-suite");
+            Directory.CreateDirectory(Path.Combine(ownedSuite, "config"));
+            Directory.CreateDirectory(Path.Combine(ownedSuite, "state"));
+            File.WriteAllText(Path.Combine(ownedSuite, "state", "install.json"), "{\"schemaVersion\":1,\"sourceMode\":\"Vendor\"}");
+            var ownedConfig = (JsonObject)fixture.DeepClone();
+            ownedConfig["cooperation"] = new JsonObject {
+                ["enabled"] = true, ["dialogueAgent"] = "maibot", ["toolAgent"] = "astrbot",
+                ["bridgeToken"] = "owner-test-0123456789abcdef0123456789abcdef",
+            };
+            var ownedFile = Path.Combine(ownedSuite, "config", "suite.json");
+            File.WriteAllText(ownedFile, ownedConfig.ToJsonString());
+            Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", ownedSuite);
+            try
+            {
+                await using var owned = new SocialEngine(Path.Combine(directory, "owned-pet"));
+                check(owned.SuiteManaged && owned.Settings.ModelEnabled && owned.Cooperation.Enabled,
+                    "an installed cooperative profile exposes one owner while both model and cooperation are enabled");
+                var rejectedLegacyDisable = false;
+                try { owned.Configure(JsonSerializer.SerializeToElement(new { modelEnabled = false }, json)); }
+                catch (ArgumentException e) { rejectedLegacyDisable = e.Message.Contains("统一组件"); }
+                check(rejectedLegacyDisable && owned.Settings.ModelEnabled && owned.Cooperation.Enabled,
+                    "a legacy page cannot report disabled models while the cooperative engine keeps using them");
+                var originalBinding = File.ReadAllText(Path.Combine(directory, "owned-pet", "social", "model-provider.json"));
+                var refusedClear = false;
+                try { owned.ClearProviders(); } catch (ArgumentException) { refusedClear = true; }
+                check(refusedClear && File.ReadAllText(Path.Combine(directory, "owned-pet", "social", "model-provider.json")) == originalBinding,
+                    "clearing the legacy provider cannot remove an active suite credential reference");
+                owned.Configure(JsonSerializer.SerializeToElement(owned.Settings, json));
+                owned.Configure(JsonSerializer.SerializeToElement(new { proactiveEnabled = true, idleMinutes = 4, qqGroupMode = "lively" }, json));
+                check(owned.Settings.ModelEnabled && owned.Settings.ProactiveEnabled && owned.Settings.IdleMinutes == 4 && owned.Settings.QqGroupMode == "lively",
+                    "unchanged legacy snapshots and activity preference updates preserve the selected suite model");
+                var directDiagnostic = JsonSerializer.SerializeToElement(await owned.TestProviderAsync("cn/hy4flash-free", deadline.Token), json);
+                check(directDiagnostic.GetProperty("ok").GetBoolean() && calls.TryDequeue(out var ownedCall) && ownedCall.Model == "cn/hy4flash-free",
+                    "read-only model diagnostics still test the actual selected suite model");
+                var rejectedDifferentModel = false;
+                try { await owned.TestProviderAsync("cn/different-model", deadline.Token); }
+                catch (ArgumentException) { rejectedDifferentModel = true; }
+                check(rejectedDifferentModel && calls.IsEmpty,
+                    "a legacy diagnostic cannot silently choose a different model for an installed suite");
+                ownedConfig["model"]!["enabled"] = false;
+                ownedConfig["cooperation"]!["enabled"] = false;
+                File.WriteAllText(ownedFile, ownedConfig.ToJsonString());
+                owned.ApplySuite(ownedFile);
+                check(owned.SuiteManaged && !owned.Settings.ModelEnabled && !owned.Cooperation.Enabled && owned.Settings.ProactiveEnabled,
+                    "the authoritative unified off switch disables cooperation and models without losing activity preferences");
             }
             finally { Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", previousSuiteRoot); }
 

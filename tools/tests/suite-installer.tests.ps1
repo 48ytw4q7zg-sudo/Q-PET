@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $module = Import-Module (Join-Path $repo 'tools\suite\QPetSuite.psm1') -Force -PassThru -DisableNameChecking
+Import-Module (Join-Path $repo 'tools/suite/QPetSourceBuild.psm1') -Force -DisableNameChecking
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('qpet-suite-tests-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($testRoot)
 
@@ -41,6 +42,7 @@ $env:PYTHONUTF8 = '0'
 $env:PYTHONIOENCODING = 'cp1252'
 Set-QPetSuiteEnvironment $Root $null
 if ($env:PYTHONUTF8 -cne '1' -or $env:PYTHONIOENCODING -cne 'utf-8') { throw 'Managed Python must use UTF-8.' }
+if ($env:UV_MANAGED_PYTHON -cne '1') { throw 'The suite must not select an external Python environment.' }
 if (Test-Path -LiteralPath $Root) { throw 'Preparing the environment must not create runtime files.' }
 '@ | Set-Content -LiteralPath $environmentProbe -Encoding ASCII
     & $shell -NoProfile -File $environmentProbe -ModulePath (Join-Path $repo 'tools/suite/QPetSuite.psm1') -Root $planRoot
@@ -128,6 +130,79 @@ if (Test-Path -LiteralPath $Root) { throw 'Preparing the environment must not cr
     Assert-That (!$status.installed -and @($status.components).Count -eq 3) 'Fresh-machine status must report three missing components.'
     Assert-That (!(Test-Path -LiteralPath $statusRoot)) 'Status must remain read-only.'
 
+    # A physical folder move leaves absolute paths in uv launchers and cached
+    # build records. Repair generated environments without touching instance data
+    # or ever launching programs from the former location.
+    $beforeMove = Join-Path $testRoot 'original suite'
+    $afterMove = Join-Path $testRoot 'moved suite with spaces'
+    $privateFiles = @('config/suite.json', 'instances/astrbot/data/data_v4.db',
+        'instances/maibot/data/history.db', 'instances/maibot/plugins/custom/settings.toml')
+    $generatedFiles = @('runtime/uv-tools/astrbot/pyvenv.cfg', 'runtime/uv-tools/maibot/pyvenv.cfg',
+        'runtime/bin/astrbot.exe', 'runtime/bin/maibot.exe', 'state/installed-astrbot.json', 'state/installed-maibot.json')
+    foreach ($relative in $privateFiles + $generatedFiles) {
+        $fixture = Join-Path $beforeMove $relative
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $fixture))
+        [IO.File]::WriteAllText($fixture, 'preserve or regenerate fixture')
+    }
+    Write-QPetSuiteJson (Join-Path $beforeMove 'state/install.json') @{
+        schemaVersion = 1; root = $beforeMove; paths = @{ astrbot = (Join-Path $beforeMove 'runtime/bin/astrbot.exe') }
+    }
+    $buildRootBefore = Join-Path $beforeMove 'build/vendor-fixture'
+    $productFiles = @('llbot/llbot.js', 'wheels/astrbot-4.29.4-py3-none-any.whl',
+        'wheels/maibot-1.4.8-py3-none-any.whl', 'wheels/maibot_dashboard-1.10.8-py3-none-any.whl', 'maibot-onebot/_manifest.json')
+    foreach ($relative in $productFiles) {
+        $fixture = Join-Path $buildRootBefore ('artifacts/' + $relative)
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $fixture))
+        [IO.File]::WriteAllText($fixture, 'copied build product')
+    }
+    Write-QPetSuiteJson (Join-Path $buildRootBefore 'build.json') @{
+        artifactDirectory = (Join-Path $buildRootBefore 'artifacts'); checksums = (Join-Path $buildRootBefore 'artifacts.sha256.json')
+        artifacts = @{ astrbotWheel = (Join-Path $buildRootBefore ('artifacts/' + $productFiles[1])) }
+    }
+    [IO.Directory]::Move($beforeMove, $afterMove)
+    $oldInstall = Read-QPetSuiteJson (Join-Path $afterMove 'state/install.json')
+    $relocation = Get-QPetSuiteRelocation $afterMove $oldInstall
+    Assert-That ([bool]$relocation -and !(Test-Path -LiteralPath $beforeMove)) 'A moved suite must be identified even after its former root disappears.'
+    Assert-Throws { Set-QPetSuiteEnvironment $afterMove $oldInstall } 'Startup must reject old executable and Q-PET home paths before applying the environment.'
+    Assert-That (Get-QPetSuiteStatus $afterMove).relocationRequired 'Read-only status must report the required relocation repair.'
+    Assert-Throws { Assert-QPetSuiteGeneratedPath $afterMove '../outside' } 'Generated runtime replacement cannot escape the chosen root.'
+    Reset-QPetSuiteRelocatedPython $afterMove $relocation
+    foreach ($relative in $privateFiles) {
+        Assert-That ([IO.File]::ReadAllText((Join-Path $afterMove $relative)) -ceq 'preserve or regenerate fixture') 'Relocation must retain credentials, database bytes and custom plugin settings.'
+    }
+    foreach ($relative in $generatedFiles) {
+        Assert-That (!(Test-Path -LiteralPath (Join-Path $afterMove $relative))) 'Relocation must remove stale generated uv environments and launchers.'
+    }
+    $currentInstall = [pscustomobject]@{ schemaVersion = 1; root = $afterMove }
+    Write-QPetSuiteJson (Join-Path $afterMove 'state/install.json') $currentInstall
+    Assert-Throws { Assert-QPetSuiteInstallationLocation $afterMove $currentInstall } 'An interrupted repair must remain blocked even after installation paths were rewritten.'
+    Complete-QPetSuiteRelocation $afterMove $relocation -ShortcutPath (Join-Path $testRoot 'nonexistent-test-startup.lnk')
+    Assert-QPetSuiteInstallationLocation $afterMove $currentInstall
+    Assert-That (!(Test-Path -LiteralPath (Join-Path $testRoot 'nonexistent-test-startup.lnk'))) 'Repair must not create a login startup item.'
+    $buildRootAfter = Join-Path $afterMove 'build/vendor-fixture'
+    $cachedBuild = Read-QPetSuiteJson (Join-Path $buildRootAfter 'build.json')
+    $rebound = Resolve-QPetSuiteCachedBuild $buildRootAfter $cachedBuild $manifest '1.10.8'
+    Assert-That ($rebound.artifactDirectory -eq (Join-Path $buildRootAfter 'artifacts') -and
+        $rebound.checksums -eq (Join-Path $buildRootAfter 'artifacts.sha256.json')) 'Build provenance paths must use the current verified directory.'
+    foreach ($property in $rebound.artifacts.PSObject.Properties) {
+        Assert-That ($property.Value.StartsWith($buildRootAfter) -and (Test-Path -LiteralPath $property.Value)) 'Every cached wheel/core/adapter path must be rebound without using the removed original folder.'
+    }
+    Assert-Throws { Resolve-QPetSuiteCachedBuild $buildRootAfter $cachedBuild $manifest '../escape' } 'Wheel paths may not be derived from traversal-like versions.'
+
+    $linkedRoot = Join-Path $testRoot 'linked generated environment'
+    $outside = Join-Path $testRoot 'external retained data'
+    [void][IO.Directory]::CreateDirectory((Join-Path $linkedRoot 'runtime/uv-tools'))
+    [void][IO.Directory]::CreateDirectory($outside)
+    [IO.File]::WriteAllText((Join-Path $outside 'keep.txt'), 'external state')
+    $linkType = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'Junction' } else { 'SymbolicLink' }
+    $linkedEnvironment = Join-Path $linkedRoot 'runtime/uv-tools/astrbot'
+    New-Item -ItemType $linkType -Path $linkedEnvironment -Target $outside | Out-Null
+    try {
+        Assert-Throws { Reset-QPetSuiteRelocatedPython $linkedRoot $relocation } 'A linked generated environment must block repair before any deletion.'
+        Assert-That ([IO.File]::ReadAllText((Join-Path $outside 'keep.txt')) -ceq 'external state') 'The external target must stay untouched.'
+        Assert-That (!(Test-Path -LiteralPath (Join-Path $linkedRoot 'state/relocation-pending.json'))) 'Unsafe path validation must finish before changing relocation state.'
+    } finally { [IO.Directory]::Delete($linkedEnvironment) }
+
     # An interrupted install must not launch upstream defaults, even if its
     # executable/install metadata was already written by an older controller.
     $incomplete = Join-Path $testRoot 'incomplete initialization'
@@ -172,6 +247,48 @@ if (Test-Path -LiteralPath $Root) { throw 'Preparing the environment must not cr
 
     if ($WindowsLifecycle) {
         Assert-QPetSuiteWindows
+        # Repair only the exact previous startup link, in a disposable folder;
+        # tests never write the user's actual Windows startup folder.
+        $startupFixture = Join-Path $testRoot 'relocated-startup.lnk'
+        $newController = Join-Path $afterMove 'control/tools/Start-QPetSuite.ps1'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $newController))
+        [IO.File]::WriteAllText($newController, '# fixture')
+        $comShell = New-Object -ComObject WScript.Shell
+        try {
+            $link = $comShell.CreateShortcut($startupFixture)
+            try {
+                $link.TargetPath = Get-QPetSuitePowerShell
+                $oldController = Join-Path $beforeMove 'control/tools/Start-QPetSuite.ps1'
+                $link.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $oldController, '-Root', $beforeMove) |
+                    ForEach-Object { ConvertTo-QPetSuiteArgument $_ }) -join ' '
+                $link.WorkingDirectory = $beforeMove
+                $link.Save()
+            } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
+            Complete-QPetSuiteRelocation $afterMove $relocation -ShortcutPath $startupFixture
+            $link = $comShell.CreateShortcut($startupFixture)
+            try {
+                Assert-That ($link.WorkingDirectory -ieq $afterMove -and $link.Arguments.Contains($newController)) 'An orphaned owned startup link must follow the repaired location.'
+                $link.Arguments = '-NoProfile -Command "unrelated fixture"'
+                $link.Save()
+            } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
+            Complete-QPetSuiteRelocation $afterMove $relocation -ShortcutPath $startupFixture
+            $link = $comShell.CreateShortcut($startupFixture)
+            try { Assert-That ($link.Arguments -ceq '-NoProfile -Command "unrelated fixture"') 'Unrelated startup entries must never be rewritten.' }
+            finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
+            [void][IO.Directory]::CreateDirectory($beforeMove)
+            $link = $comShell.CreateShortcut($startupFixture)
+            try {
+                $oldArguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $oldController, '-Root', $beforeMove) |
+                    ForEach-Object { ConvertTo-QPetSuiteArgument $_ }) -join ' '
+                $link.Arguments = $oldArguments
+                $link.WorkingDirectory = $beforeMove
+                $link.Save()
+            } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
+            Complete-QPetSuiteRelocation $afterMove $relocation -ShortcutPath $startupFixture
+            $link = $comShell.CreateShortcut($startupFixture)
+            try { Assert-That ($link.Arguments -ceq $oldArguments -and $link.WorkingDirectory -ieq $beforeMove) 'Copying a folder must not take over the still-existing original installation startup.' }
+            finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
+        } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($comShell) }
         $aclRoot = Join-Path $testRoot 'private runtime'
         Initialize-QPetSuiteRoot $aclRoot
         $acl = Get-Acl -LiteralPath $aclRoot

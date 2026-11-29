@@ -57,10 +57,30 @@ internal sealed class CompanionSuite(string dataDirectory)
     internal bool Installed => File.Exists(Path.Combine(Root, "state", "install.json"))
         && File.Exists(Script("Get-QPetSuiteStatus.ps1"));
 
+    internal bool RelocationRequired
+    {
+        get
+        {
+            if (File.Exists(Path.Combine(Root, "state", "relocation-pending.json"))) return true;
+            var file = Path.Combine(Root, "state", "install.json");
+            if (!File.Exists(file)) return false;
+            var recorded = ReadObject(file)["root"]?.GetValue<string>();
+            return !string.IsNullOrWhiteSpace(recorded) && !string.Equals(AbsoluteDirectory(recorded), Root,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+    }
+
+    private void RequireCurrentLocation()
+    {
+        if (RelocationRequired)
+            throw new ArgumentException("项目目录已经移动或复制，请先在当前目录运行 Install-QPetSuite.cmd 修复运行路径，再使用统一组件。");
+    }
+
     internal string? PythonExecutable()
     {
         try
         {
+            if (RelocationRequired) return null;
             var state = Path.Combine(Root, "state", "install.json");
             if (!File.Exists(state)) return null;
             var path = ReadObject(state)["paths"]?["python"]?.GetValue<string>();
@@ -217,6 +237,7 @@ internal sealed class CompanionSuite(string dataDirectory)
 
     internal SuiteModelSettings ModelSettings(JsonElement patch, bool requireKey = true)
     {
+        RequireCurrentLocation();
         if (patch.ValueKind != JsonValueKind.Object)
             throw new ArgumentException("请填写统一模型设置。");
         var original = File.Exists(ConfigFile) ? ReadObject(ConfigFile)["model"] as JsonObject : null;
@@ -376,6 +397,7 @@ internal sealed class CompanionSuite(string dataDirectory)
     {
         if (!OperatingSystem.IsWindows()) throw new ArgumentException("一体化组件管理需要 Windows。");
         if (!Installed) throw new ArgumentException("请先运行 Install-QPetSuite.cmd 完成一体化安装。");
+        RequireCurrentLocation();
     }
 
     private Task<string> PowerShellAsync(string script, string[] arguments, CancellationToken ct)

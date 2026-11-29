@@ -3,13 +3,18 @@ export function bindProviders(doc,onChange){
   if(!list)return;
   const appNames={codex:'Codex',pi:'pi',claude:'Claude'};
   const buttons=['cc-import','cc-choose','cc-clear','cc-test'].map(q);
-  let rows=[],pending=false;
+  let rows=[],pending=false,managed=false;
+  const lock=()=>{
+    buttons.forEach(b=>b.disabled=pending||managed);
+    list.disabled=pending||managed;
+  };
   async function api(path,body){
     const opt=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Q-Pet':'panel'},body:JSON.stringify(body)};
     const res=await fetch('/api/providers'+path,opt);
     const data=await res.json();if(!res.ok)throw new Error(data.error||'本机接口配置操作失败。');return data;
   }
   function render(data){
+    managed=data.managedBySuite===true;
     rows=data.entries||[];const select=list.value;list.replaceChildren();
     for(const [app,label] of Object.entries(appNames)){
       const group=doc.createElement('optgroup');group.label=label;
@@ -19,12 +24,14 @@ export function bindProviders(doc,onChange){
     }
     if(data.selected||select)list.value=data.selected||select;
     if(!list.options.length)list.append(new Option('尚未导入接口',''));
-    note.textContent=rows.length?Object.entries(appNames).map(([key,label])=>label+' '+rows.filter(r=>r.app===key).length+' 项').join(' · '):'可从本机 CC Switch 导入接口。';
+    note.textContent=managed?(data.message||'接口与模型由「统一组件」管理，请前往该页面设置。')
+      :rows.length?Object.entries(appNames).map(([key,label])=>label+' '+rows.filter(r=>r.app===key).length+' 项').join(' · '):'可从本机 CC Switch 导入接口。';
+    lock();
   }
   async function action(f){
-    if(pending)return;pending=true;buttons.forEach(b=>b.disabled=true);
+    if(pending)return;pending=true;lock();
     try{await f();}catch(error){note.textContent=error instanceof TypeError?'无法连接本机服务。':error.message;}
-    finally{pending=false;buttons.forEach(b=>b.disabled=false);}
+    finally{pending=false;lock();}
   }
   q('cc-import').onclick=()=>action(async()=>{note.textContent='正在读取本机 CC Switch…';render(await api('/import',{}));answer.textContent='';await onChange();});
   q('cc-choose').onclick=()=>action(async()=>{const row=rows.find(r=>r.key===list.value);
