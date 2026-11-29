@@ -12,10 +12,10 @@
 | Python | `3.14.4`，`sqlite3` 可用 | 满足 CC Switch 导入 |
 | CLIProxyAPI | `D:\AI\CLIProxyAPI\app\8.1.8\cli-proxy-api.exe`，PID 在 8317 监听 | **已经更新到 v8.1.8 并正在运行** |
 | CC Switch | `C:\Users\Administrator\.cc-switch\cc-switch.db` 存在 | 已安装 |
-| OpenQQ | `%USERPROFILE%\QPet-Deploy\OpenQQ\openqq.cmd` 不存在 | **尚未安装** |
+| OpenQQ | `%USERPROFILE%\QPet-Deploy\OpenQQ\openqq.cmd` 已就位，`doctor` 除 QQ 仍在运行外通过 | 已安装，待退出 QQ 后启动 |
 | Q-PET 桌宠 | 已安装并可运行，`cn/hy4flash-free` 已实测 | 已可用 |
 
-因此：**不要再下载/覆盖当前 CLIProxyAPI 与 CC Switch 配置**。下面 A、D、E 段本机已有环境，只给“如果换电脑/重装”的做法；真正还需要做的是 OpenQQ、真实 QQ 收发、可选开机启动、托盘与重启验收。
+因此：**不要再下载/覆盖当前 CLIProxyAPI 与 CC Switch 配置**。OpenQQ v0.5.0 已下载、校验并放到统一目录，`doctor` 确认 QQ 安装和原生组件正常；当前 QQ 仍在后台运行，需要你本人从托盘退出。随后完成 OpenQQ 启动、真实 QQ 收发、可选开机启动、托盘与重启验收。
 
 ## 1. 两种窗口
 
@@ -130,6 +130,8 @@ Test-Path -LiteralPath ".\native\bin\openqq-bootstrap.dll"
 ```
 
 `doctor` 中应看到 `platform=win32`、`arch=x64`、`detected.qq.valid=true`、`detected.native.ready=true`、`detected.qqRunning=false`、`qq.supported=true`、`qq.missingExports=[]`。若 QQ 正在运行，回到 4.1 从托盘菜单退出。若 `detected.native.ready=false`，检查是否下载成源码包以及两个原生文件是否存在。若 `detected.qq.valid=false`，找到含 `QQ.exe` 的安装根目录，运行 `.\openqq.cmd doctor --qq-root <目录>`，并在后面的向导中填同一目录。单独出现 `qq.targetMatch=false` 不能单独判定失败，继续看 `qq.supported` 和缺失导出检查。
+
+本机 2026-11-29 实测：OpenQQ 发布包 `SHA256SUMS.txt` 给出 `openqq-v0.5.0-win-x64.zip` 的 SHA-256 为 `55626197e3f0f57438e8043a709b76b0c5725aee99720af769044bdb48a12d9d`，下载文件哈希一致。QQ 安装目录为 `C:\Program Files\Tencent\QQNT`，版本 `9.9.29-47354`，`detected.qq.valid=true`、`detected.native.ready=true`、`qq.supported=true`、`missingExports=[]`；`targetMatch=false` 只表示不在作者实测名单内。当前 `detected.qqRunning=true`，必须先从 QQ 托盘菜单退出，再运行 `.\openqq.cmd doctor` 确认变成 `false`。
 
 ### 4.3 向导必须点的选项
 
