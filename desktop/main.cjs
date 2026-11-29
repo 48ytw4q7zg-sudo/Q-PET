@@ -51,7 +51,7 @@ async function start(){
   avatar=fitAvatar(avatar);
   const measure=()=>geometry.layout(avatar,displayFor(avatar).bounds,expanded,taskCount);
   const snapshot=()=>{const {bounds,...layout}=measure(),d=displayFor(avatar);
-    return {...layout,...geometry.limits(d.bounds,d.scaleFactor),pinned:avatar.pinned,width:avatar.width,expanded,drawerMode};};
+    return {...layout,...geometry.limits(d.bounds,d.scaleFactor),scaleFactor:d.scaleFactor,pinned:avatar.pinned,width:avatar.width,expanded,drawerMode};};
   const persist=()=>{clearTimeout(persistTimer);const temp=stateFile+'.'+process.pid+'.tmp';fs.writeFileSync(temp,JSON.stringify(avatar));fs.renameSync(temp,stateFile);};
   const changed=()=>{const bounds=measure().bounds,current=win.getBounds();if(Object.keys(bounds).some(k=>current[k]!==bounds[k]))win.setBounds(bounds);
     win.webContents.send('qpet:window-state',snapshot());};

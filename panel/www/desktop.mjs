@@ -210,8 +210,10 @@ let windowState={width:240,pinned:true},pointer=null;
 function showMenu(open){petMenu.hidden=!open;avatar.setAttribute('aria-expanded',String(open));
   document.body.classList.toggle('menu-open',open);if(open)$('textBtn').focus({preventScroll:true});}
 function hostState(s){if(!s)return;windowState=s;setPinnedUI(s.pinned,false);const slider=$('petWidth');
-  slider.min=s.minWidth;slider.max=s.maxWidth;slider.value=s.width;$('widthLabel').textContent=s.width+' / '+s.maxWidth;
-  slider.title='当前显示器角色大小范围：'+s.minWidth+'～'+s.maxWidth+' 逻辑像素；角色宽度和高度均不超过屏幕的四分之一';
+  // 滑块按物理像素显示，使 217～369 在任何 Windows 缩放下一致；发送给主进程时换算回 DIP。
+  const f=Number.isFinite(s.scaleFactor)&&s.scaleFactor>0?s.scaleFactor:1,px=v=>Math.round(v*f);
+  slider.min=px(s.minWidth);slider.max=px(s.maxWidth);slider.value=px(s.width);$('widthLabel').textContent=px(s.width)+' / '+px(s.maxWidth);
+  slider.title='角色大小按物理像素显示（当前显示器缩放 '+Math.round(f*100)+'%）；角色宽度和高度均不超过屏幕的四分之一';
   const style=document.documentElement.style;
   for(const [key,v] of Object.entries({avatarX:s.avatarLeft,avatarY:s.avatarTop,avatarW:s.width,avatarH:Math.round(s.width*13/12),cardX:s.cardLeft,cardY:s.cardTop,cardW:s.cardWidth})){
     if(Number.isFinite(v))style.setProperty('--'+key,v+'px');}
@@ -237,7 +239,7 @@ for(const [el,mode] of [[avatar,'move'],[$('resizeGrip'),'resize']]){
 avatar.addEventListener('contextmenu',e=>{e.preventDefault();showMenu(true);});
 avatar.addEventListener('keydown',e=>{if(['Enter',' ','ContextMenu'].includes(e.key)){e.preventDefault();showMenu(true);}});
 avatar.addEventListener('wheel',e=>{e.preventDefault();hostApi().setSize?.(Math.round(windowState.width*(e.deltaY<0?1.08:1/1.08)));},{passive:false});
-$('petWidth').addEventListener('input',e=>hostApi().setSize?.(Number(e.target.value)));
+$('petWidth').addEventListener('input',e=>{const f=Number.isFinite(windowState?.scaleFactor)&&windowState.scaleFactor>0?windowState.scaleFactor:1;hostApi().setSize?.(Math.round(Number(e.target.value)/f));});
 $('menuPin').addEventListener('click',()=>setPinnedUI(!state.pinned));
 $('menuSettings').addEventListener('click',()=>{showMenu(false);hostApi().openSettings?.();});
 $('menuPat').addEventListener('click',async()=>{showMenu(false);const r=await postJson('/api/action',{action:'pat'});if(r.ok)applySnapshot(r.data);});
