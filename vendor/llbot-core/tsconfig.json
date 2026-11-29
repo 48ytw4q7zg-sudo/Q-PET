@@ -1,0 +1,35 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "outDir": "./dist",
+    "skipLibCheck": true,
+    "strict": true,
+    "sourceMap": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ],
+      "@luckylillia-dev/plugin-sdk": [
+        "./packages/plugin-sdk/src/index.ts"
+      ]
+    },
+    "noEmit": true
+  },
+  "include": [
+    "src",
+    "test/fixtures/plugins",
+    "scripts",
+    "test/*.ts"
+  ],
+  "exclude": [
+    "src/plugin/internal/service/webui/FE",
+    "src/**/client",
+    "test/fixtures/plugins/*/lib"
+  ]
+}

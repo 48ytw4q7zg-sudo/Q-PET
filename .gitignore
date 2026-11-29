@@ -22,3 +22,7 @@
 /test-results/
 /.test-work/
 /logs/
+
+**/node_modules/
+**/.venv/
+**/__pycache__/
