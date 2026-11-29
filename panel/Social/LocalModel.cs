@@ -4,7 +4,11 @@ using System.Text.Json;
 namespace QPet.Social;
 
 internal sealed record SocialLine(string Text, string? ReplyTo = null);
-internal sealed record SocialPlan(bool Watched, IReadOnlyList<SocialLine> Lines, bool EndRound, string? NextCue, string Gesture, string Route,string? Sticker=null);
+internal sealed record SocialPlan(bool Watched, IReadOnlyList<SocialLine> Lines, bool EndRound, string? NextCue, string Gesture, string Route,string? Sticker=null)
+{
+    // Host-only metadata: a model cannot supply the destination of memory writes.
+    internal string? CooperationMemoryKey {get;init;}
+}
 internal sealed record Incoming(string Scope,string Id,string Speaker,string Text,bool Direct,bool Addressed,bool ReplyToSelf,bool QuotesOther,string? QuoteId,DateTimeOffset At,bool MentionsOther=false,bool Poke=false,string DisplayName="")
 {
     // Preserve the actual OneBot account and segments for cooperative adapters.

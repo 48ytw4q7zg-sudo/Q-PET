@@ -1,4 +1,5 @@
 using System.Net;
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text.Json;
@@ -105,10 +106,13 @@ internal static class QqBridgeChecks
         await using var gateway=await Gateway.OpenAsync();
         var config=new SocialSettings{QqEnabled=true,OwnerQq="22201",Groups=["33301"],Gateway=gateway.Url+"/probe"};
         var received=new TaskCompletionSource<Incoming>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var receipts=new ConcurrentQueue<QqSendReceipt>();
+        var quoteIdentity=new TaskCompletionSource<(string Account,string Target,string Scope,string Message)>(TaskCreationOptions.RunContinuationsAsynchronously);
         int acknowledged=0;
         await using var bridge=new QqBridge(()=>config,(input,_)=>{
             received.TrySetResult(input);return Task.FromResult(new SocialPlan(false,[],true,null,"inspect","cooperation:maibot"));
-        },(_,_)=>false,(_,_,_)=>acknowledged++,(_,_)=>{},()=>Token);
+        },(_,_)=>false,(_,_,_)=>acknowledged++,(_,_)=>{},()=>Token,receipts.Enqueue,
+            (account,target,scope,message)=>{quoteIdentity.TrySetResult((account,target,scope,message));return false;});
         var peer=await gateway.Connections.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(8));
         await SendAsync(peer,new{post_type="meta_event",meta_event_type="lifecycle",sub_type="connect",self_id=90001,time=1});
         using(var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5)))
@@ -143,6 +147,23 @@ internal static class QqBridgeChecks
         var unknown=await missingReceipt;
         check(!unknown.Sent&&unknown.Status=="unknown"&&acknowledged==1,
             "an action response without a QQ message id remains uncertain and is never called sent");
+
+        var native=bridge.SendLineAsync("owner",new SocialLine("native fixture",null),CancellationToken.None,"90001","22201");
+        action=await gateway.Frames.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        config=config with{OwnerQq="22202"};
+        await SendAsync(peer,new{post_type="meta_event",meta_event_type="lifecycle",sub_type="connect",self_id=90002,time=2});
+        await SendAsync(peer,new{echo=action.GetProperty("echo").GetString(),status="ok",retcode=0,data=new{message_id=900003}});
+        check(await native&&receipts.Last() is {AccountId:"90001",TargetId:"22201",Direct:true,MessageId:"900003"},
+            "QQ receipts retain the actual sending account and recipient when configuration changes before acknowledgement");
+        var wrongNative=await bridge.SendLineAsync("owner",new SocialLine("must not send",null),CancellationToken.None,"90001","22201");
+        var wrongRecipient=await bridge.SendSegmentsAsync("owner",segments,"90002",CancellationToken.None,"22201");
+        check(!wrongNative&&!wrongRecipient.Sent&&!gateway.Frames.Reader.TryRead(out _),
+            "native and cooperative private replies cannot move to a newly selected account or owner");
+        await SendAsync(peer,new{post_type="message",message_type="group",self_id=90002,user_id=22201,group_id=33301,message_id=7002,time=2,
+            message=new object[]{new{type="reply",data=new{id="900003"}},new{type="text",data=new{text="quoted fixture"}}}});
+        var quote=await quoteIdentity.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        check(quote==("90002","33301","qq-group:33301","900003"),
+            "QQ quote recognition receives the actual account and conversation instead of legacy scope alone");
     }
 
     private static object Heartbeat(bool online)=>new{

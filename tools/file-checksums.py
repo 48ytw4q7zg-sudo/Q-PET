@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 
 LEDGER = "SHA256SUMS.txt"
@@ -45,7 +45,7 @@ def read_ledger(path: Path) -> dict[str, str]:
         if (not separator or len(expected) != 64
                 or any(c not in "0123456789abcdef" for c in expected)
                 or not name or name in entries or name == LEDGER
-                or Path(name).is_absolute() or ".." in Path(name).parts
+                or PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts
                 or "\\" in name or ":" in name):
             raise ValueError("Invalid or duplicate release ledger entry")
         entries[name] = expected

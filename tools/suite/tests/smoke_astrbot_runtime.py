@@ -165,7 +165,8 @@ def run(python: Path, keep: bool = False) -> dict:
         env.update({"Q_PET_SUITE_ROOT": str(root), "Q_PET_SUITE_CONFIG": str(root / "config/suite.json"),
                     "ASTRBOT_ROOT": str(instance), "HTTP_HOST": "127.0.0.1",
                     "ASTRBOT_DASHBOARD_INITIAL_PASSWORD": password, "OTEL_SDK_DISABLED": "true",
-                    "DO_NOT_TRACK": "1", "NO_PROXY": "127.0.0.1,localhost", "PYTHONUNBUFFERED": "1"})
+                    "DO_NOT_TRACK": "1", "NO_PROXY": "127.0.0.1,localhost", "PYTHONUNBUFFERED": "1",
+                    "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
         initialized = subprocess.run([str(python), "-m", "astrbot.cli.__main__", "init", "--yes"],
                                      cwd=instance, env=env, capture_output=True, timeout=60)
         if initialized.returncode:

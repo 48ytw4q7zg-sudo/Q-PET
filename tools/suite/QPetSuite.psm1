@@ -256,6 +256,11 @@ function Set-QPetSuiteEnvironment {
     $env:YARN_ENABLE_TELEMETRY = '0'
     $env:BUN_TELEMETRY_DISABLE = '1'
     $env:DO_NOT_TRACK = '1'
+    # Windows PowerShell may pipe native output through an ANSI console. MaiBot
+    # emits Chinese during init/startup, so pin Python's file and stream encodings
+    # rather than inheriting cp1252/cp936 from the user's Windows language.
+    $env:PYTHONUTF8 = '1'
+    $env:PYTHONIOENCODING = 'utf-8'
     $env:Q_PET_SUITE_CONFIG = Join-Path $Root 'config/suite.json'
     $env:UV_TOOL_DIR = Join-Path $Root 'runtime\uv-tools'
     $env:UV_TOOL_BIN_DIR = Join-Path $Root 'runtime\bin'

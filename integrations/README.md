@@ -9,7 +9,7 @@
 1. Q-PET 接收桌面输入，或通过 LLBot OneBot 接收已授权的 QQ 事件。
 2. Q-PET 先登记账号与会话范围，再通过独立的本机 HTTP 服务投递 MaiBot 插件。
 3. 插件调用 SDK 的 `chat.open_session`，把 Host 返回的真实 `session_id` 绑定到 Q-PET，再调用 `gateway.route_message`。返回 `accepted` 只表示 Host 接纳消息。
-4. MaiBot 按完整的 Maisaka 流程决定何时回复、是否调用工具和如何分句。`qpet_lookup` 只有 `query` 一个模型参数。会话信息由本仓库的 Host 补丁强制注入，插件不相信模型填写的群号或会话号。
+4. MaiBot 按完整的 Maisaka 流程决定何时回复、是否调用工具和如何分句。`qpet_lookup` 只有 `query` 一个模型参数；它按上游机制作为延迟工具，通过 `tool_search` 发现并加载定义，再由 Planner 调用。会话信息由本仓库的 Host 补丁强制注入，插件不相信模型填写的群号或会话号。
 5. 查询工具通过 Q-PET 调用 AstrBot `POST /api/v1/chat`，经过 AstrBot 的完整 Agent 和已配置的插件工具。客户端按 SSE 事件读取正文，排除推理、工具参数和结果控制事件。
 6. 工具资料返回 MaiBot，之后通过注册的双工 `MessageGateway` 提交最终消息。
 7. Q-PET 的发送队列先持久化投递记录，再调用真正的 OneBot 发送器。只有收到实际 QQ 消息 ID 才记录 `sent`。MaiBot 收到同一个实际消息 ID，并通过 `message_id_echo` 更新它自己的引用映射。
@@ -76,5 +76,31 @@ python -m unittest discover -s integrations/tests -p 'test_*.py' -v
 ```
 
 CoreChecks 使用真实的本机 HTTP/WebSocket 服务、生产客户端、AstrBot SSE 帧和 OneBot 回执模拟端。Python 测试导入实际固定版本 SDK，通过其装饰器、PluginContext 和能力代理运行真实的 aiohttp 插件监听器；只有 Host RPC 与平台回复是测试端。
+
+源码安装完成后，还可以运行三个独立的进程测试：
+
+| 脚本 | 实际运行的部分 | 使用测试端的部分 |
+| --- | --- | --- |
+| `tools/suite/tests/smoke_astrbot_runtime.py` | 本地构建 AstrBot、真实 Agent、SDK 工具注册、SSE、自动生成的 API Key | 模型供应商、Q-PET 状态接口 |
+| `tools/suite/tests/smoke_maibot_runtime.py` | 本地构建 MaiBot、真实 Host/Planner、工具发现、SDK 双工网关与回调 | 模型供应商、Q-PET/AstrBot 接口 |
+| `tools/suite/tests/smoke_cooperative_runtime.py` | Q-PET 本机服务、MaiBot Host/Planner、AstrBot 完整 Agent、实际角色状态工具、桌面气泡和持久化发送回执 | 仅模型供应商 |
+
+第三项从真实 Q-PET `/api/talk` 输入，要求 MaiBot 调用 `qpet_lookup`、AstrBot 再调用真实 Q-PET 状态工具，随后 MaiBot 继续回复，并检查 Q-PET 实际保存的会话映射与出站记录。测试不会启动 LLBot、登录 QQ 或调用真实模型供应商；它证明桌面协作链路，不冒充 QQ 实机验收。
+
+默认安装目录下，在仓库根目录用 PowerShell 执行：
+
+```powershell
+$SuiteRoot = Join-Path $PWD '.runtime\suite'
+$SuiteState = Get-Content (Join-Path $SuiteRoot 'state\install.json') -Raw | ConvertFrom-Json
+$QPetRuntime = Get-Content '.runtime\qpet\desktop\runtime.json' -Raw | ConvertFrom-Json
+$MaiPython = Join-Path $SuiteRoot 'runtime\uv-tools\maibot\Scripts\python.exe'
+$AstrPython = Join-Path $SuiteRoot 'runtime\uv-tools\astrbot\Scripts\python.exe'
+
+& $SuiteState.paths.python .\tools\suite\tests\smoke_cooperative_runtime.py `
+    --maibot-python $MaiPython --astrbot-python $AstrPython `
+    --qpet-dll $QPetRuntime.assembly --dotnet $QPetRuntime.dotnet
+```
+
+完整测试需要系统允许 MaiBot 的原生进程通信：Windows 使用命名管道，Linux/macOS 使用 Unix Socket。`smoke_maibot_runtime.py --load-only` 仅验证真实 Host 的插件加载合同；`smoke_cooperative_runtime.py --prepare-only` 仅验证实际包、CLI 初始化与配置生成。这两个选项都会明确输出尚未验证完整运行链路，不能作为完整协作通过的依据。
 
 这些检查证明协议、调用、身份、去重、媒体转换和失败路径。真正 QQ 登录后的发送、供应商模型是否接受当前参数、Windows 桌宠动画与整机自启动，仍应在运行它们的 Windows 电脑上验收；测试端返回的 QQ 消息 ID不会称为真实账号的发送记录。

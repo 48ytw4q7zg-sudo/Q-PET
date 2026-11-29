@@ -12,6 +12,7 @@ using System.Threading.Channels;
 namespace QPet.Social;
 
 internal sealed record QqSendResult(bool Sent,string? MessageId,string Status);
+internal sealed record QqSendReceipt(string AccountId,string TargetId,bool Direct,string Scope,string MessageId,string Text);
 
 internal sealed class QqBridge : IAsyncDisposable
 {
@@ -19,13 +20,15 @@ internal sealed class QqBridge : IAsyncDisposable
     private readonly Func<Incoming,CancellationToken,Task<SocialPlan>> decide;
     private readonly Func<string,string,bool> wasSelf;
     private readonly Action<string,string,string> acknowledge;
+    private readonly Action<QqSendReceipt>? confirmed;
+    private readonly Func<string,string,string,string,bool>? scopedWasSelf;
     private readonly Action<Incoming,SocialPlan> finishRound;
     private readonly Func<string?>? tokenProvider;
     private readonly CancellationTokenSource stop=new();
     private readonly SemaphoreSlim send=new(1,1);
     private readonly object gate=new();
     // Guarded by gate: accepting is false once a socket goes down, so no new request outlives its fail-fast sweep.
-    private readonly ConcurrentDictionary<string,(string Scope,string Text,TaskCompletionSource<QqSendResult> Ack)> pending=new();
+    private readonly ConcurrentDictionary<string,(string Scope,string Text,string AccountId,string TargetId,bool Direct,TaskCompletionSource<QqSendResult> Ack)> pending=new();
     private bool accepting;
     // One bounded sequential lane per scope: a slow group never delays another scope.
     private readonly ConcurrentDictionary<string,Lane> lanes=new();
@@ -45,8 +48,8 @@ internal sealed class QqBridge : IAsyncDisposable
     private const int LaneCapacity=64,PokeMemory=512,PokeWindowSeconds=600;
     private static readonly Regex NameJunk=new(@"\[CQ:[^\]]*\]|[\p{C}\[\]<>]",RegexOptions.CultureInvariant);
 
-    internal QqBridge(Func<SocialSettings> settings,Func<Incoming,CancellationToken,Task<SocialPlan>> decide,Func<string,string,bool> wasSelf,Action<string,string,string> acknowledge,Action<Incoming,SocialPlan> finishRound,Func<string?>? tokenProvider=null)
-    {this.settings=settings;this.decide=decide;this.wasSelf=wasSelf;this.acknowledge=acknowledge;this.finishRound=finishRound;this.tokenProvider=tokenProvider;runner=Task.Run(RunAsync);}
+    internal QqBridge(Func<SocialSettings> settings,Func<Incoming,CancellationToken,Task<SocialPlan>> decide,Func<string,string,bool> wasSelf,Action<string,string,string> acknowledge,Action<Incoming,SocialPlan> finishRound,Func<string?>? tokenProvider=null,Action<QqSendReceipt>? confirmed=null,Func<string,string,string,string,bool>? scopedWasSelf=null)
+    {this.settings=settings;this.decide=decide;this.wasSelf=wasSelf;this.acknowledge=acknowledge;this.finishRound=finishRound;this.tokenProvider=tokenProvider;this.confirmed=confirmed;this.scopedWasSelf=scopedWasSelf;runner=Task.Run(RunAsync);}
 
     private sealed class Lane
     {
@@ -236,7 +239,10 @@ internal sealed class QqBridge : IAsyncDisposable
             bool ok=Id(e,"status")=="ok"&&Id(e,"retcode")=="0";
             string sent="";
             if(ok&&e.TryGetProperty("data",out var data)&&data.ValueKind==JsonValueKind.Object)sent=Id(data,"message_id");
-            if(sent.Length>0)acknowledge(request.Scope,sent,request.Text);
+            if(sent.Length>0){
+                acknowledge(request.Scope,sent,request.Text);
+                confirmed?.Invoke(new(request.AccountId,request.TargetId,request.Direct,request.Scope,sent,request.Text));
+            }
             request.Ack.TrySetResult(new(ok&&sent.Length>0,sent.Length>0?sent:null,!ok?"failed":sent.Length>0?"sent":"unknown"));return null;
         }
         string self=Id(e,"self_id"),who=Id(e,"user_id"),group=Id(e,"group_id");
@@ -250,7 +256,8 @@ internal sealed class QqBridge : IAsyncDisposable
         string scope=ScopeOf(kind,who,group,cfg.OwnerQq);
         if(scope.Length==0||!e.TryGetProperty("message",out var m))return null;
         var chain=new OneBotChain(m,self);
-        string text=chain.Text,quote=chain.Quote??"";bool mine=quote.Length>0&&wasSelf(scope,quote);
+        string text=chain.Text,quote=chain.Quote??"";bool mine=quote.Length>0&&
+            (scopedWasSelf?.Invoke(self,direct?who:group,scope,quote)??wasSelf(scope,quote));
         return new Incoming(scope,id,who,text,direct,chain.Addressed,mine,quote.Length>0&&!mine,quote.Length>0?quote:null,TimeOf(e),chain.MentionsOther,false,DisplayName(e,direct))
             {AccountId=self,Segments=m.Clone()};
     }
@@ -306,8 +313,8 @@ internal sealed class QqBridge : IAsyncDisposable
                 var plan=await decide(m,ct);
                 if(ct.IsCancellationRequested||m.Direct&&settings().OwnerQq!=m.Speaker)continue;
                 var delivered=true;
-                foreach(var line in plan.Lines){if(!await SendLineAsync(m.Scope,line,ct)){delivered=false;break;}if(plan.Lines.Count>1)await Task.Delay(220,ct);}
-                if(delivered&&plan.Watched){finishRound(m,plan);if(plan.Sticker is {} sticker)await SendStickerAsync(m.Scope,sticker,ct);}
+                foreach(var line in plan.Lines){if(!await SendLineAsync(m.Scope,line,ct,m.AccountId,m.Direct?m.Speaker:m.Scope[9..])){delivered=false;break;}if(plan.Lines.Count>1)await Task.Delay(220,ct);}
+                if(delivered&&plan.Watched){finishRound(m,plan);if(plan.Sticker is {} sticker)await SendStickerAsync(m.Scope,sticker,ct,m.AccountId,m.Direct?m.Speaker:m.Scope[9..]);}
             }catch(OperationCanceledException)when(ct.IsCancellationRequested){break;}
             // A fault is confined to this one input; no content is written anywhere.
             catch(Exception e)when(e is not (OutOfMemoryException or StackOverflowException)){status="本机社交数据需要检查";}
@@ -322,25 +329,27 @@ internal sealed class QqBridge : IAsyncDisposable
 
     private static bool ScopeAllowed(SocialSettings cfg,string target,bool dm)=>cfg.QqEnabled&&AccountId(target)&&(dm||cfg.Groups.Contains(target,StringComparer.Ordinal));
 
-    internal async Task<bool> SendLineAsync(string scope,SocialLine line,CancellationToken ct)
+    internal async Task<bool> SendLineAsync(string scope,SocialLine line,CancellationToken ct,string? expectedAccount=null,string? expectedTarget=null)
     {
         var cfg=settings();var ws=socket;
         string target=Target(scope,cfg,out bool dm);
-        if(!Ready||ws?.State!=WebSocketState.Open||!ScopeAllowed(cfg,target,dm))return false;
+        if(!Ready||ws?.State!=WebSocketState.Open||!ScopeAllowed(cfg,target,dm)||
+            expectedTarget is not null&&target!=expectedTarget)return false;
         var segments=new List<object>();
         if(line.ReplyTo is {Length:>0 and <=20} id&&long.TryParse(id,out _))segments.Add(new{type="reply",data=new{id}});
         segments.Add(new{type="text",data=new{text=line.Text}});
         var args=new Dictionary<string,object>{{dm?"user_id":"group_id",target},{"message",segments}};
-        return (await DispatchAsync(dm,args,line.Text,scope,ws,cfg,ct)).Sent;
+        return (await DispatchAsync(dm,args,line.Text,scope,ws,cfg,ct,expectedAccount)).Sent;
     }
 
     // Fixed stickers only: one standalone image segment built from AppContext.BaseDirectory/art-stickers/{id}.png.
     // No path, URL or file content comes from the caller; only the label is recorded, exactly like a text line.
-    internal async Task<bool> SendStickerAsync(string scope,string gesture,CancellationToken ct)
+    internal async Task<bool> SendStickerAsync(string scope,string gesture,CancellationToken ct,string? expectedAccount=null,string? expectedTarget=null)
     {
         var cfg=settings();
         string target=Target(scope,cfg,out bool dm);
-        if(!cfg.QqStickers||!Stickers.Contains(gesture,StringComparer.Ordinal)||!ScopeAllowed(cfg,target,dm))return false;
+        if(!cfg.QqStickers||!Stickers.Contains(gesture,StringComparer.Ordinal)||!ScopeAllowed(cfg,target,dm)||
+            expectedTarget is not null&&target!=expectedTarget)return false;
         byte[] bytes;
         try{bytes=await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory,"art-stickers",gesture+".png"),ct);}
         catch(Exception e)when(e is IOException or UnauthorizedAccessException){return false;}
@@ -348,18 +357,18 @@ internal sealed class QqBridge : IAsyncDisposable
         var args=new Dictionary<string,object>{{dm?"user_id":"group_id",target},{"message",new object[]{new{type="image",data=new{file="base64://"+Convert.ToBase64String(bytes)}}}}};
         var ws=socket;
         if(!Ready||ws?.State!=WebSocketState.Open)return false;
-        return (await DispatchAsync(dm,args,"[sticker:"+gesture+"]",scope,ws,cfg,ct)).Sent;
+        return (await DispatchAsync(dm,args,"[sticker:"+gesture+"]",scope,ws,cfg,ct,expectedAccount)).Sent;
     }
 
     // Cooperative output still uses the same authenticated connection and scope checks.
     // Filesystem paths are not a transport format: a plugin can send bounded inline
     // media or a web URL, but cannot make the QQ gateway upload arbitrary local files.
-    internal async Task<QqSendResult> SendSegmentsAsync(string scope,JsonArray segments,string expectedAccount,CancellationToken ct)
+    internal async Task<QqSendResult> SendSegmentsAsync(string scope,JsonArray segments,string expectedAccount,CancellationToken ct,string? expectedTarget=null)
     {
         var cfg=settings();var ws=socket;
         string target=Target(scope,cfg,out bool dm);
         if(!Ready||ws?.State!=WebSocketState.Open||!ScopeAllowed(cfg,target,dm)||
-            !AccountId(expectedAccount)||connectedAccount!=expectedAccount)return new(false,null,"failed");
+            !AccountId(expectedAccount)||connectedAccount!=expectedAccount||expectedTarget is not null&&target!=expectedTarget)return new(false,null,"failed");
         if(!ValidSegments(segments))return new(false,null,"failed");
         var label=string.Concat(segments.Select(segment=>segment?["type"]?.GetValue<string>()=="text"?
             segment?["data"]?["text"]?.ToString():"["+segment?["type"]?.GetValue<string>()+"]"));
@@ -401,11 +410,14 @@ internal sealed class QqBridge : IAsyncDisposable
     private async Task<QqSendResult> DispatchAsync(bool dm,Dictionary<string,object> args,string label,string scope,WebSocket ws,SocialSettings cfg,CancellationToken ct,string? expectedAccount=null)
     {
         if(ct.IsCancellationRequested)return new(false,null,"failed");
+        var account=expectedAccount??connectedAccount;
+        if(!AccountId(account)||account!=connectedAccount)return new(false,null,"failed");
+        var target=Target(scope,cfg,out _);
         var ack=new TaskCompletionSource<QqSendResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         string echo;
         lock(gate){
             if(!accepting||ws!=socket)return new(false,null,"failed");
-            echo=Guid.NewGuid().ToString("N");pending[echo]=(scope,label,ack);
+            echo=Guid.NewGuid().ToString("N");pending[echo]=(scope,label,account,target,dm,ack);
         }
         bool attempted=false;
         try{
@@ -413,7 +425,7 @@ internal sealed class QqBridge : IAsyncDisposable
             await send.WaitAsync(ct);try{
                 var live=settings();var original=Target(scope,cfg,out _);
                 if(!Ready||!ScopeAllowed(live,original,dm)||Target(scope,live,out _)!=original||ws!=socket||ct.IsCancellationRequested||
-                    expectedAccount is not null&&connectedAccount!=expectedAccount)return new(false,null,"failed");
+                    connectedAccount!=account)return new(false,null,"failed");
                 attempted=true;
                 await ws.SendAsync(pkt.AsMemory(),WebSocketMessageType.Text,true,ct);
             }finally{send.Release();}

@@ -19,6 +19,7 @@ internal static class CooperationMemoryChecks
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         var events = new List<JsonObject>();
+        var nativePrompts = new List<string>();
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
@@ -32,6 +33,17 @@ internal static class CooperationMemoryChecks
         {
             context.Response.ContentType = "text/event-stream";
             await context.Response.WriteAsync("data: {\"type\":\"plain\",\"data\":\"ASTR_DESKTOP_REPLY\",\"streaming\":true}\n\ndata: {\"type\":\"end\",\"data\":\"\"}\n\n");
+        });
+        peer.MapPost("/v1/chat/completions", async (HttpContext context) =>
+        {
+            using var body = await JsonDocument.ParseAsync(context.Request.Body);
+            lock (nativePrompts) nativePrompts.Add(body.RootElement.GetRawText());
+            await context.Response.WriteAsJsonAsync(new
+            {
+                model = body.RootElement.GetProperty("model").GetString(),
+                choices = new[] { new { finish_reason = "stop", message = new { role = "assistant",
+                    content = """{"watch":true,"lines":[{"text":"NATIVE_QPET_REPLY"}],"endRound":true,"gesture":"inspect"}""" } } }
+            });
         });
         await peer.StartAsync();
         var previous = Environment.GetEnvironmentVariable("Q_PET_SUITE_ROOT");
@@ -150,6 +162,44 @@ internal static class CooperationMemoryChecks
             await social.TalkAsync("请继续桌面话题", deadline.Token);
             check(Context(desktop).Contains("ASTR_DESKTOP_REPLY") && social.Bubble()?.Text == "ASTR_DESKTOP_REPLY",
                 "the direct AstrBot desktop route records its actual reply in the same scoped memory");
+            config["cooperation"]!["dialogueAgent"] = "qpet";
+            config["cooperation"]!["toolAgent"] = "disabled";
+            config["qq"]!["enabled"] = true;
+            config["qq"]!["botQQ"] = "90003";
+            config["cooperation"]!["botQQ"] = "90003";
+            config["qq"]!["ownerQQ"] = "33303";
+            config["cooperation"]!["ownerQQ"] = "33303";
+            Save();
+            var nativeScope = new CooperationScope("private", "33303", "90003");
+            int beforeMai;
+            lock (events) beforeMai = events.Count;
+            var native = await social.ReceiveQqAsync(new Incoming("owner", "native-one", nativeScope.Id, "我想了解NATIVE_OWNER_ONLY",
+                true, true, false, false, null, DateTimeOffset.UtcNow) { AccountId = nativeScope.BotQq }, deadline.Token);
+            check(native.Route == "model" && native.CooperationMemoryKey == nativeScope.Key && native.Lines.Single().Text == "NATIVE_QPET_REPLY" &&
+                  scopedMemory.Snapshot(nativeScope.Key, DateTimeOffset.UtcNow).Card.Any(x => x.Text.Contains("NATIVE_OWNER_ONLY")),
+                "selecting native Q-PET keeps its direct model route and writes account-scoped cooperative memory");
+            config["qq"]!["ownerQQ"] = "44404";
+            config["cooperation"]!["ownerQQ"] = "44404";
+            Save();
+            var nextNativeScope = new CooperationScope("private", "44404", "90003");
+            native = await social.ReceiveQqAsync(new Incoming("owner", "native-two", nextNativeScope.Id, "你记得什么",
+                true, true, false, false, null, DateTimeOffset.UtcNow) { AccountId = nextNativeScope.BotQq }, deadline.Token);
+            string lastPrompt;
+            lock (nativePrompts) lastPrompt = nativePrompts.Last();
+            check(native.CooperationMemoryKey == nextNativeScope.Key && !lastPrompt.Contains("NATIVE_OWNER_ONLY") && !lastPrompt.Contains("LEGACY_ONLY"),
+                "native Q-PET cannot send the previous owner's or legacy owner's memory to its configured model");
+            var desktopNative = await social.TalkAsync("我想了解NATIVE_DESKTOP_PLAN", deadline.Token);
+            check(desktopNative.CooperationMemoryKey == desktop.Key &&
+                  scopedMemory.Snapshot(desktop.Key, DateTimeOffset.UtcNow).Recent.Any(x => x.IsSelf && x.Text == "NATIVE_QPET_REPLY") &&
+                  !legacy.Snapshot("owner", DateTimeOffset.UtcNow).Recent.Any(x => x.Text == "NATIVE_QPET_REPLY"),
+                "native Q-PET desktop replies use the same separate cooperative history as the other engines");
+            config["qq"]!["enabled"] = false;
+            Save();
+            await social.TickAsync(DateTimeOffset.UtcNow.AddMinutes(5), deadline.Token);
+            lock (nativePrompts) lastPrompt = nativePrompts.Last();
+            lock (events) check(events.Count == beforeMai && lastPrompt.Contains("NATIVE_DESKTOP_PLAN") &&
+                !lastPrompt.Contains("NATIVE_OWNER_ONLY") && !lastPrompt.Contains("LEGACY_ONLY") && social.Bubble()?.Text == "NATIVE_QPET_REPLY",
+                "native Q-PET proactive dialogue uses scoped intentions without dispatching to MaiBot or AstrBot");
         }
         finally
         {

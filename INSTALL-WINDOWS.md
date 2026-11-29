@@ -48,6 +48,22 @@ if ($LASTEXITCODE -ne 0) { throw "更新失败，请检查分支差异。" }
 
 已有本地源码改动时不要直接覆盖或强制重置它们。以下步骤都从包含 `Install-QPetSuite.cmd` 的目录开始。
 
+### 2.3 退出已有运行实例
+
+如果当前已运行旧套件，先从它的统一组件页停止组件，再退出桌宠。不要同时启动旧实例和新目录，否则它们会争用管理页与桥接端口。
+
+旧版默认套件目录是 `%LOCALAPPDATA%\Q-PET\suite`。确实使用这个旧目录时，可从新仓库执行：
+
+```powershell
+$QPetOldSuite = Join-Path $env:LOCALAPPDATA 'Q-PET\suite'
+if (Test-Path -LiteralPath (Join-Path $QPetOldSuite 'state\install.json')) {
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Stop-QPetSuite.ps1 -Root $QPetOldSuite
+    if ($LASTEXITCODE -ne 0) { throw "旧套件未能正常停止，请查看上面的具体进程提示。" }
+}
+```
+
+如果旧套件还开着登录自启动，先在旧统一页关闭；或对同一个旧目录运行 `tools\Set-QPetSuiteStartup.ps1 -Root $QPetOldSuite -Disable`。然后从托盘退出旧桌宠，按下一节安装到当前项目。不要整体移动旧 Python 虚拟环境或复制旧进程记录，它们包含绝对路径。新目录会创建自己的配置和账号隔离记忆，旧数据保留；在新页面填写自己的模型和 QQ 设置即可。
+
 ## 3. 一次安装全部组件
 
 ### 3.1 双击安装

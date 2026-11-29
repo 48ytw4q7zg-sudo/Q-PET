@@ -19,6 +19,8 @@ env:
   DOTNET_NOLOGO: '1'
   YARN_ENABLE_TELEMETRY: '0'
   DO_NOT_TRACK: '1'
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
 
 jobs:
   check:
@@ -125,4 +127,14 @@ jobs:
           $maibotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/maibot/Scripts/python.exe'
           if (!(Test-Path -LiteralPath $maibotPython -PathType Leaf)) { throw 'Installed MaiBot Python environment missing.' }
           & $state.paths.python ./tools/suite/tests/smoke_maibot_runtime.py --python $maibotPython
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise actual Q-PET, MaiBot and AstrBot as one desktop chain
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $desktop = Get-Content -LiteralPath .runtime/qpet/desktop/runtime.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $maibotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/maibot/Scripts/python.exe'
+          $astrbotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/astrbot/Scripts/python.exe'
+          & $state.paths.python ./tools/suite/tests/smoke_cooperative_runtime.py --maibot-python $maibotPython --astrbot-python $astrbotPython --qpet-dll $desktop.assembly --dotnet $desktop.dotnet
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

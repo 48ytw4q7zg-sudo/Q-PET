@@ -31,6 +31,21 @@ try {
     $buildPlan = (& $shell -NoProfile -File (Join-Path $repo 'tools/Build-QPetSources.ps1') -Root $planRoot -Plan | Out-String) | ConvertFrom-Json
     Assert-That (!$buildPlan.modifiesFiles -and !$buildPlan.performsDownloads -and !(Test-Path -LiteralPath $planRoot)) 'Build planning must not create files or download tools.'
 
+    # Run the actual environment initializer in a child process so its private
+    # cache/runtime variables do not leak into unrelated tests.
+    $environmentProbe = Join-Path $testRoot 'environment-probe.ps1'
+    @'
+param([string]$ModulePath, [string]$Root)
+Import-Module $ModulePath -Force -DisableNameChecking
+$env:PYTHONUTF8 = '0'
+$env:PYTHONIOENCODING = 'cp1252'
+Set-QPetSuiteEnvironment $Root $null
+if ($env:PYTHONUTF8 -cne '1' -or $env:PYTHONIOENCODING -cne 'utf-8') { throw 'Managed Python must use UTF-8.' }
+if (Test-Path -LiteralPath $Root) { throw 'Preparing the environment must not create runtime files.' }
+'@ | Set-Content -LiteralPath $environmentProbe -Encoding ASCII
+    & $shell -NoProfile -File $environmentProbe -ModulePath (Join-Path $repo 'tools/suite/QPetSuite.psm1') -Root $planRoot
+    Assert-That ($LASTEXITCODE -eq 0) 'Python startup must support Unicode on non-Chinese Windows consoles.'
+
     # A real controller copy must exclude ignored former installs and secrets,
     # rather than trusting gitignore (Copy-Item does not consult it).
     $copySource = Join-Path $testRoot 'controller source'

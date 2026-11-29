@@ -33,7 +33,8 @@ def free_port():
         return s.getsockname()[1]
 
 
-def diagnostic_excerpt(directory: Path, private: dict, model_key: str) -> list[str]:
+def diagnostic_excerpt(directory: Path, private: dict, model_key: str,
+                       filenames=("init.log", "host-loader.log", "maibot.log")) -> list[str]:
     """Only expose bounded exception/frame lines from this generated fixture.
 
     MaiBot writes generated WebUI credentials during first start. Never publish
@@ -55,7 +56,7 @@ def diagnostic_excerpt(directory: Path, private: dict, model_key: str) -> list[s
     sensitive = re.compile(r"token|password|secret|api.?key|authorization|credential|密码|口令|令牌", re.I)
     relevant = re.compile(r"Traceback|^\s*File .+, line \d+|\b\w*(?:Error|Exception):|qpet\.cooperation-bridge.*(?:失败|failed|error)", re.I)
     result = []
-    for name in ("init.log", "host-loader.log", "maibot.log"):
+    for name in filenames:
         path = directory / name
         if not path.is_file():
             continue
@@ -190,7 +191,8 @@ def run(python: Path, keep=False, load_only=False):
         ports={name:free_port() for name in configure.DEFAULT_PORTS}; ports['qpetBridge']=fixture_port
         if len(set(ports.values())) != len(ports): raise RuntimeError('Ephemeral ports collided, retry the smoke test.')
         env=os.environ.copy(); env.update({'Q_PET_SUITE_ROOT':str(root),'Q_PET_SUITE_CONFIG':str(root/'config/suite.json'),
-            'DO_NOT_TRACK':'1','OTEL_SDK_DISABLED':'true','NO_PROXY':'127.0.0.1,localhost','PYTHONUNBUFFERED':'1','MAIBOT_INSTANCE_DIR':str(instance)})
+            'DO_NOT_TRACK':'1','OTEL_SDK_DISABLED':'true','NO_PROXY':'127.0.0.1,localhost','PYTHONUNBUFFERED':'1',
+            'PYTHONUTF8':'1','PYTHONIOENCODING':'utf-8','MAIBOT_INSTANCE_DIR':str(instance)})
         initialized=subprocess.run([str(python),'-m','src.cli.tool','init','--directory',str(instance)],cwd=instance,env=env,capture_output=True,timeout=60)
         (directory/'init.log').write_bytes(initialized.stdout+initialized.stderr)
         if initialized.returncode: raise RuntimeError('Real MaiBot CLI init failed; inspect private init.log.')
