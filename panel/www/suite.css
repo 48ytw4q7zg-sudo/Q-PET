@@ -1,0 +1,27 @@
+#panel-suite { max-width: none; padding-bottom: 32px; }
+.suite-intro { line-height: 1.7; color: var(--text-dim); }
+.tabs { flex-wrap: wrap; }
+.suite-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.suite-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.suite-card { border: 1px solid var(--line); border-radius: 14px; padding: 16px; background: var(--bg-card); }
+.suite-card h3 { margin: 0 0 8px; }
+.suite-card p { line-height: 1.55; overflow-wrap: anywhere; }
+.suite-card .suite-state { font-weight: 650; }
+.suite-card[data-health="listening"] .suite-state { color: var(--ok); }
+.suite-card[data-health="unmanaged-listener"] .suite-state { color: var(--warn); }
+.suite-card-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.suite-form { margin-top: 20px; }
+.suite-form fieldset { margin: 0 0 18px; border: 1px solid var(--line, #30435b); border-radius: 14px; padding: 16px; }
+.suite-form legend { font-weight: 650; padding: 0 6px; }
+.suite-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+.suite-fields label { display: flex; flex-direction: column; gap: 7px; }
+.suite-fields input, .suite-fields textarea { width: 100%; box-sizing: border-box; }
+.suite-fields textarea { min-height: 78px; resize: vertical; }
+.suite-check { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; }
+.suite-status { min-height: 1.5em; line-height: 1.65; overflow-wrap: anywhere; }
+.suite-status[data-error="true"] { color: var(--bad); }
+.suite-private-note, .suite-path { font-size: 12px; line-height: 1.6; color: var(--text-dim); overflow-wrap: anywhere; }
+.suite-form details { margin-bottom: 16px; }
+.suite-form details .suite-fields { margin-top: 14px; }
+[data-theme="light"] .suite-card { background: #f3f7fc; }
+@media (max-width: 540px) { .suite-fields { grid-template-columns: 1fr; } .suite-cards { grid-template-columns: 1fr; } }

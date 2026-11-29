@@ -1,5 +1,6 @@
 import { createStage } from './renderer.mjs';
 import { initSocial } from './social.mjs';
+import { initSuite } from './suite.mjs';
 
 const PHASE_TEXT = { idle: '闲置', working: '工作中', waiting: '等待中', completed: '已完成', failed: '失败' };
 const DIARY_TEXT = { pat: '摸摸', feed: '喂食', checkin: '签到', doze: '打盹', stretch: '伸懒腰', coffee: '喝咖啡', snack: '吃点心', blush: '害羞', cube: '方块', surprise: '惊喜' };
@@ -462,6 +463,7 @@ window.addEventListener('beforeunload', () => { try { stage.dispose(); } catch {
 
 initTabs();
 initSocial();
+initSuite();
 initActions();
 initSettings();
 $('openDesktop').addEventListener('click',async()=>{

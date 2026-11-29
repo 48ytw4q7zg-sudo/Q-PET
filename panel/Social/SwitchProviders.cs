@@ -21,9 +21,10 @@ internal sealed partial class LocalModel
         try{File.WriteAllBytes(tmp,JsonSerializer.SerializeToUtf8Bytes(value,Json));File.Move(tmp,shelfFile,true);}
         finally{File.Delete(tmp);}
     }
-    private static async Task<T> Cli<T>(string mode,object input,CancellationToken ct)
+    private async Task<T> Cli<T>(string mode,object input,CancellationToken ct)
     {
-        var python=(Environment.GetEnvironmentVariable("PATH")??"").Split(Path.PathSeparator)
+        var suite=new CompanionSuite(Path.GetDirectoryName(Path.GetFullPath(root))!);
+        var python=suite.PythonExecutable() ?? (Environment.GetEnvironmentVariable("PATH")??"").Split(Path.PathSeparator)
             .Select(p=>p.Trim('"')).Where(Path.IsPathFullyQualified).Select(p=>Path.Combine(p,"python.exe"))
             .FirstOrDefault(p=>File.Exists(p)&&!p.Contains("\\WindowsApps\\",StringComparison.OrdinalIgnoreCase))
             ??throw new InvalidDataException("导入 CC Switch 需要安装 Python 3.11 或更新版本。");
@@ -85,6 +86,7 @@ internal sealed partial class LocalModel
     }
     private async Task<Auth?> AuthForAsync(Provider p,CancellationToken ct)
     {
+        if(p.CredentialRef.Source=="qpet-suite")return SuiteAuth(p);
         if(p.CredentialRef.Source!="cc-switch")return Credential(p) is {Length:>0} key?new(key):null;
         var pos=p.CredentialRef.Id.IndexOf(':');if(pos<1)return null;
         var auth=await Cli<Auth>("resolve",new{app=p.CredentialRef.Id[..pos],id=p.CredentialRef.Id[(pos+1)..],
@@ -94,6 +96,7 @@ internal sealed partial class LocalModel
     private static void SetAuth(HttpRequestMessage request,Auth auth,bool anthropic)
     {
         if(anthropic){request.Headers.TryAddWithoutValidation("anthropic-version",auth.Headers?.GetValueOrDefault("anthropic-version")??"2023-06-01");}
+        if(auth.Key.Length==0)return;
         if(anthropic&&!string.Equals(auth.AuthHeader,"Authorization",StringComparison.OrdinalIgnoreCase))
             request.Headers.Add("x-api-key",auth.Key);
         else request.Headers.Authorization=new("Bearer",auth.Key);

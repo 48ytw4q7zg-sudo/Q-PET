@@ -21,7 +21,7 @@ DeepSeek-Pet 将参考角色设计署名给 **@ZipZipPipe**，将原版 dsh-pet 
 
 另一个人设参考来自用户提供的 `xiaojingyu/prompt.txt` 与 `xiaojingyu/persona.json`，原卡标注作者为「QQ Agent 内置」。本项目据此另写本地台词，在 `panel/persona/q-pet.json` 中维护称呼、动作回应和认真话题的语气。
 
-各作者保留其代码、角色和素材的权利。该角色的公开再分发与商用授权尚未核实。仓库采用私有可见性。
+各作者保留其代码、角色和素材的权利。该角色的公开再分发与商用授权尚未核实。仓库目前公开可见；仓库可见性本身不授予角色、素材的再分发或商用权利。本次一体化改动保留上述署名，不把上游组件的代码许可证套用于角色素材，也不替原作者重新授权。
 
 图集遵循 OpenAI Pets `create-pet` v2 规范，动作使用本次生成的姿势，以 Pillow 分帧并导出为无损 WebP。 [OpenAI Pets](https://learn.chatgpt.com/docs/pets) · [Pillow](https://github.com/python-pillow/Pillow)
 
@@ -48,3 +48,21 @@ Q-PET 使用 Real-ESRGAN AnimeVideo V3 离线处理自有姿势。推理网络�
 | [NoneBot OneBot 11](https://github.com/nonebot/adapter-onebot/blob/8e0d1145a7106f0c4e2b383e39e5bcf1dfd1d86d/nonebot/adapters/onebot/v11/bot.py) | 回复与提及识别 | 同群已确认发送的消息可识别为引用自己，数组和 CQ 码分别处理 |
 | [OneBot 通知规范](https://github.com/botuniverse/onebot-11/blob/d4456ee706f9ada9c2dfde56a2bcfc69752600e4/event/notice.md) · [消息段规范](https://github.com/botuniverse/onebot-11/blob/d4456ee706f9ada9c2dfde56a2bcfc69752600e4/message/segment.md) | 拍一拍事件、回复与图片消息段 | 核对账号与目标，八张本地角色贴图可单独发送 |
 | [OpenCV DIS 光流](https://docs.opencv.org/4.x/de/d4f/classcv_1_1DISOpticalFlow.html) | 稠密位移场估算 | 离线双向追踪原稿，检查每对姿势过渡中的三角形，驱动 4K 中间帧 |
+
+## 一体化运行组件与致谢
+
+本版把安装、组件生命周期、基础模型配置和 QQ 分工接入 Q-PET；以下项目的核心能力由各自上游实现。安装器读取 [固定来源清单](deploy/components.lock.json)，校验后将官方发行包安装到使用者的本机目录。上游名称、版本、来源和各自数据目录均予保留。
+
+| 上游与维护团队 | 固定版本 | 整合方式与许可记录 |
+| --- | --- | --- |
+| [LuckyLilliaBot / LuckyLilliaDev](https://github.com/LuckyLilliaDev/LuckyLilliaBot) | 9.0.6 | 官方 Desktop 包提供 QQ 宿主；核心 GPL-2.0，Desktop 仓库未见单列许可证，不能把整个发行包视作已由 GPL 覆盖 |
+| [NTQQ 协议插件 / LuckyLilliaDev](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol) | 1.0.5 | 原生 / 直连协议插件，GPL-2.0；Auth Token 与原生组件要求由上游决定 |
+| [OneBot11 插件 / LuckyLilliaDev](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11) | 1.0.4 | 正向与反向 OneBot v11 WebSocket，GPL-2.0 |
+| [AstrBot / AstrBotDevs](https://github.com/AstrBotDevs/AstrBot) | 4.29.4 | 在独立 Python 3.12 工具环境运行原项目，AGPL-3.0-or-later |
+| [MaiBot / Mai-with-u](https://github.com/Mai-with-u/MaiBot) | 1.4.8 | 在独立 Python 3.13 工具环境运行原项目，GPL-3.0 |
+| [MaiBot-SnowLuma-Adapter / MaiBot 团队](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter) | 1.3.3 / 固定提交 | 安装为 MaiBot 官方 OneBot 插件；其 `_manifest.json` 声明 GPL-v3.0-or-later，声明原文随本仓库保留 |
+| [uv / Astral](https://github.com/astral-sh/uv) | 0.13.10 | 取得和隔离 Python 工具环境，MIT / Apache-2.0 |
+
+感谢这些维护者提供 QQ 协议适配、插件生态、群聊人格、运行环境和文档，也感谢 [OneBot](https://github.com/botuniverse/onebot-11)、[Node.js](https://nodejs.org/)、[.NET](https://dotnet.microsoft.com/)、[Python](https://www.python.org/) 与 [Electron](https://www.electronjs.org/) 社区。这里的「一体化」指统一安装和管理；Q-PET、AstrBot、MaiBot 仍分别运行并维护各自记忆，上游项目没有因此成为 Q-PET 原创代码。
+
+固定提交、原许可证链接、逐包 SHA-256、保存的许可证副本和 Desktop 包授权边界详见 [third_party/UPSTREAMS.md](third_party/UPSTREAMS.md)。本仓库没有重新托管腾讯 QQ、LLBot Desktop 二进制、Live2D 专有 Core 或使用者的密钥、登录态和聊天记录；安装器按来源取得所需组件。将来若制作离线整包或修改上游代码分发，需另行满足对应许可的源码提供、署名和其他条件。

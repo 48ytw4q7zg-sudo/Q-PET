@@ -1,0 +1,169 @@
+[CmdletBinding()]
+param([switch]$WindowsLifecycle)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$module = Import-Module (Join-Path $repo 'tools\suite\QPetSuite.psm1') -Force -PassThru -DisableNameChecking
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('qpet-suite-tests-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($testRoot)
+
+function Assert-That([bool]$Condition, [string]$Message) {
+    if (!$Condition) { throw ('FAIL: ' + $Message) }
+}
+
+function Assert-Throws([scriptblock]$Action, [string]$Message) {
+    $threw = $false
+    try { & $Action } catch { $threw = $true }
+    Assert-That $threw $Message
+}
+
+try {
+    # The user can preview on a fresh machine without touching the chosen root.
+    $planRoot = Join-Path $testRoot 'plan folder with spaces'
+    $shell = (Get-Process -Id $PID).Path
+    $planText = & $shell -NoProfile -File (Join-Path $repo 'tools\Install-QPetSuite.ps1') -Root $planRoot -Plan -NoStart
+    Assert-That ($LASTEXITCODE -eq 0) 'Plan should succeed.'
+    $plan = ($planText | Out-String) | ConvertFrom-Json
+    Assert-That (!$plan.modifiesFiles -and !$plan.performsDownloads -and !$plan.startAfterInstall) 'Plan flags must match actual behavior.'
+    Assert-That (!(Test-Path -LiteralPath $planRoot)) 'Plan must not create the runtime directory.'
+    Assert-That (@($plan.components).Count -eq 6) 'All six pinned components must be in the plan.'
+
+    $manifest = Get-QPetSuiteManifest
+    Assert-That ($manifest.components.llbot.artifact.sha256.Length -eq 64) 'The pinned LLBot download must be verified.'
+    Assert-Throws { Assert-QPetSuiteDownloadUrl 'http://github.com/example.zip' } 'Plain HTTP must be rejected.'
+    Assert-Throws { Assert-QPetSuiteDownloadUrl 'https://github.com.example.test/example.zip' } 'Lookalike hosts must be rejected.'
+    Assert-Throws { Assert-QPetSuiteDownloadUrl 'https://token@github.com/example.zip' } 'Embedded credentials must be rejected.'
+
+    # A verified cache hit must not need network access; a malformed checksum is rejected before download.
+    $cacheRoot = Join-Path $testRoot 'cached'
+    [void][IO.Directory]::CreateDirectory((Join-Path $cacheRoot 'cache'))
+    $cachedFile = Join-Path $cacheRoot 'cache\fixture.zip'
+    [IO.File]::WriteAllText($cachedFile, 'verified cached bytes')
+    $hash = (Get-FileHash -LiteralPath $cachedFile -Algorithm SHA256).Hash
+    $result = Get-QPetSuiteDownload $cacheRoot 'https://github.com/fixture/fixture.zip' 'fixture.zip' $hash
+    Assert-That ($result -eq $cachedFile) 'A valid cached artifact must be reused.'
+    Assert-Throws { Get-QPetSuiteDownload $cacheRoot 'https://github.com/fixture/fixture.zip' 'fixture.zip' 'bad-hash' } 'Missing checksums must fail before downloading.'
+    Assert-Throws { Get-QPetSuiteDownload $cacheRoot 'https://github.com/fixture/fixture.zip' '../escape.zip' $hash } 'Download paths must be confined to the cache.'
+
+    # ZIP extraction must reject traversal on both POSIX and Windows path spellings.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    foreach ($name in @('../outside.txt', 'folder/../../outside.txt', 'C:/outside.txt')) {
+        $archive = Join-Path $testRoot ([guid]::NewGuid().ToString('N') + '.zip')
+        $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $entry = $zip.CreateEntry($name)
+            $writer = [IO.StreamWriter]::new($entry.Open())
+            try { $writer.Write('must not escape') } finally { $writer.Dispose() }
+        } finally { $zip.Dispose() }
+        $target = Join-Path $testRoot ('extract-' + [guid]::NewGuid().ToString('N'))
+        Assert-Throws { Expand-QPetSuiteZip $archive $target } 'Unsafe ZIP entries must be rejected.'
+    }
+    Assert-That (!(Test-Path -LiteralPath (Join-Path $testRoot 'outside.txt'))) 'No archive member may escape.'
+
+    $statusRoot = Join-Path $testRoot 'readonly-status'
+    $status = Get-QPetSuiteStatus $statusRoot
+    Assert-That (!$status.installed -and @($status.components).Count -eq 3) 'Fresh-machine status must report three missing components.'
+    Assert-That (!(Test-Path -LiteralPath $statusRoot)) 'Status must remain read-only.'
+
+    # An interrupted install must not launch upstream defaults, even if its
+    # executable/install metadata was already written by an older controller.
+    $incomplete = Join-Path $testRoot 'incomplete initialization'
+    Write-QPetSuiteJson (Join-Path $incomplete 'state\install.json') @{ schemaVersion = 1 }
+    foreach ($stage in @('missing', 'private-only', 'wrong-schema')) {
+        if ($stage -ne 'missing') { Write-QPetSuiteJson (Join-Path $incomplete 'config\suite.json') @{ schemaVersion = 1 } }
+        if ($stage -eq 'wrong-schema') { Write-QPetSuiteJson (Join-Path $incomplete 'state\configuration.json') @{ schemaVersion = 2 } }
+        $failure = ''
+        try { Start-QPetSuiteManaged $incomplete 'astrbot' } catch { $failure = $_.Exception.Message }
+        Assert-That ($failure -like '*configuration is incomplete*') 'Starting an uninitialized suite must fail at the safe configuration gate.'
+        Assert-That (!(Test-Path -LiteralPath (Join-Path $incomplete 'state\processes.json'))) 'A blocked start must not write a process record.'
+    }
+    Write-QPetSuiteJson (Join-Path $incomplete 'state\configuration.json') @{ schemaVersion = 1; configured = $false }
+    Assert-QPetSuiteInitialized $incomplete
+
+    $portsRoot = Join-Path $testRoot 'ports'
+    Write-QPetSuiteJson (Join-Path $portsRoot 'state\configuration.json') @{ ports = @{ onebot = 6185; astrbotWeb = 6185 } }
+    Assert-Throws { Get-QPetSuitePorts $portsRoot } 'Overlapping ports must be rejected.'
+    Write-QPetSuiteJson (Join-Path $portsRoot 'state\configuration.json') @{ ports = @{ onebot = 80 } }
+    Assert-Throws { Get-QPetSuitePorts $portsRoot } 'Privileged ports must be rejected.'
+
+    # Exercise atomic state replacement and exclusive lifecycle locks.
+    $jsonPath = Join-Path $testRoot 'state\replacement.json'
+    Write-QPetSuiteJson $jsonPath @{ value = 'first' }
+    Write-QPetSuiteJson $jsonPath @{ value = 'second' }
+    Assert-That ((Read-QPetSuiteJson $jsonPath).value -eq 'second') 'State replacement must be atomic and readable.'
+    $lock = Enter-QPetSuiteLock $testRoot
+    try { Assert-Throws { $other = Enter-QPetSuiteLock $testRoot; $other.Dispose() } 'Concurrent lifecycle operations must not acquire the same lock.' }
+    finally { $lock.Dispose() }
+
+    if ($WindowsLifecycle) {
+        Assert-QPetSuiteWindows
+        $aclRoot = Join-Path $testRoot 'private runtime'
+        Initialize-QPetSuiteRoot $aclRoot
+        $acl = Get-Acl -LiteralPath $aclRoot
+        Assert-That $acl.AreAccessRulesProtected 'The private runtime must not inherit access from a shared parent.'
+        $allowed = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544')
+        foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            Assert-That ($rule.IdentityReference.Value -in $allowed) 'Only the current user, SYSTEM and administrators may access suite credentials.'
+        }
+        Initialize-QPetSuiteRoot $aclRoot
+        $unrelated = Join-Path $testRoot 'unrelated'
+        [void][IO.Directory]::CreateDirectory($unrelated)
+        [IO.File]::WriteAllText((Join-Path $unrelated 'keep.txt'), 'unrelated data')
+        Assert-Throws { Initialize-QPetSuiteRoot $unrelated } 'The installer must not take over a nonempty unrelated directory.'
+        $lifecycle = Join-Path $testRoot 'lifecycle with spaces'
+        $wrapper = Join-Path $lifecycle 'control\tools\suite\Run-Component.ps1'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $wrapper))
+        Copy-Item -LiteralPath (Join-Path $repo 'tools\suite\QPetSuite.psm1') -Destination (Join-Path (Split-Path -Parent $wrapper) 'QPetSuite.psm1')
+        @'
+param([string]$Root, [string]$Component, [string]$InstanceId)
+$ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'QPetSuite.psm1') -DisableNameChecking
+$job = New-QPetSuiteLifetimeJob
+try {
+    $child = Start-Process -FilePath (Get-QPetSuitePowerShell) -ArgumentList '-NoProfile -Command "Start-Sleep -Seconds 90"' -PassThru -WindowStyle Hidden
+    [IO.File]::WriteAllText((Join-Path $Root 'child.pid'), [string]$child.Id)
+    Start-Sleep -Seconds 90
+} finally { $job.Dispose() }
+'@ | Set-Content -LiteralPath $wrapper -Encoding ASCII
+        $powerShell = Get-QPetSuitePowerShell
+        Write-QPetSuiteJson (Join-Path $lifecycle 'state\install.json') @{ schemaVersion = 1; paths = @{ llbot = $powerShell; astrbot = $powerShell; maibot = $powerShell } }
+        $listeners = @()
+        $freePorts = @()
+        try {
+            1..5 | ForEach-Object {
+                $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+                $listener.Start(); $listeners += $listener; $freePorts += $listener.LocalEndpoint.Port
+            }
+        } finally { $listeners | ForEach-Object { $_.Stop() } }
+        Write-QPetSuiteJson (Join-Path $lifecycle 'config\suite.json') @{ schemaVersion = 1 }
+        Write-QPetSuiteJson (Join-Path $lifecycle 'state\configuration.json') @{ schemaVersion = 1; configured = $false; ports = @{ llbotWeb = $freePorts[0]; onebot = $freePorts[1]; astrbotWeb = $freePorts[2]; astrbotWs = $freePorts[3]; maibotWeb = $freePorts[4] } }
+        $collision = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $freePorts[2])
+        $collision.Start()
+        try { Assert-Throws { Start-QPetSuiteManaged $lifecycle 'astrbot' } 'An unrelated port listener must block startup without being killed.' }
+        finally { $collision.Stop() }
+        Start-QPetSuiteManaged $lifecycle 'astrbot'
+        try {
+            $first = (Get-QPetSuiteProcessRecords $lifecycle)['astrbot']
+            Assert-That (Test-QPetSuiteOwnedProcess $lifecycle $first) 'A new managed wrapper must prove its identity.'
+            Start-QPetSuiteManaged $lifecycle 'astrbot'
+            $second = (Get-QPetSuiteProcessRecords $lifecycle)['astrbot']
+            Assert-That ($first.pid -eq $second.pid) 'Starting twice must not spawn a duplicate.'
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            $childStamp = Join-Path $lifecycle 'child.pid'
+            while (!(Test-Path -LiteralPath $childStamp) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            Assert-That (Test-Path -LiteralPath $childStamp) 'The wrapper must create its job-protected child.'
+            $childPid = [int][IO.File]::ReadAllText($childStamp)
+            Assert-That ([bool](Get-Process -Id $childPid -ErrorAction SilentlyContinue)) 'The child must be running before Stop.'
+            $first.startTimeUtcTicks = '1'
+            Assert-That (!(Test-QPetSuiteOwnedProcess $lifecycle $first)) 'A reused PID/start-time mismatch must never count as owned.'
+        } finally { Stop-QPetSuiteManaged $lifecycle 'astrbot' }
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        while ((Get-Process -Id $childPid -ErrorAction SilentlyContinue) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        Assert-That (!(Get-Process -Id $childPid -ErrorAction SilentlyContinue)) 'Stopping the wrapper must also stop its job-protected descendant.'
+        $status = Get-QPetSuiteStatus $lifecycle
+        Assert-That (!($status.components | Where-Object id -eq 'astrbot').running) 'Stop must terminate the managed wrapper.'
+    }
+    Write-Host 'Q-PET suite installer boundary tests passed.'
+} finally {
+    if (Test-Path -LiteralPath $testRoot) { Remove-Item -LiteralPath $testRoot -Recurse -Force }
+}

@@ -145,11 +145,12 @@ internal static class Program
         if (!created) return;
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(o => { o.AddServerHeader = false; o.Limits.MaxRequestBodySize = 8192; o.Listen(IPAddress.Loopback, 0); });
+        builder.WebHost.ConfigureKestrel(o => { o.AddServerHeader = false; o.Limits.MaxRequestBodySize = 16 * 1024; o.Listen(IPAddress.Loopback, 0); });
         await using var app = builder.Build();
         var models = new ModelLibrary(DataDirectory, AppDirectory); models.Refresh();
         var sessions = Environment.GetEnvironmentVariable("Q_PET_SESSIONS_DIR") ?? Path.Combine(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"), "sessions");
         await using var service = new PanelService(DataDirectory, sessions, models);
+        var suite = new CompanionSuite(DataDirectory);
         var lastRequest = Stopwatch.GetTimestamp();
         app.Use(async (context, next) =>
         {
@@ -171,10 +172,34 @@ internal static class Program
             catch (Exception ex) when (!context.Response.HasStarted && ex is ArgumentException or JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
             {
                 context.Response.StatusCode = ex is ArgumentException or JsonException ? 400 : 422;
-                await context.Response.WriteAsJsonAsync(new { error = ex is ArgumentException ? ex.Message : "本机资源或数据无效，请核对后重试。" });
+                await context.Response.WriteAsJsonAsync(new { error = ex is ArgumentException or SuiteOperationException ? ex.Message : "本机资源或数据无效，请核对后重试。" });
             }
         });
         app.MapGet("/api/state", async (CancellationToken ct) => Results.Json(await service.ReadAsync(ct), Json));
+        app.MapGet("/api/suite", async (CancellationToken ct) => Results.Json(await suite.StateAsync(ct), Json));
+        app.MapPost("/api/suite/action", async (HttpRequest request, CancellationToken ct) =>
+        {
+            using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
+            var value=doc.RootElement;
+            if(value.ValueKind!=JsonValueKind.Object || !value.TryGetProperty("command",out var command) || command.ValueKind!=JsonValueKind.String)
+                throw new ArgumentException("请选择一体化操作。");
+            if(value.TryGetProperty("component",out var c)&&c.ValueKind!=JsonValueKind.String)
+                throw new ArgumentException("请选择有效的组件。");
+            var component=c.ValueKind==JsonValueKind.String?c.GetString()!:"All";
+            return Results.Json(await suite.ActAsync(command.GetString()!,component,ct),Json);
+        });
+        app.MapPost("/api/suite/configuration", async (HttpRequest request, CancellationToken ct) =>
+        {
+            using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
+            return Results.Json(await suite.ConfigureAsync(doc.RootElement,service.Social,ct),Json);
+        });
+        app.MapPost("/api/suite/open", async (HttpRequest request, CancellationToken ct) =>
+        {
+            using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
+            if(doc.RootElement.ValueKind!=JsonValueKind.Object || !doc.RootElement.TryGetProperty("component",out var component) || component.ValueKind!=JsonValueKind.String)
+                throw new ArgumentException("请选择一个组件管理页。");
+            return Results.Json(suite.Open(component.GetString()!),Json);
+        });
         app.MapPost("/api/action", async (HttpRequest request, CancellationToken ct) =>
         {
             using var doc = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
@@ -255,6 +280,7 @@ internal static class Program
             ["task-cards.mjs"] = "text/javascript",
             ["hit-test.mjs"] = "text/javascript",
             ["provider-ui.mjs"] = "text/javascript",
+            ["suite.mjs"] = "text/javascript", ["suite.css"] = "text/css",
             ["assets/spritesheet.webp"] = "image/webp",
             ["assets/gestures.webp"] = "image/webp",
             ["vendor/pixi.min.js"] = "text/javascript",

@@ -2,6 +2,23 @@
 **/obj/
 **/target/
 **/__pycache__/
+**/.venv/
+**/.pytest_cache/
 
-# Private companion deployment data: tokens, QQ sessions, chat databases.
+# Managed programs, tokens, QQ sessions, and conversation data stay on this PC.
+/.runtime/
+/suite/
+/suite-runtime/
 /deploy/local/
+/deploy/suite.json
+/.env
+/.env.local
+/.env.*.local
+
+# Disposable local verification outputs, never the source tests under tools/suite.
+/.suite-test/
+/.suite-tests/
+/.test-runtime/
+/test-results/
+/.test-work/
+/logs/

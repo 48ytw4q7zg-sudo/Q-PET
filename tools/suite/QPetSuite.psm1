@@ -1,0 +1,606 @@
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$script:SuiteSource = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$script:Utf8 = [Text.UTF8Encoding]::new($false)
+
+function Get-QPetSuiteProperty {
+    param($Object, [string]$Name, $Default = $null)
+    if ($null -eq $Object) { return $Default }
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property) { return $Default }
+    return $property.Value
+}
+
+function Resolve-QPetSuiteRoot {
+    param([string]$Root)
+    if ([string]::IsNullOrWhiteSpace($Root)) { $Root = $env:Q_PET_SUITE_ROOT }
+    if ([string]::IsNullOrWhiteSpace($Root)) {
+        $base = [Environment]::GetFolderPath('LocalApplicationData')
+        if ([string]::IsNullOrWhiteSpace($base)) { throw 'Cannot locate the current user application-data directory.' }
+        $Root = Join-Path $base 'Q-PET\suite'
+    }
+    $full = [IO.Path]::GetFullPath($Root).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    $forbidden = @([IO.Path]::GetPathRoot($full), [Environment]::GetFolderPath('UserProfile'),
+        [Environment]::GetFolderPath('Windows'), [Environment]::GetFolderPath('System'))
+    foreach ($item in $forbidden) {
+        if ($item -and $full -eq $item.TrimEnd('\', '/')) { throw 'Choose a dedicated Q-PET suite directory, not a system or profile root.' }
+    }
+    return $full
+}
+
+function Assert-QPetSuiteWindows {
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or ![Environment]::Is64BitOperatingSystem) {
+        throw 'The integrated installer and process controls require Windows x64. Use -Plan for an offline preview.'
+    }
+}
+
+function Initialize-QPetSuiteRoot {
+    param([string]$Root)
+    Assert-QPetSuiteWindows
+    $markerPath = Join-Path $Root 'state\owner.json'
+    $marker = Read-QPetSuiteJson $markerPath
+    if ($marker) {
+        if ((Get-QPetSuiteProperty $marker 'application') -cne 'Q-PET Suite' -or
+            (Get-QPetSuiteProperty $marker 'schemaVersion') -ne 1) { throw 'The chosen runtime directory belongs to another application.' }
+    } elseif (Test-Path -LiteralPath $Root) {
+        if (@(Get-ChildItem -LiteralPath $Root -Force).Count -gt 0) {
+            throw 'Choose an empty dedicated runtime directory. The installer will not change permissions on an existing unrelated directory.'
+        }
+    }
+    [void][IO.Directory]::CreateDirectory($Root)
+    $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetOwner($currentUser)
+    $acl.SetAccessRuleProtection($true, $false)
+    $inheritance = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $principals = @($currentUser, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+        [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    foreach ($principal in $principals) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new($principal,
+            [Security.AccessControl.FileSystemRights]::FullControl, $inheritance,
+            [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
+        [void]$acl.AddAccessRule($rule)
+    }
+    Set-Acl -LiteralPath $Root -AclObject $acl
+    if (!$marker) {
+        Write-QPetSuiteJson $markerPath @{ schemaVersion = 1; application = 'Q-PET Suite'; createdAt = [DateTime]::UtcNow.ToString('o') }
+    }
+}
+
+function Read-QPetSuiteJson {
+    param([string]$Path)
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    if ((Get-Item -LiteralPath $Path).Length -gt 2MB) { throw "Unexpectedly large state file: $Path" }
+    return [IO.File]::ReadAllText($Path, $script:Utf8) | ConvertFrom-Json
+}
+
+function Write-QPetSuiteJson {
+    param([string]$Path, $Value)
+    $directory = Split-Path -Parent $Path
+    [void][IO.Directory]::CreateDirectory($directory)
+    $temporary = Join-Path $directory ([guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($temporary, ($Value | ConvertTo-Json -Depth 30), $script:Utf8)
+        if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($temporary, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($temporary, $Path) }
+    } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
+}
+
+function Enter-QPetSuiteLock {
+    param([string]$Root)
+    $state = Join-Path $Root 'state'
+    [void][IO.Directory]::CreateDirectory($state)
+    try {
+        return [IO.File]::Open((Join-Path $state 'control.lock'), [IO.FileMode]::OpenOrCreate,
+            [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    } catch [IO.IOException] { throw 'Another Q-PET suite installation or lifecycle operation is in progress. Wait for it to finish.' }
+}
+
+function Get-QPetSuiteManifest {
+    $manifest = Read-QPetSuiteJson (Join-Path $script:SuiteSource 'deploy\components.lock.json')
+    if ($null -eq $manifest -or $manifest.schemaVersion -ne 1) { throw 'Missing or unsupported deploy/components.lock.json.' }
+    foreach ($id in @('llbot', 'astrbot', 'maibot', 'ntqq', 'onebot11', 'maiOneBot')) {
+        $component = Get-QPetSuiteProperty $manifest.components $id
+        if (!$component -or $component.artifact.sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw "Invalid pinned artifact for $id." }
+        Assert-QPetSuiteDownloadUrl $component.artifact.url
+        if ([IO.Path]::GetFileName($component.artifact.filename) -cne $component.artifact.filename -or $component.artifact.filename -match '[\\/]') {
+            throw "Invalid artifact filename for $id."
+        }
+    }
+    return $manifest
+}
+
+function Assert-QPetSuiteDownloadUrl {
+    param([string]$Url)
+    $address = [uri]$Url
+    $hosts = @('github.com', 'codeload.github.com', 'registry.npmjs.org', 'files.pythonhosted.org',
+        'nodejs.org', 'builds.dotnet.microsoft.com', 'download.visualstudio.microsoft.com')
+    if (!$address.IsAbsoluteUri -or $address.Scheme -cne 'https' -or $address.UserInfo -or
+        $address.Host -notin $hosts) { throw 'An installer download must use an approved upstream HTTPS host.' }
+}
+
+function Get-QPetSuiteDownload {
+    param([string]$Root, [string]$Url, [string]$Filename, [string]$Hash,
+        [ValidateSet('SHA256', 'SHA512')][string]$Algorithm = 'SHA256')
+    Assert-QPetSuiteDownloadUrl $Url
+    $length = if ($Algorithm -eq 'SHA256') { 64 } else { 128 }
+    if ($Hash -notmatch ('^[0-9a-fA-F]{' + $length + '}$')) { throw 'Missing upstream download checksum.' }
+    if ([IO.Path]::GetFileName($Filename) -cne $Filename -or $Filename -match '[\\/]') { throw 'Invalid download filename.' }
+    $cache = Join-Path $Root 'cache'
+    [void][IO.Directory]::CreateDirectory($cache)
+    $destination = Join-Path $cache $Filename
+    if (Test-Path -LiteralPath $destination) {
+        if ((Get-FileHash -LiteralPath $destination -Algorithm $Algorithm).Hash -ieq $Hash) { return $destination }
+        Remove-Item -LiteralPath $destination -Force
+    }
+    $partial = $destination + '.' + [guid]::NewGuid().ToString('N') + '.partial'
+    try {
+        Write-Host "Downloading $Filename ..."
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $Url -OutFile $partial -UseBasicParsing -TimeoutSec 900
+        if ((Get-FileHash -LiteralPath $partial -Algorithm $Algorithm).Hash -ine $Hash) { throw "Checksum mismatch: $Filename. The file was not installed." }
+        [IO.File]::Move($partial, $destination)
+        return $destination
+    } finally { if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force } }
+}
+
+function Expand-QPetSuiteZip {
+    param([string]$Archive, [string]$Destination)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $base = [IO.Path]::GetFullPath($Destination).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    [void][IO.Directory]::CreateDirectory($base)
+    $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName.Replace('\', '/')
+            if ($name -match '(^/|^[A-Za-z]:|(^|/)\.\.(/|$))' -or $name.Contains(':')) { throw 'Unsafe path inside downloaded archive.' }
+            $mode = ($entry.ExternalAttributes -shr 16) -band 0xF000
+            if ($mode -eq 0xA000) { throw 'Symbolic links in downloaded ZIP archives are not supported.' }
+            $target = [IO.Path]::GetFullPath((Join-Path $base $name))
+            if (!$target.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)) { throw 'Archive path escapes its destination.' }
+            if ($name.EndsWith('/')) { [void][IO.Directory]::CreateDirectory($target); continue }
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+            $inputStream = $entry.Open()
+            try {
+                $outputStream = [IO.File]::Open($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+                try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+            } finally { $inputStream.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+}
+
+function Invoke-QPetSuiteNative {
+    param([string]$Executable, [string[]]$Arguments)
+    & $Executable @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "Command failed (exit $LASTEXITCODE): $([IO.Path]::GetFileName($Executable))" }
+}
+
+function Set-QPetSuiteEnvironment {
+    param([string]$Root, $Installation)
+    $env:Q_PET_SUITE_ROOT = $Root
+    $env:UV_TOOL_DIR = Join-Path $Root 'runtime\uv-tools'
+    $env:UV_TOOL_BIN_DIR = Join-Path $Root 'runtime\bin'
+    $env:UV_PYTHON_INSTALL_DIR = Join-Path $Root 'runtime\python'
+    # Upstream environment overrides take precedence over current-directory/config
+    # defaults. Confine managed instances even when another Bot set these globally.
+    $env:ASTRBOT_ROOT = Join-Path $Root 'instances\astrbot'
+    $env:HTTP_HOST = '127.0.0.1'
+    $paths = @($env:UV_TOOL_BIN_DIR)
+    if ($Installation) {
+        foreach ($name in @('uv', 'node', 'dotnet')) {
+            $path = Get-QPetSuiteProperty $Installation.paths $name
+            if ($path) { $paths += Split-Path -Parent $path }
+        }
+        $dotnet = Get-QPetSuiteProperty $Installation.paths 'dotnet'
+        if ($dotnet) { $env:DOTNET_ROOT = Split-Path -Parent $dotnet }
+    }
+    $env:PATH = (($paths | Select-Object -Unique) -join [IO.Path]::PathSeparator) + [IO.Path]::PathSeparator + $env:PATH
+}
+
+function Install-QPetSuiteUv {
+    param([string]$Root, $Manifest)
+    $bootstrap = $Manifest.bootstrap.uv
+    $target = Join-Path $Root ('runtime\uv\' + $bootstrap.version)
+    $executable = Join-Path $target 'uv.exe'
+    if (Test-Path -LiteralPath $executable -PathType Leaf) { return $executable }
+    $artifact = $bootstrap.artifact
+    $archive = Get-QPetSuiteDownload $Root $artifact.url $artifact.filename $artifact.sha256
+    $staging = Join-Path $Root ('cache\uv-' + [guid]::NewGuid().ToString('N'))
+    try {
+        Expand-QPetSuiteZip $archive $staging
+        $candidates = @(Get-ChildItem -LiteralPath $staging -Filter uv.exe -File -Recurse)
+        if ($candidates.Count -ne 1) { throw 'The official uv package does not contain exactly one uv.exe.' }
+        [void][IO.Directory]::CreateDirectory($target)
+        Copy-Item -LiteralPath $candidates[0].FullName -Destination $executable
+        $uvx = Join-Path $candidates[0].DirectoryName 'uvx.exe'
+        if (Test-Path -LiteralPath $uvx) { Copy-Item -LiteralPath $uvx -Destination (Join-Path $target 'uvx.exe') }
+    } finally { if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force } }
+    return $executable
+}
+
+function Install-QPetSuiteNode {
+    param([string]$Root)
+    $existing = Get-Command node.exe -ErrorAction SilentlyContinue
+    if ($existing) {
+        $version = (& $existing.Source --version | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $version -match '^v(\d+)\.' -and [int]$Matches[1] -ge 24 -and
+            (Test-Path -LiteralPath (Join-Path (Split-Path $existing.Source) 'npm.cmd'))) { return $existing.Source }
+    }
+    $releases = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing
+    $release = @($releases | Where-Object { $_.version -match '^v24\.' -and $_.lts -and 'win-x64-zip' -in $_.files })[0]
+    if (!$release) { throw 'No supported Node 24 LTS Windows x64 release was found in official metadata.' }
+    $version = $release.version
+    $target = Join-Path $Root ('runtime\node\' + $version)
+    $executable = Join-Path $target 'node.exe'
+    if (Test-Path -LiteralPath $executable -PathType Leaf) { return $executable }
+    $filename = 'node-' + $version + '-win-x64.zip'
+    $base = 'https://nodejs.org/dist/' + $version + '/'
+    $sums = (Invoke-WebRequest -Uri ($base + 'SHASUMS256.txt') -UseBasicParsing).Content
+    $line = @($sums -split '\r?\n' | Where-Object { $_ -match ('^[a-fA-F0-9]{64}\s+' + [regex]::Escape($filename) + '$') })
+    if ($line.Count -ne 1) { throw 'Official Node checksum metadata did not contain the selected archive.' }
+    $archive = Get-QPetSuiteDownload $Root ($base + $filename) $filename (($line[0] -split '\s+')[0])
+    $staging = Join-Path $Root ('cache\node-' + [guid]::NewGuid().ToString('N'))
+    try {
+        Expand-QPetSuiteZip $archive $staging
+        $source = Join-Path $staging ('node-' + $version + '-win-x64')
+        if (!(Test-Path -LiteralPath (Join-Path $source 'node.exe'))) { throw 'Node package layout does not match its release metadata.' }
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+        [IO.Directory]::Move($source, $target)
+    } finally { if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force } }
+    return $executable
+}
+
+function Install-QPetSuiteDotnet {
+    param([string]$Root)
+    $existing = Get-Command dotnet.exe -ErrorAction SilentlyContinue
+    if ($existing) {
+        $sdks = & $existing.Source --list-sdks
+        if ($LASTEXITCODE -eq 0 -and @($sdks | Where-Object { $_ -match '^10\.0\.' }).Count -gt 0) { return $existing.Source }
+    }
+    $metadata = Invoke-RestMethod -Uri 'https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json' -UseBasicParsing
+    $version = $metadata.'latest-sdk'
+    $sdk = $null
+    foreach ($release in $metadata.releases) {
+        foreach ($candidate in @((Get-QPetSuiteProperty $release 'sdks' @())) + @((Get-QPetSuiteProperty $release 'sdk'))) {
+            if ($candidate -and $candidate.version -eq $version) { $sdk = $candidate; break }
+        }
+        if ($sdk) { break }
+    }
+    if (!$sdk) { throw 'Official .NET metadata did not contain the selected .NET 10 SDK.' }
+    $asset = @($sdk.files | Where-Object { $_.rid -eq 'win-x64' -and $_.url.EndsWith('.zip') })
+    if ($asset.Count -ne 1) { throw 'The .NET 10 SDK Windows x64 ZIP was not found.' }
+    $target = Join-Path $Root ('runtime\dotnet\' + $version)
+    $executable = Join-Path $target 'dotnet.exe'
+    if (Test-Path -LiteralPath $executable -PathType Leaf) { return $executable }
+    $archive = Get-QPetSuiteDownload $Root $asset[0].url ([IO.Path]::GetFileName(([uri]$asset[0].url).AbsolutePath)) $asset[0].hash 'SHA512'
+    $staging = Join-Path $Root ('cache\dotnet-' + [guid]::NewGuid().ToString('N'))
+    try {
+        Expand-QPetSuiteZip $archive $staging
+        if (!(Test-Path -LiteralPath (Join-Path $staging 'dotnet.exe'))) { throw 'The .NET SDK package is incomplete.' }
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+        [IO.Directory]::Move($staging, $target)
+    } finally { if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force } }
+    return $executable
+}
+
+function Test-QPetSuitePort {
+    param([int]$Port)
+    $client = [Net.Sockets.TcpClient]::new()
+    try {
+        $task = $client.ConnectAsync('127.0.0.1', $Port)
+        if (!$task.Wait(250)) { return $false }
+        return $client.Connected
+    } catch { return $false } finally { $client.Dispose() }
+}
+
+function Get-QPetSuitePorts {
+    param([string]$Root)
+    $ports = [ordered]@{ llbotWeb = 3080; onebot = 6700; astrbotWeb = 6185; astrbotWs = 6199; maibotWeb = 8001 }
+    $configuration = Read-QPetSuiteJson (Join-Path $Root 'state\configuration.json')
+    $configured = Get-QPetSuiteProperty $configuration 'ports'
+    foreach ($key in @($ports.Keys)) {
+        $value = Get-QPetSuiteProperty $configured $key
+        if ($null -ne $value) {
+            $number = 0
+            if (![int]::TryParse([string]$value, [ref]$number) -or $number -lt 1024 -or $number -gt 65535) { throw 'Invalid configured suite port.' }
+            $ports[$key] = $number
+        }
+    }
+    if (@($ports.Values | Select-Object -Unique).Count -ne $ports.Count) { throw 'Suite ports must not overlap.' }
+    return [pscustomobject]$ports
+}
+
+function Get-QPetSuitePowerShell {
+    $executable = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw 'Windows PowerShell was not found.' }
+    return $executable
+}
+
+function New-QPetSuiteLifetimeJob {
+    Assert-QPetSuiteWindows
+    if (!(('QPetSuiteLifetime' -as [type]))) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+public sealed class QPetSuiteLifetime : IDisposable {
+    [StructLayout(LayoutKind.Sequential)] struct Basic {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Counters {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+        public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Extended {
+        public Basic BasicLimitInformation;
+        public Counters IoInfo;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job, int kind, ref Extended value, uint length);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    IntPtr handle;
+    public QPetSuiteLifetime() {
+        handle=CreateJobObject(IntPtr.Zero, null);
+        if(handle==IntPtr.Zero) throw new Win32Exception();
+        Extended info=new Extended(); info.BasicLimitInformation.LimitFlags=0x2000;
+        if(!SetInformationJobObject(handle, 9, ref info, (uint)Marshal.SizeOf(typeof(Extended)))) {
+            int error=Marshal.GetLastWin32Error(); CloseHandle(handle); handle=IntPtr.Zero; throw new Win32Exception(error);
+        }
+        using(Process current=Process.GetCurrentProcess()) {
+            if(!AssignProcessToJobObject(handle,current.Handle)) {
+                int error=Marshal.GetLastWin32Error(); CloseHandle(handle); handle=IntPtr.Zero; throw new Win32Exception(error);
+            }
+        }
+    }
+    public void Dispose() { if(handle!=IntPtr.Zero) { IntPtr old=handle; handle=IntPtr.Zero; CloseHandle(old); } }
+}
+'@
+    }
+    return New-Object QPetSuiteLifetime
+}
+
+function ConvertTo-QPetSuiteArgument {
+    param([AllowEmptyString()][string]$Value)
+    # Windows CommandLineToArgvW quoting, including trailing backslashes.
+    return '"' + [regex]::Replace([regex]::Replace($Value, '(\\*)"', '$1$1\"'), '(\\+)$', '$1$1') + '"'
+}
+
+function Get-QPetSuiteProcessRecords {
+    param([string]$Root)
+    $value = Read-QPetSuiteJson (Join-Path $Root 'state\processes.json')
+    $records = @{}
+    if ($value -and (Get-QPetSuiteProperty $value 'schemaVersion') -eq 1) {
+        foreach ($id in @('llbot', 'astrbot', 'maibot')) {
+            $record = Get-QPetSuiteProperty (Get-QPetSuiteProperty $value 'components') $id
+            if ($record) { $records[$id] = $record }
+        }
+    }
+    return $records
+}
+
+function Test-QPetSuiteOwnedProcess {
+    param([string]$Root, $Record)
+    if (!$Record) { return $false }
+    try {
+        if ($Record.instanceId -notmatch '^[0-9a-f]{32}$' -or [int]$Record.pid -le 0) { return $false }
+        $wrapper = Join-Path $Root 'control\tools\suite\Run-Component.ps1'
+        if ($Record.wrapper -ine $wrapper -or $Record.executable -ine (Get-QPetSuitePowerShell)) { return $false }
+        $process = Get-Process -Id ([int]$Record.pid) -ErrorAction Stop
+        if ($process.Path -ine $Record.executable -or
+            $process.StartTime.ToUniversalTime().Ticks.ToString() -cne [string]$Record.startTimeUtcTicks) { return $false }
+        $native = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + [int]$Record.pid) -ErrorAction Stop
+        if (!$native.CommandLine -or $native.CommandLine.IndexOf($wrapper, [StringComparison]::OrdinalIgnoreCase) -lt 0 -or
+            $native.CommandLine.IndexOf($Record.instanceId, [StringComparison]::Ordinal) -lt 0) { return $false }
+        return $true
+    } catch { return $false }
+}
+
+function Assert-QPetSuiteNoDetachedComponent {
+    param([string]$Root, $Installation, [string[]]$Components)
+    if (!$Installation -or !$Components -or $Components.Count -eq 0) { return }
+    $processes = Get-CimInstance Win32_Process -ErrorAction Stop
+    foreach ($id in $Components) {
+        $entry = Get-QPetSuiteProperty $Installation.paths $id
+        if (!$entry -or !$entry.StartsWith($Root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $toolDirectory = Join-Path $Root ('runtime\uv-tools\' + $id + '\')
+        foreach ($process in $processes) {
+            $command = [string]$process.CommandLine
+            $executable = [string]$process.ExecutablePath
+            if ($executable -ieq $entry -or ($command -and $command.IndexOf($entry, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+                ($executable -and $executable.StartsWith($toolDirectory, [StringComparison]::OrdinalIgnoreCase))) {
+                throw "$id has a detached or manually started process (PID $($process.ProcessId)). Close that instance before using suite controls."
+            }
+        }
+    }
+}
+
+function Get-QPetSuiteStatus {
+    param([string]$Root)
+    $installation = Read-QPetSuiteJson (Join-Path $Root 'state\install.json')
+    $ports = Get-QPetSuitePorts $Root
+    $records = Get-QPetSuiteProcessRecords $Root
+    $items = @()
+    foreach ($id in @('llbot', 'astrbot', 'maibot')) {
+        $path = Get-QPetSuiteProperty (Get-QPetSuiteProperty $installation 'paths') $id
+        $installed = [bool]($path -and (Test-Path -LiteralPath $path -PathType Leaf))
+        $running = $false
+        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { $running = Test-QPetSuiteOwnedProcess $Root $records[$id] }
+        $port = switch ($id) { 'llbot' { $ports.onebot }; 'astrbot' { $ports.astrbotWeb }; 'maibot' { $ports.maibotWeb } }
+        $webPort = switch ($id) { 'llbot' { $ports.llbotWeb }; 'astrbot' { $ports.astrbotWeb }; 'maibot' { $ports.maibotWeb } }
+        $listening = Test-QPetSuitePort $port
+        $health = if (!$running -and $listening) { 'unmanaged-listener' } elseif (!$installed) { 'not-installed' }
+            elseif ($running -and $listening) { 'listening' } elseif ($running) { 'starting-or-setup' } else { 'stopped' }
+        $message = switch ($health) {
+            'not-installed' { 'Run the unified installer first.' }
+            'listening' { 'Managed process and local port are available; QQ login/model replies still need their own verification.' }
+            'starting-or-setup' { 'Process is running. Open its window to complete first-run setup or inspect its log.' }
+            'unmanaged-listener' { 'The port is held by an unmanaged process. It will not be stopped by Q-PET.' }
+            default { 'Stopped.' }
+        }
+        $items += [pscustomobject]@{ id = $id; label = switch ($id) { 'llbot' { 'LLBot' }; 'astrbot' { 'AstrBot' }; 'maibot' { 'MaiBot' } }
+            installed = $installed; running = [bool]$running; port = $port; portListening = [bool]$listening
+            health = $health; message = $message; url = ('http://127.0.0.1:' + $webPort + '/') }
+    }
+    return [pscustomobject]@{ schemaVersion = 1; root = $Root; installed = [bool]$installation
+        components = $items; startup = (Get-QPetSuiteStartup $Root); checkedAt = [DateTime]::UtcNow.ToString('o') }
+}
+
+function Get-QPetSuiteStartup {
+    param([string]$Root)
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        return [pscustomobject]@{ available = $false; enabled = $false; status = 'Login startup requires Windows.' }
+    }
+    $controller = Join-Path $Root 'control\tools\Start-QPetSuite.ps1'
+    if (!(Test-Path -LiteralPath $controller -PathType Leaf)) {
+        return [pscustomobject]@{ available = $false; enabled = $false; status = 'Install the suite before enabling login startup.' }
+    }
+    $name = 'Q-PET Suite.lnk'
+    $path = Join-Path ([Environment]::GetFolderPath('Startup')) $name
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+        return [pscustomobject]@{ available = $true; enabled = $false; status = 'Suite login startup disabled.' }
+    }
+    $arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $controller, '-Root', $Root) |
+        ForEach-Object { ConvertTo-QPetSuiteArgument $_ }) -join ' '
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $link = $shell.CreateShortcut($path)
+        try {
+            if ($link.TargetPath -ine (Get-QPetSuitePowerShell) -or $link.Arguments -cne $arguments) {
+                return [pscustomobject]@{ available = $false; enabled = $false; status = 'The startup shortcut belongs to a different installation.' }
+            }
+        } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
+    } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder')
+    if ($key) {
+        try {
+            $flag = $key.GetValue($name)
+            if ($flag -is [byte[]] -and $flag.Length -gt 0 -and $flag[0] -in @(3, 7)) {
+                return [pscustomobject]@{ available = $true; enabled = $false; status = 'Windows disabled this startup item. Enable Q-PET Suite in Task Manager > Startup apps.' }
+            }
+        } finally { $key.Dispose() }
+    }
+    return [pscustomobject]@{ available = $true; enabled = $true; status = 'Suite login startup enabled.' }
+}
+
+function Assert-QPetSuiteInitialized {
+    param([string]$Root)
+    $failure = 'The suite configuration is incomplete. Rerun Install-QPetSuite.ps1 before starting components.'
+    try {
+        $private = Read-QPetSuiteJson (Join-Path $Root 'config\suite.json')
+        $summary = Read-QPetSuiteJson (Join-Path $Root 'state\configuration.json')
+    } catch {
+        # Parsing a private configuration must never echo its contents to logs.
+        throw $failure
+    }
+    if ((Get-QPetSuiteProperty $private 'schemaVersion') -ne 1 -or
+        (Get-QPetSuiteProperty $summary 'schemaVersion') -ne 1) { throw $failure }
+    # configured=false is the completed safe initial state: management pages may
+    # run while QQ connections and model calls remain disabled by configure.py.
+}
+
+function Start-QPetSuiteManaged {
+    param([string]$Root, [ValidateSet('All', 'llbot', 'astrbot', 'maibot')][string]$Component = 'All')
+    Assert-QPetSuiteInitialized $Root
+    Assert-QPetSuiteWindows
+    $installation = Read-QPetSuiteJson (Join-Path $Root 'state\install.json')
+    if (!$installation) { throw 'Run Install-QPetSuite.ps1 first.' }
+    $wrapper = Join-Path $Root 'control\tools\suite\Run-Component.ps1'
+    if (!(Test-Path -LiteralPath $wrapper -PathType Leaf)) { throw 'The installed suite controller is missing. Rerun the unified installer.' }
+    $records = Get-QPetSuiteProcessRecords $Root
+    $ports = Get-QPetSuitePorts $Root
+    $ids = if ($Component -eq 'All') { @('llbot', 'astrbot', 'maibot') } else { @($Component) }
+    $notRunning = @($ids | Where-Object { !(Test-QPetSuiteOwnedProcess $Root $records[$_]) })
+    Assert-QPetSuiteNoDetachedComponent $Root $installation $notRunning
+    foreach ($id in $ids) {
+        if (Test-QPetSuiteOwnedProcess $Root $records[$id]) { continue }
+        $executable = Get-QPetSuiteProperty $installation.paths $id
+        if (!$executable -or !(Test-Path -LiteralPath $executable -PathType Leaf)) { throw "$id is not installed." }
+        $reserved = switch ($id) { 'llbot' { @($ports.llbotWeb, $ports.onebot) }; 'astrbot' { @($ports.astrbotWeb, $ports.astrbotWs) }; 'maibot' { @($ports.maibotWeb) } }
+        foreach ($port in $reserved) { if (Test-QPetSuitePort $port) { throw "Port $port is already in use by an unmanaged process. Close that instance before starting $id." } }
+    }
+    foreach ($id in $ids) {
+        if (Test-QPetSuiteOwnedProcess $Root $records[$id]) { continue }
+        $instanceId = [guid]::NewGuid().ToString('N')
+        $powerShell = Get-QPetSuitePowerShell
+        $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $wrapper, '-Root', $Root, '-Component', $id, '-InstanceId', $instanceId)
+        $argumentLine = ($arguments | ForEach-Object { ConvertTo-QPetSuiteArgument $_ }) -join ' '
+        $process = Start-Process -FilePath $powerShell -ArgumentList $argumentLine -WorkingDirectory $Root -WindowStyle Minimized -PassThru
+        $record = [pscustomobject]@{ pid = $process.Id; executable = $powerShell; wrapper = $wrapper
+            startTimeUtcTicks = $process.StartTime.ToUniversalTime().Ticks.ToString(); instanceId = $instanceId }
+        $records[$id] = $record
+        Write-QPetSuiteJson (Join-Path $Root 'state\processes.json') @{ schemaVersion = 1; components = $records }
+    }
+}
+
+function Stop-QPetSuiteManaged {
+    param([string]$Root, [ValidateSet('All', 'llbot', 'astrbot', 'maibot')][string]$Component = 'All')
+    Assert-QPetSuiteWindows
+    $records = Get-QPetSuiteProcessRecords $Root
+    $ids = if ($Component -eq 'All') { @('maibot', 'astrbot', 'llbot') } else { @($Component) }
+    foreach ($id in $ids) {
+        if (!$records.ContainsKey($id)) { continue }
+        $record = $records[$id]
+        if (Test-QPetSuiteOwnedProcess $Root $record) {
+            $ownedProcess = Get-Process -Id ([int]$record.pid) -ErrorAction Stop
+            try {
+                # Open and retain the process handle before checking creation time
+                # again. Kill uses that handle rather than a potentially reused PID.
+                $ownedHandle = $ownedProcess.Handle
+                if ($ownedProcess.Path -ine $record.executable -or
+                    $ownedProcess.StartTime.ToUniversalTime().Ticks.ToString() -cne [string]$record.startTimeUtcTicks) {
+                    throw "The $id process identity changed before stopping; it was not stopped."
+                }
+                $ownedProcess.Kill()
+                if (!$ownedProcess.WaitForExit(8000)) { throw "The managed $id process did not exit." }
+                # Closing the wrapper's job handle also terminates its descendants.
+            } finally { $ownedProcess.Dispose() }
+        } else {
+            $candidate = Get-Process -Id ([int]$record.pid) -ErrorAction SilentlyContinue
+            if ($candidate -and $candidate.Path -ieq $record.executable -and
+                $candidate.StartTime.ToUniversalTime().Ticks.ToString() -ceq [string]$record.startTimeUtcTicks) {
+                throw "The $id process exists but its command identity could not be verified. It was not stopped."
+            }
+        }
+        # A stale/reused PID is only a stale record. Never signal that process.
+        $records.Remove($id)
+        Write-QPetSuiteJson (Join-Path $Root 'state\processes.json') @{ schemaVersion = 1; components = $records }
+    }
+    $installation = Read-QPetSuiteJson (Join-Path $Root 'state\install.json')
+    $ports = Get-QPetSuitePorts $Root
+    $deadline = [DateTime]::UtcNow.AddSeconds(8)
+    while ($true) {
+        try {
+            Assert-QPetSuiteNoDetachedComponent $Root $installation $ids
+            foreach ($id in $ids) {
+                $reserved = switch ($id) { 'llbot' { @($ports.llbotWeb, $ports.onebot) }; 'astrbot' { @($ports.astrbotWeb, $ports.astrbotWs) }; 'maibot' { @($ports.maibotWeb) } }
+                foreach ($port in $reserved) {
+                    if (Test-QPetSuitePort $port) { throw "Port $port is still held by an unmanaged process. No configuration should be overwritten until that instance is closed." }
+                }
+            }
+            break
+        }
+        catch {
+            if ([DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
+function Open-QPetSuiteDesktop {
+    $base = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET'
+    $desk = Join-Path $base 'desktop'
+    $electron = Join-Path $desk 'node_modules\electron\dist\electron.exe'
+    if ((Test-Path -LiteralPath $electron -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $desk 'runtime.json'))) {
+        Start-Process -FilePath $electron -ArgumentList (ConvertTo-QPetSuiteArgument $desk) -WorkingDirectory $desk | Out-Null
+    }
+}
+
+Export-ModuleMember -Function *-QPetSuite*

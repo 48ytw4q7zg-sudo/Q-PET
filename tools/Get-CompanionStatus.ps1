@@ -1,3 +1,4 @@
+# Legacy manual deploy/local diagnostics. Integrated installs use Get-QPetSuiteStatus.ps1.
 param(
     [string] $CompanionRoot = (Join-Path $PSScriptRoot '..\deploy\local')
 )

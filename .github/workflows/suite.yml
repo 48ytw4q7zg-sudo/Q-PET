@@ -1,0 +1,68 @@
+name: Unified companion suite
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Verify tracked resources
+        run: python tools/file-checksums.py
+      - name: Compile Q-PET
+        run: dotnet build panel/QPet.Panel.csproj -c Release --nologo
+      - name: Core and real loopback protocol checks
+        run: dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile
+      - name: Actual suite HTTP endpoints and request guards
+        run: python panel/tests/suite_api.py panel/bin/Release/net10.0-windows/QPet.Panel.dll
+      - name: Component configuration and archive checks
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tools/suite/tests -p 'test_*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/tests -p 'test_suite_*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test panel/tests/suite.mjs panel/tests/hit-test.mjs desktop/window-geometry.test.cjs desktop/main.test.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $errors = @()
+          Get-ChildItem tools -Recurse -File -Include *.ps1,*.psm1 | ForEach-Object {
+            $tokens = $null; $found = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$found)
+            $errors += $found
+          }
+          if ($errors.Count) { $errors | Format-List; exit 1 }
+      - name: Installer boundary checks
+        if: runner.os != 'Windows'
+        shell: pwsh
+        run: ./tools/tests/suite-installer.tests.ps1
+      - name: Windows PowerShell and managed process lifecycle
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tools/tests/suite-installer.tests.ps1 -WindowsLifecycle

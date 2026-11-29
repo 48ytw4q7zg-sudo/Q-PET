@@ -1,3 +1,4 @@
+# Legacy manual deploy/local launcher. Integrated installs use Start-QPetSuite.cmd.
 param(
     [string] $CompanionRoot = (Join-Path $PSScriptRoot '..\deploy\local'),
     [switch] $IncludeProxy

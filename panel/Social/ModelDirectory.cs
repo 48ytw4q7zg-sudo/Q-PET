@@ -83,7 +83,7 @@ internal sealed partial class LocalModel
             foreach(var item in data.EnumerateArray())
             {
                 if(item.ValueKind==JsonValueKind.Object && item.TryGetProperty("id",out var value) && value.ValueKind==JsonValueKind.String &&
-                    value.GetString() is { } id && UsableId(id) && !id.Contains(credential.Key,StringComparison.Ordinal))
+                    value.GetString() is { } id && UsableId(id) && (credential.Key.Length==0 || !id.Contains(credential.Key,StringComparison.Ordinal)))
                     ids.Add(id);
                 if(ids.Count>2000)throw new InvalidDataException("模型目录过大。");
             }

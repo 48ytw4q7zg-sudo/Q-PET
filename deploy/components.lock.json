@@ -1,0 +1,216 @@
+{
+  "schemaVersion": 1,
+  "verifiedOn": "2026-11-29",
+  "platform": "windows-x64",
+  "description": "Q-PET 统一安装的直接组件锁定。下载后验证 SHA-256；运行时及第三方包的传递依赖不在此清单内。",
+  "components": {
+    "llbot": {
+      "id": "llbot",
+      "version": "9.0.6",
+      "repository": "https://github.com/LuckyLilliaDev/LuckyLilliaBot",
+      "sourceCommit": "e10ba3e728693fbe8bbfacb1044c425fbd90f07f",
+      "sourceArchiveUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/archive/e10ba3e728693fbe8bbfacb1044c425fbd90f07f.zip",
+      "releaseUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.6",
+      "artifact": {
+        "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/download/v9.0.6/LuckyLillia-Desktop-win-x64.zip",
+        "sha256": "cbed51836f3f29c134918d4ca97d0c5fc2485652a6411a04c3cefa18d14bacdc",
+        "kind": "zip",
+        "filename": "LuckyLillia-Desktop-win-x64.zip"
+      },
+      "entryPoint": "LuckyLillia.exe",
+      "license": {
+        "spdx": "NOASSERTION",
+        "sourceSpdx": "GPL-2.0",
+        "path": "third_party/licenses/GPL-2.0.txt",
+        "sourceUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/e10ba3e728693fbe8bbfacb1044c425fbd90f07f/LICENSE",
+        "redistribution": "official-download-only",
+        "note": "GPL-2.0 describes LLBot core source. The Desktop bundle also contains a separate launcher whose repository has no license file at verification; do not assign the core license to the whole bundle."
+      },
+      "prerequisites": [
+        "NTQQ and OneBot11 plugins",
+        "Valid LLBot Auth Token",
+        "User QQ login"
+      ],
+      "additionalSources": [
+        {
+          "name": "LuckyLillia.Desktop",
+          "repository": "https://github.com/LuckyLilliaDev/LuckyLillia.Desktop",
+          "license": "NOASSERTION",
+          "purpose": "Official Windows desktop launcher"
+        }
+      ]
+    },
+    "astrbot": {
+      "id": "astrbot",
+      "version": "4.29.4",
+      "package": "astrbot",
+      "python": "3.12",
+      "repository": "https://github.com/AstrBotDevs/AstrBot",
+      "sourceCommit": "61335414433db721b3f7ecc93f90deafe0a59d78",
+      "sourceArchiveUrl": "https://github.com/AstrBotDevs/AstrBot/archive/61335414433db721b3f7ecc93f90deafe0a59d78.zip",
+      "metadataUrl": "https://pypi.org/pypi/astrbot/4.29.4/json",
+      "artifact": {
+        "url": "https://files.pythonhosted.org/packages/b2/82/e7834f2b0f3347c2f7bef532ee7ecfea780a79df143016efd9442ab65075/astrbot-4.29.4-py3-none-any.whl",
+        "sha256": "189e9b07bff6fb91fe0ebaa3e9273af6b028f190023dcc43cbbbe4d3ec00a5b5",
+        "kind": "wheel",
+        "filename": "astrbot-4.29.4-py3-none-any.whl"
+      },
+      "license": {
+        "spdx": "AGPL-3.0-or-later",
+        "path": "third_party/licenses/AGPL-3.0.txt",
+        "sourceUrl": "https://github.com/AstrBotDevs/AstrBot/blob/61335414433db721b3f7ecc93f90deafe0a59d78/LICENSE",
+        "redistribution": "retain-upstream-license-and-source"
+      },
+      "entryPoint": "astrbot",
+      "documentationUrl": "https://docs.astrbot.app/deploy/astrbot/package.html",
+      "sourceArtifact": {
+        "url": "https://files.pythonhosted.org/packages/56/03/9dcc90ad10838cbe39ea143ae61daafccc14ff075d367acf7d3706e96c97/astrbot-4.29.4.tar.gz",
+        "sha256": "a5f67c86998028fcaee7c51c8d3c124e15a4ff7dc0c5d27a8f5e441a61a5b698",
+        "kind": "sdist",
+        "filename": "astrbot-4.29.4.tar.gz"
+      }
+    },
+    "maibot": {
+      "id": "maibot",
+      "version": "1.4.8",
+      "package": "maibot",
+      "python": "3.13",
+      "repository": "https://github.com/Mai-with-u/MaiBot",
+      "sourceCommit": "edf42446f123149c57fc79765dd5a8b004b8524c",
+      "sourceArchiveUrl": "https://github.com/Mai-with-u/MaiBot/archive/edf42446f123149c57fc79765dd5a8b004b8524c.zip",
+      "metadataUrl": "https://pypi.org/pypi/maibot/1.4.8/json",
+      "artifact": {
+        "url": "https://files.pythonhosted.org/packages/8e/35/bcc814d9b964f2b79e473e9cde88a6a4217d756c3a17296939bff6189062/maibot-1.4.8-py3-none-any.whl",
+        "sha256": "c23e8c076932e65da8a5254fc3eb3a17abc3cbdca0ce89d1c67bcabdad86a507",
+        "kind": "wheel",
+        "filename": "maibot-1.4.8-py3-none-any.whl"
+      },
+      "license": {
+        "spdx": "GPL-3.0",
+        "path": "third_party/licenses/GPL-3.0.txt",
+        "sourceUrl": "https://github.com/Mai-with-u/MaiBot/blob/edf42446f123149c57fc79765dd5a8b004b8524c/LICENSE",
+        "redistribution": "retain-upstream-license-and-source"
+      },
+      "entryPoint": "maibot",
+      "documentationUrl": "https://docs.maibot.chat/manual/deployment/uv-tool",
+      "sourceArtifact": {
+        "url": "https://files.pythonhosted.org/packages/90/2d/80fec9903024c08b23edd4f38d908fd4ec16289858636ef6476812395426/maibot-1.4.8.tar.gz",
+        "sha256": "6e7493f212247d6264aa8227fda366232c1ab53fc23be9e0175b926f693ae03b",
+        "kind": "sdist",
+        "filename": "maibot-1.4.8.tar.gz"
+      }
+    },
+    "maiOneBot": {
+      "id": "maiOneBot",
+      "version": "1.3.3",
+      "repository": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter",
+      "sourceCommit": "bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
+      "commit": "bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
+      "sourceArchiveUrl": "https://codeload.github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/zip/bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
+      "artifact": {
+        "url": "https://codeload.github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/zip/bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
+        "sha256": "d34dcdca585d6432a0d3c713d84296f5f970912a83058f6c68bd1a86bc28fc86",
+        "kind": "zip",
+        "filename": "MaiBot-SnowLuma-Adapter-bc3e98d1.zip"
+      },
+      "archiveRoot": "MaiBot-SnowLuma-Adapter-bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
+      "pluginDirectory": "MaiBot-SnowLuma-Adapter",
+      "pluginId": "maibot-team.snowluma-adapter",
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "declaredSpdx": "GPL-v3.0-or-later",
+        "path": "third_party/licenses/GPL-3.0.txt",
+        "sourceUrl": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/blob/bc3e98d1bae330d8e6ef633ad4bf14b3d727b883/_manifest.json",
+        "redistribution": "retain-upstream-license-and-source",
+        "note": "The upstream _manifest.json declares GPL-v3.0-or-later; no standalone LICENSE file is present in this source snapshot."
+      },
+      "pythonDependencies": [
+        "silk-python>=0.2.8"
+      ],
+      "compatibility": {
+        "maibotMin": "1.4.4",
+        "maibotMax": "1.4.99"
+      }
+    },
+    "ntqq": {
+      "id": "ntqq",
+      "version": "1.0.5",
+      "package": "@luckylillia-dev/plugin-nt-protocol",
+      "repository": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol",
+      "sourceCommit": "8a06b90e81357214e31d8b77f91431b51cde3b85",
+      "sourceArchiveUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/archive/8a06b90e81357214e31d8b77f91431b51cde3b85.zip",
+      "metadataUrl": "https://registry.npmjs.org/@luckylillia-dev/plugin-nt-protocol/1.0.5",
+      "artifact": {
+        "url": "https://registry.npmjs.org/@luckylillia-dev/plugin-nt-protocol/-/plugin-nt-protocol-1.0.5.tgz",
+        "sha256": "2a9a1d94bb4f5b274b8380736c7bd280845ea8d5cec47a6673ff14d934eed610",
+        "kind": "tgz",
+        "filename": "plugin-nt-protocol-1.0.5.tgz",
+        "integrity": "sha512-V7c2WYzfkC8Dk8qUWczVuq1VpPLAkHHFudQL3deOj3/f2/uOCH1NxoNpWgfNXXOLjVuEyff6JiaitkrPtzKE7w=="
+      },
+      "archiveRoot": "package",
+      "pluginDirectory": "@luckylillia-dev/plugin-nt-protocol",
+      "license": {
+        "spdx": "GPL-2.0",
+        "path": "third_party/licenses/GPL-2.0.txt",
+        "sourceUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/blob/8a06b90e81357214e31d8b77f91431b51cde3b85/LICENSE",
+        "redistribution": "official-download-only",
+        "note": "Keep all upstream notices in the official package. Source licensing does not grant an LLBot Auth Token or a QQ account."
+      }
+    },
+    "onebot11": {
+      "id": "onebot11",
+      "version": "1.0.4",
+      "package": "@luckylillia-dev/plugin-onebot11",
+      "repository": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11",
+      "sourceCommit": "e2b5d593071ab93a6e0a9494306f63b1ace5202d",
+      "sourceArchiveUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/archive/e2b5d593071ab93a6e0a9494306f63b1ace5202d.zip",
+      "metadataUrl": "https://registry.npmjs.org/@luckylillia-dev/plugin-onebot11/1.0.4",
+      "artifact": {
+        "url": "https://registry.npmjs.org/@luckylillia-dev/plugin-onebot11/-/plugin-onebot11-1.0.4.tgz",
+        "sha256": "0066feb56ae0bf2d2dc670e4388ed9cd71543a0a19e2b4a1198d15773807952c",
+        "kind": "tgz",
+        "filename": "plugin-onebot11-1.0.4.tgz",
+        "integrity": "sha512-Ch1jtESoTHMDWSc1IdSMb0VHjq9idDUbqGWS5U9ESJV0XLyQiBiVP0H4kiIXDSa3g4NBnrzB1xBfa1Y7V2cT8A=="
+      },
+      "archiveRoot": "package",
+      "pluginDirectory": "@luckylillia-dev/plugin-onebot11",
+      "license": {
+        "spdx": "GPL-2.0",
+        "path": "third_party/licenses/GPL-2.0.txt",
+        "sourceUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/blob/e2b5d593071ab93a6e0a9494306f63b1ace5202d/LICENSE",
+        "redistribution": "retain-upstream-license-and-source"
+      }
+    }
+  },
+  "dependencies": {
+    "node": {
+      "major": 24,
+      "metadataUrl": "https://nodejs.org/dist/index.json",
+      "checksumsUrlTemplate": "https://nodejs.org/dist/{version}/SHASUMS256.txt",
+      "versionPolicy": "latest-supported-patch-recorded-at-install"
+    },
+    "dotnet": {
+      "major": 10,
+      "metadataUrl": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json",
+      "versionPolicy": "latest-sdk-patch-recorded-at-install"
+    }
+  },
+  "bootstrap": {
+    "uv": {
+      "version": "0.13.10",
+      "repository": "https://github.com/astral-sh/uv",
+      "artifact": {
+        "url": "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-pc-windows-msvc.zip",
+        "sha256": "297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683",
+        "kind": "zip",
+        "filename": "uv-x86_64-pc-windows-msvc.zip"
+      },
+      "license": {
+        "spdx": "MIT OR Apache-2.0",
+        "sourceUrl": "https://github.com/astral-sh/uv/tree/0.13.10",
+        "redistribution": "official-download-only"
+      },
+      "entryPoint": "uv.exe"
+    }
+  }
+}

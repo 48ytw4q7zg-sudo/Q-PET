@@ -1,0 +1,366 @@
+"""Offline contract tests: routing, real schema shapes, preserving private state.
+
+Run: python -m unittest discover -s tools/suite/tests -v
+No QQ, provider, or upstream program is started by these tests.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+
+MODULE_PATH = Path(__file__).resolve().parents[1] / "configure.py"
+spec = importlib.util.spec_from_file_location("suite_configure", MODULE_PATH)
+suite = importlib.util.module_from_spec(spec)
+assert spec.loader
+spec.loader.exec_module(suite)
+
+
+class SuiteConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="qpet-suite-test-")
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        # The installer's maibot init creates these BEFORE configure.py init.
+        self.write_toml("instances/maibot/config/bot_config.toml", {
+            "inner": {"version": "8.16.37"},
+            "bot": {"qq_account": "", "platform": "", "nickname": "麦麦"},
+            "personality": {"personality": "我喜欢小猫"},
+            "debug": {"enable_console_input": True},
+        })
+        self.write_toml("instances/maibot/config/model_config.toml", {
+            "inner": {"version": "1.17.30"},
+            "api_providers": [{"name": "DeepSeek", "base_url": "https://api.deepseek.com", "api_key": "your-api-key"}],
+            "models": [{"name": "deepseek-v4-flash", "model_identifier": "deepseek-v4-flash", "api_provider": "DeepSeek", "model_type": "llm"}],
+            "model_task_config": {
+                "utils": {"model_list": ["deepseek-v4-flash"], "temperature": 0.5},
+                "planner": {"model_list": ["deepseek-v4-flash"], "hard_timeout": 180.0},
+                "replyer": {"model_list": ["deepseek-v4-flash"], "temperature": 1.0},
+                "embedding": {"model_list": []},
+            },
+        })
+
+    def write_json(self, relative, data):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(suite.json_bytes(data))
+
+    def write_toml(self, relative, data):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(suite.toml_bytes(data))
+
+    def read_json(self, relative):
+        return json.loads((self.root / relative).read_text(encoding="utf-8"))
+
+    def read_toml(self, relative):
+        return tomllib.loads((self.root / relative).read_text(encoding="utf-8"))
+
+    def initialize(self):
+        return suite.run(self.root, "init")
+
+    def full_patch(self):
+        return {
+            "qq": {"enabled": True, "botQQ": "123456001", "ownerQQ": "123456002",
+                   "qpetGroups": ["10001"], "astrbotGroups": ["20001"], "maibotGroups": ["30001"]},
+            "model": {"enabled": True, "id": "cn/hy4flash-free", "apiKey": "sk-test-not-a-real-key", "maxTokens": 8192},
+        }
+
+    def llbot_plugins(self):
+        return self.read_json("apps/llbot/9.0.6/bin/llbot/data/instances/qpet-suite/plugins.json")
+
+    def test_init_denies_all_qq_and_only_binds_loopback(self):
+        state = self.initialize()
+        self.assertFalse(state["configured"])
+        self.assertFalse(state["qqEnabled"])
+        private = self.read_json("config/suite.json")
+        self.assertRegex(private["onebotToken"], r"^[0-9a-f]{64}$")
+        connections = next(x for x in self.llbot_plugins()["entries"] if x["name"] == suite.ONEBOT)["config"]["connect"]
+        self.assertTrue(all(not x["enable"] for x in connections))
+        self.assertEqual(connections[0]["host"], "127.0.0.1")
+        astr = self.read_json("instances/astrbot/data/cmd_config.json")
+        settings = astr["platform_settings"]
+        # AstrBot upstream intentionally treats [] as "no filter", hence nonempty.
+        self.assertTrue(settings["enable_id_white_list"])
+        self.assertTrue(settings["id_whitelist"])
+        self.assertFalse(settings["wl_ignore_admin_on_group"])
+        self.assertFalse(settings["wl_ignore_admin_on_friend"])
+        self.assertFalse(astr["platform"][0]["enable"])
+        self.assertEqual(astr["dashboard"]["host"], "127.0.0.1")
+        mai = self.read_toml("instances/maibot/config/adapter_policy.toml")
+        self.assertEqual(mai["defaults"]["private"]["default_action"], "block")
+        self.assertEqual(mai["defaults"]["group"]["default_action"], "block")
+        self.assertEqual(mai["adapters"][0]["private"]["allow_ids"], [])
+        adapter = self.read_toml("instances/maibot/plugins/MaiBot-SnowLuma-Adapter/config.toml")
+        self.assertFalse(adapter["plugin"]["enabled"])
+        self.assertEqual(adapter["plugin"]["config_version"], "2.8.0")
+        host = self.read_toml("instances/maibot/host/config.toml")
+        self.assertEqual(host["webui"]["hosts"], ["127.0.0.1"])
+
+    def test_apply_wires_all_three_with_same_token_and_distinct_groups(self):
+        self.initialize()
+        result = suite.run(self.root, "apply", self.full_patch())
+        self.assertTrue(result["configured"])
+        self.assertEqual(result["groupCounts"], {"qpet": 1, "astrbot": 1, "maibot": 1})
+        config = self.read_json("config/suite.json")
+        connections = next(x for x in self.llbot_plugins()["entries"] if x["name"] == suite.ONEBOT)["config"]["connect"]
+        self.assertEqual([x["type"] for x in connections], ["ws", "ws-reverse"])
+        self.assertTrue(all(x["enable"] for x in connections))
+        self.assertEqual(connections[1]["url"], "ws://127.0.0.1:6199/ws")
+        self.assertTrue(all(x["token"] == config["onebotToken"] for x in connections))
+        astr = self.read_json("instances/astrbot/data/cmd_config.json")
+        self.assertEqual(astr["platform_settings"]["id_whitelist"], ["20001"])
+        self.assertEqual(astr["platform"][0]["ws_reverse_token"], config["onebotToken"])
+        self.assertEqual(astr["provider"][0]["model"], "cn/hy4flash-free")
+        self.assertEqual(astr["agent_runner"]["config"]["model"]["provider_id"], "qpet-suite/model")
+        self.assertEqual(astr["provider_sources"][0]["key"], ["sk-test-not-a-real-key"])
+        self.assertNotIn("Authorization", astr["provider_sources"][0]["custom_headers"])
+        mai = self.read_toml("instances/maibot/config/model_config.toml")
+        provider = next(x for x in mai["api_providers"] if x["name"] == suite.MAI_PROVIDER)
+        self.assertEqual(provider["base_url"], "http://127.0.0.1:8317/v1")
+        self.assertEqual(provider["api_key"], "sk-test-not-a-real-key")
+        self.assertEqual(mai["model_task_config"]["replyer"]["model_list"], [suite.MAI_MODEL])
+        self.assertEqual(mai["model_task_config"]["embedding"]["model_list"], [])
+        policy = self.read_toml("instances/maibot/config/adapter_policy.toml")
+        self.assertEqual(policy["adapters"][0]["group"]["allow_ids"], ["30001"])
+        self.assertEqual(policy["adapters"][0]["private"]["allow_ids"], [])
+        self.assertEqual(policy["adapters"][0]["account_id"], config["qq"]["botQQ"])
+
+    def test_validate_reads_and_prepares_but_never_writes(self):
+        self.initialize()
+        before = {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        validated = suite.run(self.root, "validate", self.full_patch())
+        self.assertTrue(validated["validated"])
+        self.assertFalse(validated["applied"])
+        after = {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.assertEqual(before, after)
+
+    def test_init_is_idempotent_and_does_not_reset_manual_config(self):
+        self.initialize()
+        suite.run(self.root, "apply", self.full_patch())
+        path = "instances/astrbot/data/cmd_config.json"
+        astr = self.read_json(path)
+        astr["dashboard"]["username"] = "my-user"
+        self.write_json(path, astr)
+        before = (self.root / path).read_bytes()
+        token = self.read_json("config/suite.json")["onebotToken"]
+        result = self.initialize()
+        self.assertTrue(result["unchanged"])
+        self.assertEqual(before, (self.root / path).read_bytes())
+        self.assertEqual(token, self.read_json("config/suite.json")["onebotToken"])
+
+    def test_partial_patch_preserves_secret_unless_explicitly_cleared(self):
+        self.initialize()
+        suite.run(self.root, "apply", self.full_patch())
+        before = self.read_json("config/suite.json")
+        suite.run(self.root, "apply", {"model": {"apiKey": "", "maxTokens": 5000}, "onebotToken": None})
+        after = self.read_json("config/suite.json")
+        self.assertEqual(before["model"]["apiKey"], after["model"]["apiKey"])
+        self.assertEqual(before["onebotToken"], after["onebotToken"])
+        self.assertEqual(after["model"]["maxTokens"], 5000)
+        suite.run(self.root, "apply", {"model": {"clearApiKey": True, "allowEmptyApiKey": True}})
+        self.assertEqual(self.read_json("config/suite.json")["model"]["apiKey"], "")
+        astr = self.read_json("instances/astrbot/data/cmd_config.json")
+        self.assertEqual(astr["provider_sources"][0]["custom_headers"]["Authorization"], "")
+
+    def test_apply_preserves_upstream_personality_credentials_and_other_entries(self):
+        self.initialize()
+        astr_path = "instances/astrbot/data/cmd_config.json"
+        astr = self.read_json(astr_path)
+        astr["dashboard"]["password_pbkdf2"] = "keep-existing-password-hash"
+        astr["provider_sources"].append({"id": "custom-provider", "key": ["other-key"]})
+        astr["agent_runner"]["config"]["custom_setting"] = {"enabled": True}
+        self.write_json(astr_path, astr)
+        plugin_path = "apps/llbot/9.0.6/bin/llbot/data/instances/qpet-suite/plugins.json"
+        plugins = self.llbot_plugins()
+        plugins["entries"].append({"id": "my-plugin", "name": "custom", "config": {"hello": "world"}})
+        self.write_json(plugin_path, plugins)
+        auth = self.root / "apps/llbot/9.0.6/bin/llbot/data/webui_token.txt"
+        auth.write_text("unchanged-ui-password", encoding="utf-8")
+        suite.run(self.root, "apply", self.full_patch())
+        astr = self.read_json(astr_path)
+        self.assertEqual(astr["dashboard"]["password_pbkdf2"], "keep-existing-password-hash")
+        self.assertIn({"id": "custom-provider", "key": ["other-key"]}, astr["provider_sources"])
+        self.assertEqual(astr["agent_runner"]["config"]["custom_setting"], {"enabled": True})
+        self.assertEqual(auth.read_text(encoding="utf-8"), "unchanged-ui-password")
+        self.assertEqual(self.llbot_plugins()["entries"][-1]["name"], "custom")
+        bot = self.read_toml("instances/maibot/config/bot_config.toml")
+        self.assertEqual(bot["personality"]["personality"], "我喜欢小猫")
+
+    def test_shared_catalog_after_host_migration_is_updated_in_place(self):
+        self.initialize()
+        model_path = "instances/maibot/config/model_config.toml"
+        models = self.read_toml(model_path)
+        shared = {"inner": {"version": "3.0.0"}, "api_providers": models.pop("api_providers"), "models": models.pop("models"), "web": {"services": {}}}
+        self.write_toml(model_path, models)
+        self.write_toml("instances/maibot/host/model_catalog.toml", shared)
+        suite.run(self.root, "apply", self.full_patch())
+        local = self.read_toml(model_path)
+        shared = self.read_toml("instances/maibot/host/model_catalog.toml")
+        self.assertNotIn("api_providers", local)
+        self.assertNotIn("models", local)
+        self.assertIn(suite.MAI_MODEL, [x["name"] for x in shared["models"]])
+        self.assertEqual(shared["inner"]["version"], "3.0.0")
+
+    def test_updating_bot_account_does_not_leave_previous_allowlist(self):
+        self.initialize()
+        suite.run(self.root, "apply", self.full_patch())
+        suite.run(self.root, "apply", {"qq": {"botQQ": "123456003", "maibotGroups": ["30002"]}})
+        policy = self.read_toml("instances/maibot/config/adapter_policy.toml")
+        managed = [x for x in policy["adapters"] if x.get("qpet_suite") == suite.INSTANCE]
+        self.assertEqual(len(managed), 1)
+        self.assertEqual(managed[0]["account_id"], "123456003")
+        self.assertEqual(managed[0]["group"]["allow_ids"], ["30002"])
+
+    def test_account_change_does_not_auto_login_the_old_llbot_account(self):
+        self.initialize()
+        suite.run(self.root, "apply", self.full_patch())
+        plugins = self.llbot_plugins()
+        nt = next(x for x in plugins["entries"] if x["name"] == suite.NTQQ)
+        nt["config"]["autoLoginUin"] = "123456001"
+        self.write_json("apps/llbot/9.0.6/bin/llbot/data/instances/qpet-suite/plugins.json", plugins)
+        suite.run(self.root, "apply", {})
+        nt = next(x for x in self.llbot_plugins()["entries"] if x["name"] == suite.NTQQ)
+        self.assertEqual(nt["config"]["autoLoginUin"], "123456001")
+        suite.run(self.root, "apply", {"qq": {"botQQ": "123456003"}})
+        nt = next(x for x in self.llbot_plugins()["entries"] if x["name"] == suite.NTQQ)
+        self.assertEqual(nt["config"]["autoLoginUin"], "")
+
+    def test_malformed_late_config_does_not_partially_write_early_files(self):
+        self.initialize()
+        private = (self.root / "config/suite.json").read_bytes()
+        manager_path = self.root / "apps/llbot/9.0.6/bin/llbot/data/manager.json"
+        manager = manager_path.read_bytes()
+        path = self.root / "instances/maibot/config/adapter_policy.toml"
+        path.write_text("invalid = [", encoding="utf-8")
+        with self.assertRaises(suite.ConfigError):
+            suite.run(self.root, "apply", self.full_patch())
+        self.assertEqual(private, (self.root / "config/suite.json").read_bytes())
+        self.assertEqual(manager, manager_path.read_bytes())
+        self.assertEqual(path.read_text(encoding="utf-8"), "invalid = [")
+
+    def test_write_failure_rolls_back_changed_files_and_leaves_no_backups(self):
+        self.initialize()
+        before = {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        original_replace = os.replace
+        count = 0
+
+        def fail_once(src, dest):
+            nonlocal count
+            count += 1
+            if count == 4:
+                raise OSError("private-input-must-not-leak")
+            return original_replace(src, dest)
+
+        with patch.object(suite.os, "replace", fail_once), self.assertRaises(suite.ConfigError) as failure:
+            suite.run(self.root, "apply", self.full_patch())
+        self.assertNotIn("private-input", str(failure.exception))
+        after = {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.assertEqual(before, after)
+
+    def test_validation_rejects_ambiguous_routing_and_precision_losing_ids(self):
+        self.initialize()
+        invalid = [
+            {"qq": {"qpetGroups": ["10001"], "astrbotGroups": ["10001"]}},
+            {"qq": {"ownerQQ": 123456}},
+            {"qq": {"qpetGroups": [123456]}},
+            {"qq": {"qpetGroups": ["0"]}},
+            {"qq": {"qpetGroups": ["１２３４５"]}},
+            {"qq": {"qpetGroups": [str(x) for x in range(1, 34)]}},
+            {"ports": {"onebot": 3080}},
+            {"ports": {"onebot": True}},
+            {"model": {"id": "bad id"}},
+            {"model": {"baseUrl": "http://example.com/v1"}},
+            {"model": {"baseUrl": "https://example.com/v1"}},
+            {"model": {"baseUrl": "http://127.0.0.2:8317/v1"}},
+            {"model": {"baseUrl": "http://127.0.0.1:0/v1"}},
+            {"model": {"baseUrl": "https://secret:password@example.com/v1"}},
+            {"model": {"apiKey": "secret\nvalue"}},
+            {"model": {"enabled": True, "id": "test"}},
+            {"model": {"maxTokens": 255}},
+            {"qq": {"enabled": True, "botQQ": "123456"}},
+            {"qq": {"enabled": True, "botQQ": "123456", "ownerQQ": "123456"}},
+            {"qq": {"unknownSetting": True}},
+        ]
+        for value in invalid:
+            with self.subTest(value=value), self.assertRaises(suite.ConfigError):
+                suite.run(self.root, "validate", value)
+
+    def test_qpet_model_id_contract_and_base_url_normalization(self):
+        self.initialize()
+        result = suite.run(self.root, "apply", {"model": {"id": "cn/vendor:model@rev+test~[1]", "baseUrl": "http://127.0.0.1:8317/"}})
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.read_json("config/suite.json")["model"]["baseUrl"], "http://127.0.0.1:8317/v1")
+        suite.run(self.root, "apply", {"model": {"baseUrl": "http://localhost:8317/"}})
+        self.assertEqual(self.read_json("config/suite.json")["model"]["baseUrl"], "http://127.0.0.1:8317/v1")
+
+    def test_clearing_key_also_clears_maibot_copy_when_realtime_is_disabled(self):
+        self.initialize()
+        suite.run(self.root, "apply", self.full_patch())
+        suite.run(self.root, "apply", {"model": {"enabled": False, "clearApiKey": True}})
+        providers = self.read_toml("instances/maibot/config/model_config.toml")["api_providers"]
+        self.assertEqual(next(x for x in providers if x["name"] == suite.MAI_PROVIDER)["api_key"], "")
+        adapter = self.read_toml("instances/maibot/plugins/MaiBot-SnowLuma-Adapter/config.toml")
+        self.assertFalse(adapter["plugin"]["enabled"])
+
+    @unittest.skipIf(os.name == "nt", "Symlinks require privilege on Windows")
+    def test_generated_config_never_follows_symlink(self):
+        self.initialize()
+        path = self.root / "instances/astrbot/data/cmd_config.json"
+        outside = self.root.parent / (self.root.name + "-external.json")
+        outside.write_bytes(path.read_bytes())
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        old = outside.read_bytes()
+        path.unlink()
+        path.symlink_to(outside)
+        with self.assertRaises(suite.ConfigError):
+            suite.run(self.root, "apply", self.full_patch())
+        self.assertEqual(outside.read_bytes(), old)
+
+    def test_cli_json_is_redacted_and_stderr_does_not_echo_bad_values(self):
+        self.initialize()
+        run = subprocess.run([sys.executable, str(MODULE_PATH), "--root", str(self.root), "apply", "--stdin"], input=json.dumps(self.full_patch()), capture_output=True, text=True, encoding="utf-8", check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(json.loads(run.stdout)["ok"])
+        secret = self.read_json("config/suite.json")["onebotToken"]
+        output = run.stdout + json.dumps(suite.run(self.root, "status"))
+        for value in (secret, "sk-test-not-a-real-key", "123456001", "30001"):
+            self.assertNotIn(value, output)
+        failed = subprocess.run([sys.executable, str(MODULE_PATH), "--root", str(self.root), "validate", "--stdin"], input=json.dumps({"model": {"apiKey": "NEVER_ECHO\nTHIS"}}), capture_output=True, text=True, encoding="utf-8", check=False)
+        self.assertEqual(failed.returncode, 2)
+        self.assertFalse(json.loads(failed.stderr)["ok"])
+        self.assertNotIn("NEVER_ECHO", failed.stderr + failed.stdout)
+
+    def test_initialization_refuses_to_adopt_existing_custom_instances(self):
+        self.write_json("instances/astrbot/data/cmd_config.json", {"platform": [{"id": "existing", "enable": True}]})
+        with self.assertRaises(suite.ConfigError):
+            self.initialize()
+        self.assertFalse((self.root / "config/suite.json").exists())
+
+    def test_no_maibot_init_means_no_partial_suite_configuration(self):
+        (self.root / "instances/maibot/config/model_config.toml").unlink()
+        with self.assertRaises(suite.ConfigError):
+            self.initialize()
+        self.assertFalse((self.root / "apps").exists())
+
+    def test_toml_value_roundtrip_for_nested_aot_unicode_and_dates(self):
+        original = {
+            "quoted.key": "你好\n\"world\"\\end", "path": r"C:\Users\Q\QQ.exe",
+            "when": dt.datetime(2026, 11, 29, tzinfo=dt.timezone.utc),
+            "empty": {}, "empty_list": [],
+            "entries": [{"name": "first", "nested": {"x": 1}, "child": [{"kind": "a"}, {"kind": "b"}]}, {"name": "second", "nested": {"x": 2}}],
+            "mixed": ["literal", {"inline": True}, 3],
+        }
+        self.assertEqual(tomllib.loads(suite.toml_bytes(original).decode("utf-8")), original)
+
+
+if __name__ == "__main__":
+    unittest.main()

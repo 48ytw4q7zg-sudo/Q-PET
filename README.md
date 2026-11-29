@@ -1,16 +1,41 @@
-# Q-PET · Windows 小鲸鱼桌宠
+# Q-PET · Windows 桌宠与 QQ 伙伴一体化入口
 
-Q-PET 是 Windows 上的蓝发小鲸鱼桌宠。在你切换窗口时，她会把 Codex、pi、Claude 正在做的事显示在角色旁。任务卡滚动显示最新命令，点击可看完整任务和状态。角色可以在屏幕上拖动，大小滑块为 1～200 档，按屏幕分辨率换算物理尺寸；角色周围的透明区域可以点击穿透。八组互动使用 4K 姿势和带位移的中间帧。她也能在获授权的 QQ 群里判断什么时候接话、发贴图，或在冷场时接续本群的旧话题。
+**一个仓库、一个安装入口，在 Q-PET 中配置和管理 Q-PET + LLBot + AstrBot + MaiBot。** Q-PET 保留蓝发小鲸鱼桌宠、任务卡、动作、托盘与本机记忆；LLBot 登录 QQ 并提供消息通道；AstrBot 提供可扩展的对话与插件；MaiBot 提供独立的群聊参与与人格配置。
+
+下载本仓库后运行 **`Install-QPetSuite.cmd`**，安装器会取得锁定的上游发行包，准备隔离的运行环境，安装配套插件，再构建桌宠。日常运行 **`Start-QPetSuite.cmd`**；在 Q-PET 的 **统一组件** 页集中填写模型接口、机器人 QQ、主人 QQ 和每个引擎的群范围，保存配置、查看状态、启动或停止组件。完整操作见 [Windows 安装与迁移指南](INSTALL-WINDOWS.md)。
+
+首次 QQ 登录与 **LLBot Auth Token** 仍需使用者自己完成；LLBot 的 NTQQ 插件原生和直连模式均检查 Auth Token。没有可用 Token 时，QQ 链路尚不能验收，桌宠与其他本机界面可以先配置。腾讯 QQ 客户端、模型服务账号和授权材料不随仓库提供。[上游版本、来源与许可边界](third_party/UPSTREAMS.md)
+
+Q-PET 会把 Codex、pi、Claude 正在做的事显示在角色旁。任务卡滚动显示最新命令，点击可看完整任务和状态。角色可以拖动，大小滑块为 1～200 档，按屏幕分辨率换算物理尺寸；角色周围的透明区域可以点击穿透。八组互动使用 4K 姿势和带位移的中间帧。她也能在获授权的 QQ 群里判断什么时候接话、发贴图，或在冷场时接续本群的话题。
 
 ![Q-PET 在工作、等待、验收和受阻时的四种表现](previews/states.gif)
 
-**平台与交付**　Windows 源码安装，当前用户级运行。仓库包含原生图集、动作源图、Q-PET 的 Cubism 模型、Electron 分身、.NET 本机服务、安装器和测试。原素材公开再分发与商用授权尚未核实，仓库保持私有。[下载主分支源码](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [全部上游与素材授权](CREDITS.md) · [QQ、记忆与模型配置](SOCIAL.md)
+**平台与交付**　Windows x64，当前用户级安装。仓库包含 Q-PET 源码、图集、动作源图、模型、安装器、统一控制界面、配置生成器、上游版本锁与测试；安装器从上游取得组件，程序和个人配置保存在本机。仓库公开可见，原角色素材的公开再分发与商用授权仍未核实，公开可见性不构成素材重新授权。[下载主分支源码](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [全部上游与素材署名](CREDITS.md) · [QQ、记忆与模型配置](SOCIAL.md)
 
 ![三种智能体同时工作时的桌面分身。示例任务来自本地测试数据。](previews/tasks.png)
 
 **动作实拍与制作资料**　[4K／60 FPS 动作样片](previews/motion-4k60.mp4) · [动图](previews/motion.webp) · [原稿、生成脚本、完整验收与重建步骤](process/README.md)
 
-## 一、选你的运行方式
+## 一、整合了什么
+
+| 组件 | 本版固定版本 | 职责与入口 |
+| --- | --- | --- |
+| Q-PET | 本仓库提交 | 桌面角色、统一组件页、本人对话、自己的社交与记忆 |
+| [LLBot](https://github.com/LuckyLilliaDev/LuckyLilliaBot) | 9.0.6 | QQ 登录与 OneBot v11；自动安装 NTQQ 1.0.5、OneBot11 1.0.4 |
+| [AstrBot](https://github.com/AstrBotDevs/AstrBot) | 4.29.4 | 指定群的对话、工具与插件；保留原生管理页 |
+| [MaiBot](https://github.com/Mai-with-u/MaiBot) | 1.4.8 | 指定群的自然参与；自动安装 [官方 OneBot 插件](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter) 1.3.3 |
+
+```mermaid
+flowchart TD
+    qq["QQ 账号"] <--> ll["LLBot：一份登录"]
+    ll <--> qp["Q-PET：主人私聊 / 分配的群"]
+    ll <--> ab["AstrBot：分配的群"]
+    ll <--> mb["MaiBot：分配的群"]
+```
+
+Q-PET 和 MaiBot 使用 LLBot 的正向 WebSocket `6700`；LLBot 通过反向 WebSocket 把 AstrBot 的消息交给 `6199/ws`。安装器与配置器统一管理这两种连接。三个回复引擎分别保存人格、上下文与记忆，**不合并记忆**。统一页要求群号分工不重叠；默认将主人私聊交给 Q-PET，其他两个引擎按各自群范围工作。模型统一入口使用本机 OpenAI 兼容服务，填写完整模型 ID（包括 `cn/` 等前缀）与自己的接口凭据。
+
+### 其他已有入口
 
 | 我想怎么用 | 入口 | 需要什么 |
 | --- | --- | --- |
@@ -23,30 +48,32 @@ Q-PET 是 Windows 上的蓝发小鲸鱼桌宠。在你切换窗口时，她会�
 
 ## 二、首次安装
 
-使用有仓库访问权限的 GitHub 账号，点上方「下载主分支源码」，解压，在含有 `README.md` 和 `tools` 的目录打开 PowerShell。已使用 GitHub CLI 登录的用户也可以直接克隆仓库。Windows 上部署 Q-PET + LLBot + AstrBot + MaiBot、配置 CLIProxyAPI 与 CC Switch，或设置登录自启动，见 [Windows 四助手部署步骤](INSTALL-WINDOWS.md)。
+1. 下载本仓库 ZIP，右键 **全部提取**。进入含 `README.md`、`tools` 和 `Install-QPetSuite.cmd` 的那一层目录；不要从压缩包预览中运行。
+2. 如果此前使用 OpenQQ，先按 [迁移步骤](INSTALL-WINDOWS.md#迁移从-openqq-切换无备份) 正常退出旧网关与 QQ。专用清理脚本可删除明确的旧 OpenQQ 安装及其本地数据，不会由新安装器自动触发。
+3. 双击 **`Install-QPetSuite.cmd`**，保持安装窗口打开。安装器自动准备 uv、Python 3.12 / 3.13，以及所需的 Node.js 24、.NET 10 SDK；下载并校验六项上游组件，再安装 Q-PET。首次安装需要联网。
+4. 打开 Q-PET 设置的 **统一组件** 页，设置模型与 QQ 分工；完成 LLBot 的 Auth Token、QQ 登录及上游首次使用提示。按 [完整指南](INSTALL-WINDOWS.md) 逐项验证每个引擎的回复。
+5. 日常双击 **`Start-QPetSuite.cmd`**。需登录 Windows 自动运行时，在统一组件页设置整套自启，或运行 `tools/Set-QPetSuiteStartup.ps1`。
+
+默认安装位置为 `%LOCALAPPDATA%\Q-PET\suite`。已有 Q-PET 养成与记忆仍使用 `%LOCALAPPDATA%\Q-PET`。自定义目录可从 PowerShell 使用 `-Root`；只看安装计划可使用 `-Plan`，此选项不下载、不创建目录：
 
 ```powershell
-gh repo clone 48ytw4q7zg-sudo/Q-PET
-cd Q-PET
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-QPetSuite.ps1 -Plan
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-QPetSuite.ps1 -Root "D:\Q-PET-Suite"
 ```
 
-### 安装前自检
+安装包和源代码固定在 [components.lock.json](deploy/components.lock.json)，下载会核对 SHA-256。Python / npm 的间接依赖以及 Node / .NET 补丁版仍按安装时的上游元数据解析；本版不是完整离线包，也不声称每项间接依赖都已锁定。原生 QQ 客户端与 LLBot 认证按上游要求准备。已有 CLIProxyAPI、CC Switch、pi / Codex 可继续使用，**它们不是整套默认安装的必要条件**。
 
-```powershell
-dotnet --list-sdks
-node --version
-npm --version
-```
+### 仅安装桌宠或既有 Codex 集成
 
-构建本机服务需要 **.NET 10 SDK**，分身的首次依赖安装需要 Node.js、npm 和联网。选择 pi 时请确认 `pi --version` 能运行。需要 Codex 集成或 Codex CLI Agent 时可用 `codex --version` 确认。安装器按锁文件取得 Electron。一键导入及使用 CC Switch 接口需要 Python 3.11 或更新版本。角色素材已预制，日常运行无需 PyTorch。[.NET SDK](https://dotnet.microsoft.com/download/dotnet/10.0) · [Node.js](https://nodejs.org/) · [pi](https://github.com/earendil-works/pi) · [Codex CLI](https://developers.openai.com/codex/cli/)
+以下入口保留给只需桌宠的用户，不安装 LLBot / AstrBot / MaiBot。此路径需要预先安装 .NET 10 SDK、Node.js / npm；使用 pi 时另外准备 pi，使用 CC Switch 导入时另外准备 Python 3.11 或更新版本。整套安装用户无需重复执行。[.NET SDK](https://dotnet.microsoft.com/download/dotnet/10.0) · [Node.js](https://nodejs.org/) · [pi](https://github.com/earendil-works/pi) · [Codex CLI](https://developers.openai.com/codex/cli/)
 
-### A. 独立 pi 桌宠，登录 Windows 后自动出现
+### A. 独立 pi 桌宠
 
 ```powershell
 .\tools\Install-Standalone.ps1 -Agent pi -StartOnLogin
 ```
 
-安装完成会打开桌面分身。左击角色头部或右击角色，可直接勾选或取消 **开机自启动**。也可以进入 **设置 → 连接与记忆**，或从托盘打开 **伙伴、记忆与启动设置**，查看当前 Agent、回复模型和登录启动项。省略 `-StartOnLogin` 可按需从开始菜单打开，已有的启动偏好也可在界面单独关闭。开关显示 Windows 的实际状态；如果任务管理器禁用了启动项，菜单会显示原因，需在 Windows 的「启动应用」中重新启用。
+安装完成会打开桌面分身。单独安装桌宠时，左击角色头部或右击角色，可勾选或取消 **开机自启动**。也可以进入 **设置 → 连接与记忆**，或从托盘打开 **伙伴、记忆与启动设置**，查看当前 Agent、回复模型和登录启动项。省略 `-StartOnLogin` 可按需从开始菜单打开。已安装整套组件时，旧的桌宠单独自启开关会提示改由 **统一组件** 页管理，避免与整套启动项冲突。任务管理器禁用了启动项时，还需在 Windows 的「启动应用」中重新启用。
 
 ### B. 同时安装 Codex 面板和桌面分身
 
@@ -162,7 +189,7 @@ python .\panel\tests\startup.py .\panel\bin\verify\QPet.Panel.dll --scratch .\pa
 
 已安装 Playwright 和 Chromium 的开发环境可运行 `panel/tests/desktop-renderer.py --chromium <浏览器可执行文件路径>`，检查真实桌面页面的菜单、启动开关、滑块及鼠标捕获。`panel/tests/hit-test-browser.cjs` 使用 Node Playwright，设置 `QPET_BROWSER` 后可单独检查真实 WebGL、Canvas2D 和 PIXI 的透明度采样。
 
-### 本机实测
+### 既有桌宠实测
 
 在 RTX 3050 Ti Laptop GPU 上，真实 Electron 的 3840×4160 Live2D 画布连续换动作平均为 **54.2 FPS**。三次快速点播各绘制了 **37 个连续姿势采样**。几何验证覆盖全部 **10,920 种有方向的姿势切换**。另提供经 FFmpeg 复核的 4K／60 FPS 样片。消息卡、模型接口和 QQ 分别有独立的验收记录。[测试条件与数据](process/verification.json)
 
@@ -170,13 +197,13 @@ python .\panel\tests\startup.py .\panel\bin\verify\QPet.Panel.dll --scratch .\pa
 
 在「连接与记忆」填入本机 OneBot 网关、群白名单或本人 QQ。可选择安静、适中、活跃三种参与度，设置每群主动接话间隔，以及是否回应拍一拍、按要求发角色贴图。指定允许主动开口的群后，她只用本群的近期兴趣续聊。本人私聊、其他群和只存档的全量卡分别保存。[设置与模拟验收](SOCIAL.md)
 
-QQ 网关需要单独启动并登录账号。例如使用 NapCat 时，在网络配置中新建并启用 **WebSocket 服务器（正向 WS）**，监听 `127.0.0.1`，端口设为 `6700`，Q-PET 填 `ws://127.0.0.1:6700/`。这是 WebSocket 连接地址；浏览器地址栏出现 `ERR_UNKNOWN_URL_SCHEME` 不能用来判断网关是否在线。NapCat 的管理网页使用启动日志里的 `http://.../webui/` 地址，常见端口为 6099。
+整套安装由 LLBot 提供 QQ 通道。先完成 LLBot Auth Token 与 QQ 登录，再启动配置好的实例；Q-PET 使用 `ws://127.0.0.1:6700/`。这是 WebSocket 连接地址，浏览器地址栏出现 `ERR_UNKNOWN_URL_SCHEME` 不能用来判断是否在线。LLBot、AstrBot、MaiBot 的网页入口及启动状态集中显示在 **统一组件** 页。
 
-有鉴权时，把 **OneBot 网络配置的访问令牌** 填入 Q-PET 的令牌输入框并保存；它与 WebUI 登录密码不同。Q-PET 用 Windows 凭据管理器保存，页面不会回显令牌。已有的 `Q_PET_ONEBOT_TOKEN` 环境变量仍可作为未保存令牌时的后备。填好账号或群白名单后保存设置，点 **立即重连** 查看具体原因。界面会区分端口拒绝连接、鉴权失败、错误路径、握手超时、未收到 OneBot 事件和 QQ 账号离线。[OneBot 正向 WS 规范](https://github.com/botuniverse/onebot-11/blob/master/communication/ws.md) · [NapCat 官方配置说明](https://github.com/NapNeko/NapCatDocs/blob/main/src/config/basic.md)
+统一配置会为这些组件安排 OneBot 连接；**OneBot Token、LLBot Auth Token、各管理页密码和模型 API Key 是不同凭据**。单独接入已有网关时，也可在「连接与记忆」保存 OneBot Token；Q-PET 用 Windows 凭据管理器保存，页面不会回显令牌。已有 `Q_PET_ONEBOT_TOKEN` 环境变量仍是未保存令牌时的后备。点击 **立即重连** 可查看端口拒绝、鉴权失败、错误路径、未收到事件等具体原因。[OneBot 正向 WS 规范](https://github.com/botuniverse/onebot-11/blob/master/communication/ws.md) · [上游连接来源](third_party/UPSTREAMS.md)
 
 ### 模型、凭据与目录
 
-进入 **连接与记忆 → 一键导入 CC Switch 配置 → 使用所选接口**。三个来源的配置一次列出。选定接口后，可直接用原有模型，也可点 **获取模型列表**。选中模型后点 **测试所选模型回答**，启用实时模型并保存，可在对话中使用。首次导入优先采用已有 pi 配置中的 **glm-5.4**。只有你点测试或实际交谈时才请求回答。
+整套安装优先在 **统一组件** 页填写模型接口。已有 CC Switch 的用户仍可进入 **连接与记忆 → 一键导入 CC Switch 配置 → 使用所选接口**。三个来源的配置一次列出。选定接口后，可直接用原有模型，也可点 **获取模型列表**。选中模型后点 **测试所选模型回答**，启用实时模型并保存，可在对话中使用。首次导入优先采用已有 pi 配置中的 **glm-5.4**。只有你点测试或实际交谈时才请求回答。
 
 换电脑后，从新电脑的 CC Switch 导入即可。接口凭据在本机后端按所选配置读取。真实对话会把本轮和当前范围内的活动记忆发给所选服务。测试按钮使用固定算术题和空记忆。[连接、授权群与记忆说明](SOCIAL.md)
 
@@ -191,11 +218,12 @@ QQ 网关需要单独启动并登录账号。例如使用 NapCat 时，在网络
 | `panel/`、`desktop/`、`tools/` | 本机服务与两种渲染器、Electron 分身、安装脚本与测试 |
 | `~/.codex/pets/q-pet/` | 安装到 Codex 的 `pet.json` 和 `spritesheet.webp` |
 | `%LOCALAPPDATA%\Q-PET\builds`、`%LOCALAPPDATA%\Q-PET\desktop` | 已安装的服务与独立分身 |
+| `%LOCALAPPDATA%\Q-PET\suite` | 整套组件、隔离运行环境、配置、日志与各引擎本机实例；不要上传个人运行目录 |
 | `%LOCALAPPDATA%\Q-PET\pet-state.json`、`%LOCALAPPDATA%\Q-PET\social\memory\` | 本机养成存档，以及按范围分开的 `active` 近期卡和 `archive` 全量档案 |
 
 ## 五、验证与排查
 
-**本次修复检查，2026-11-29。** 使用 Linux 上隔离安装的 .NET SDK 10.0.404 构建，0 警告、0 错误；`CoreChecks` 的 131 项断言通过，包含模型实际 HTTP 转发、预算、同轮重试、三种响应协议及真实本机 WebSocket 连接诊断。尺寸、主进程与透明度的 32 项 Node 测试通过，CC Switch 导入测试通过。所有模型和 QQ 服务均为隔离模拟服务，没有访问真实模型或 QQ。Windows 凭据管理器的原生存取、实际 pi/Codex 子进程、托盘、自启动及实体 DPI 交互仍需 Windows 验收；完整面板启动的 Python 集成测试受本次环境的命名管道限制，未完成。以下 2026-11-28 记录对应此前版本，不能代替本次修改的原生验收。
+**既有修复检查，2026-11-29。** 以下记录来自整套集成之前的桌宠版本：Linux 隔离 .NET SDK 10.0.404 构建为 0 警告、0 错误；`CoreChecks` 的 131 项断言、32 项 Node 测试及 CC Switch 导入测试通过。模型和 QQ 为模拟服务。它们说明当时的桌宠实现已通过这些检查，不能代替新一体化安装器的 Windows 实机部署或真实 QQ / 模型验收。整套部署的逐项验收见 [Windows 指南](INSTALL-WINDOWS.md)。
 
 **本机验收记录，2026-11-28。** 在 Windows 启动文件夹中实际打开已登记的快捷方式，可以从服务和分身均已退出的状态冷启动 Live2D。真实 pi 和真实 Codex CLI 分别连接过隔离的模拟模型，在没有聊天窗口请求的一整分钟后，主动气泡由选定的 Agent 返回。真实 QQ 账号收发留待配置网关后验证。语音识别使用录音样本验证。实体麦克风和整机重新登录未纳入本轮实测。
 
@@ -242,4 +270,6 @@ node .\tools\verify-cubism.mjs 'D:\CubismSdkForWeb\Core\live2dcubismcore.min.js'
 
 ## 六、素材、代码与语音授权
 
-角色参考来自用户的本地素材、社区作者与用户提供的人设卡。Q-PET 的网格与动作资源随库保存，当前私有仓库尚未为新增代码单列开源许可证。Ayatsuri2D、PixiJS、pixi-live2d-display、Electron 和官方 Cubism Core 保留各自的许可。仓库不分发专有 Core、第三方音色包或预录配音。Windows 音色实时合成的音频如需商用或再分发，请取得对应音色允许该用途的授权。[完整出处、许可证与原作者署名](CREDITS.md)
+角色参考来自用户的本地素材、社区作者与用户提供的人设卡。Q-PET 的网格与动作资源随库保存，仓库目前公开可见，尚未为本项目新增代码单列开源许可证。已有素材的授权状态见 [CREDITS.md](CREDITS.md)，不会因集成上游组件而改变。LLBot 核心、AstrBot、MaiBot 与适配器保留各自许可；LLBot Desktop 包的许可不能直接视作核心的 GPL-2.0，本项目从官方发布页取得，不将整包重新授权或打包进仓库。固定来源、散列与许可证副本见 [third_party/UPSTREAMS.md](third_party/UPSTREAMS.md)。
+
+感谢 **LuckyLilliaDev、AstrBotDevs、Mai-with-u / MaiBot 团队、OneBot 协议作者**，以及本文件第三节和 CREDITS 列出的原角色作者与桌宠社区。Ayatsuri2D、PixiJS、pixi-live2d-display、Electron 和官方 Cubism Core 保留各自许可。仓库不分发专有 Core、第三方音色包或预录配音；Windows 合成音频的对外分发与商用需按所用音色许可处理。

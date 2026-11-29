@@ -22,6 +22,7 @@ try
     ProviderChecks.Run(Check);
     QqCredentialChecks.Run(root,Check);
     await LocalModelChecks.RunAsync(root,Check);
+    await SuiteChecks.RunAsync(root,Check);
     await QqBridgeChecks.RunAsync(Check);
     var now = DateTimeOffset.Now;
     var date = DateOnly.FromDateTime(now.DateTime);

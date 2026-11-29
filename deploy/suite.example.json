@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "qq": {
+    "enabled": false,
+    "botQQ": "",
+    "ownerQQ": "",
+    "qpetGroups": [],
+    "astrbotGroups": [],
+    "maibotGroups": [],
+    "qqPath": ""
+  },
+  "model": {
+    "enabled": false,
+    "baseUrl": "http://127.0.0.1:8317/v1",
+    "id": "",
+    "apiKey": "",
+    "maxTokens": 4096,
+    "allowEmptyApiKey": false
+  },
+  "ports": {
+    "llbotWeb": 3080,
+    "onebot": 6700,
+    "astrbotWeb": 6185,
+    "astrbotWs": 6199,
+    "maibotWeb": 8001
+  },
+  "onebotToken": ""
+}

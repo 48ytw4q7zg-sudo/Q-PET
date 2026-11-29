@@ -126,6 +126,32 @@ internal sealed class SocialEngine : IAsyncDisposable
         qq.Reconnect();
         return new{enabled,status=enabled?"已请求重新连接，请稍后刷新查看网关状态。":"QQ 连接已关闭，请先启用 QQ 连接并保存设置。"};
     }
+    internal void ApplySuite(string file)
+    {
+        var suite=CompanionSuite.ReadObject(file);
+        var qqSettings=suite["qq"]!.AsObject();var model=suite["model"]!.AsObject();var ports=suite["ports"]!.AsObject();
+        var owner=qqSettings["ownerQQ"]!.GetValue<string>();
+        var groups=qqSettings["qpetGroups"]!.AsArray().Select(v=>v!.GetValue<string>()).ToArray();
+        var enabled=qqSettings["enabled"]!.GetValue<bool>()&&(owner.Length>0||groups.Length>0);
+        var modelEnabled=model["enabled"]!.GetValue<bool>();
+        if(modelEnabled)models.BindSuite(file);
+        // Preserve the user's activity preferences, dropping only targets that
+        // no longer belong to Q-PET. A different owner needs fresh proactive consent.
+        var proactiveGroups=config.ProactiveGroups.Where(g=>groups.Contains(g,StringComparer.Ordinal)).ToArray();
+        var proactiveEnabled=config.ProactiveEnabled &&
+            (config.Channel!="qq" || enabled&&owner.Length>0&&owner==config.OwnerQq);
+        var next=new {qqEnabled=enabled,gateway=$"ws://127.0.0.1:{ports["onebot"]!.GetValue<int>()}/",
+            ownerQq=owner,groups,proactiveGroups,proactiveEnabled,
+            modelEnabled,modelId=modelEnabled?model["id"]!.GetValue<string>():config.ModelId,
+            modelOutputTokens=model["maxTokens"]!.GetValue<int>(),agentBackend="proxy"};
+        var element=JsonSerializer.SerializeToElement(next,Json);
+        var candidate=JsonSerializer.SerializeToNode(config,Json)!.AsObject();
+        foreach(var prop in element.EnumerateObject())candidate[prop.Name]=System.Text.Json.Nodes.JsonNode.Parse(prop.Value.GetRawText());
+        Validate(candidate.Deserialize<SocialSettings>(Json)!,models.Describe());
+        if(enabled)qqCredential.Save(suite["onebotToken"]!.GetValue<string>());
+        Configure(element);
+        qq.Reconnect();
+    }
     private void RememberSent(string scope,string id,string text)
     {
         memory.Record(scope,id,"Q-PET",text,true,DateTimeOffset.UtcNow,true);

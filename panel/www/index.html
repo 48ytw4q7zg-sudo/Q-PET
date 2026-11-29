@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Q-PET</title>
-  <link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/social.css">
+  <link rel="stylesheet" href="style.css"><link rel="stylesheet" href="/social.css"><link rel="stylesheet" href="/suite.css">
 </head>
 <body>
   <header class="topbar">
@@ -18,7 +18,9 @@
     <div role="tablist" aria-label="功能分区" class="tabs">
       <button type="button" role="tab" id="tab-companion" aria-controls="panel-companion" aria-selected="true">陪伴</button>
       <button type="button" role="tab" id="tab-growth" aria-controls="panel-growth" aria-selected="false" tabindex="-1">成长</button>
-      <button type="button" role="tab" id="tab-social" aria-controls="panel-social" aria-selected="false" tabindex="-1">连接与记忆</button><button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">设置</button>
+      <button type="button" role="tab" id="tab-social" aria-controls="panel-social" aria-selected="false" tabindex="-1">连接与记忆</button>
+      <button type="button" role="tab" id="tab-suite" aria-controls="panel-suite" aria-selected="false" tabindex="-1">统一组件</button>
+      <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">设置</button>
     </div>
 
     <section id="panel-companion" role="tabpanel" aria-labelledby="tab-companion">
@@ -329,6 +331,9 @@
   </div>
 </section>
 
+    <section id="panel-suite" role="tabpanel" aria-labelledby="tab-suite" hidden>
+      <div id="suite-root"></div>
+    </section>
   </main>
 
   <script type="module" src="app.mjs"></script>
