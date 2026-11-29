@@ -26,7 +26,7 @@ for name in files:
         data = target.read_bytes()
     entries.append((hashlib.sha256(data).hexdigest(), name))
 def render(items):
-    return ''.join(f'{digest}  {name}\n' for digest, name in sorted(items, key=lambda x: x[1]) if name != 'SHA256SUMS.txt')
+    return ''.join(f'{digest}  {name}\n' for digest, name in sorted(items, key=lambda x: x[1]) if True)
 manifest = render(entries)
 ledger = root / 'SHA256SUMS.txt'
 if write:
