@@ -70,7 +70,7 @@ try {
     Assert-Relocation (!(Test-Path -LiteralPath $original)) 'the old path must be absent throughout the test'
 
     $root = Join-Path $moved '.runtime/suite'
-    $home = Join-Path $moved '.runtime/qpet'
+    $relocatedQPetHome = Join-Path $moved '.runtime/qpet'
     # A moved environment must be repaired before any stale executable launches.
     $ErrorActionPreference = 'Continue' # Windows PowerShell wraps expected native stderr in ErrorRecords.
     try {
@@ -80,11 +80,11 @@ try {
     Assert-Relocation ($startExit -ne 0) 'a moved installation started before repair'
     Assert-Relocation (($startOutput | Out-String) -match '(?i)relocat|moved|different directory|reinstall') 'the moved-start error must explain how to repair it'
 
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $moved 'tools/Install-QPetSuite.ps1') -Root $root -QPetHome $home -SourceMode Vendor -NoStart
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $moved 'tools/Install-QPetSuite.ps1') -Root $root -QPetHome $relocatedQPetHome -SourceMode Vendor -NoStart
     Assert-Relocation ($LASTEXITCODE -eq 0) 'reinstalling at the new path failed'
     $after = Get-Content -LiteralPath (Join-Path $root 'state/install.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $afterConfig = Get-Content -LiteralPath (Join-Path $root 'config/suite.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    Assert-Relocation ($after.root -ieq $root -and $after.qpetHome -ieq $home -and $after.repository -ieq $moved) 'installation ownership still points at the old directory'
+    Assert-Relocation ($after.root -ieq $root -and $after.qpetHome -ieq $relocatedQPetHome -and $after.repository -ieq $moved) 'installation ownership still points at the old directory'
     Assert-Relocation ($after.sourceBuild.buildId -ceq $beforeState.sourceBuild.buildId -and $after.sourceBuild.createdAt -ceq $beforeState.sourceBuild.createdAt) 'moving unchanged source must reuse the verified build'
     Assert-Relocation (!(Test-Path -LiteralPath $original)) 'repair recreated or depended on the old checkout path'
     Assert-Relocation ((Private-Identity $afterConfig) -ceq $beforeIdentity) 'reinstallation changed private model/QQ/bridge configuration'
@@ -109,7 +109,7 @@ try {
     }
     & $after.paths.python (Join-Path $moved 'tools/suite/tests/smoke_llbot_runtime.py') --node $after.paths.llbotExecutable --core (Split-Path -Parent $after.paths.llbot)
     Assert-Relocation ($LASTEXITCODE -eq 0) 'the relocated LLBot core or local plugins could not run'
-    $desktop = Get-Content -LiteralPath (Join-Path $home 'desktop/runtime.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $desktop = Get-Content -LiteralPath (Join-Path $relocatedQPetHome 'desktop/runtime.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     & $after.paths.python (Join-Path $moved 'tools/suite/tests/smoke_cooperative_runtime.py') `
         --maibot-python (Join-Path $root 'runtime/uv-tools/maibot/Scripts/python.exe') `
         --astrbot-python (Join-Path $root 'runtime/uv-tools/astrbot/Scripts/python.exe') `
@@ -121,6 +121,20 @@ try {
     # Restore the checkout path for Actions post-job cleanup. No further program
     # launch is attempted after restoring the disposable test workspace.
     if ($didMove) {
+        # Reinstallation may have started new compiler servers. Release their
+        # handles before restoring the checkout for Actions cleanup, even when
+        # a later assertion fails. Never mask the original failure if shutdown
+        # itself is unavailable after an interrupted reinstall.
+        $relocatedDotnet = Join-Path $moved ($beforeState.paths.dotnet.Substring($original.Length).TrimStart('\', '/'))
+        if (Test-Path -LiteralPath $relocatedDotnet -PathType Leaf) {
+            $savedPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                & $relocatedDotnet build-server shutdown 2>&1 | Out-Null
+            } catch {
+                Write-Warning 'Could not stop relocated build servers during CI cleanup.'
+            } finally { $ErrorActionPreference = $savedPreference }
+        }
         Set-Location -LiteralPath $parent
         [Environment]::CurrentDirectory = $parent
         Move-Item -LiteralPath $moved -Destination $original
