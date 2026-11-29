@@ -33,7 +33,7 @@ test('slider endpoints and legacy saved sizes stay within the fixed range on any
     assert.ok(minWidth<=maxWidth);
   }
 });
-test('range scales from the 2K baseline 325.5-553.5 DIP by resolution, with no screen cap',()=>{
+test('range scales from the 2K baseline 325.5-553.5 DIP by DIP resolution; physical px = DIP × scaleFactor',()=>{
   const cases=[
     {width:1280,height:720,  min:146,max:249},
     {width:1920,height:1080,min:220,max:374},
@@ -46,12 +46,12 @@ test('range scales from the 2K baseline 325.5-553.5 DIP by resolution, with no s
     const r=limits({x:0,y:0,width:item.width,height:item.height});
     assert.deepEqual([r.minWidth,r.maxWidth],[item.min,item.max],item.width+'x'+item.height);
   }
-  // 2560 × 1600 at 150% reports 1707 × 1067 DIP: physical resolution is still 2K, so the DIP range is the baseline split by 1.5.
-  const r=limits({x:0,y:0,width:1707,height:1067},1.5);
+  // 2K at 150% reports 1707 × 1067 DIP → 217–369 DIP = 325.5–553.5 physical px.
+  const r=limits({x:0,y:0,width:1707,height:1067});
   assert.deepEqual([r.minWidth,r.maxWidth],[217,369]);
-  assert.ok(Math.round(r.minWidth*1.5)===326&&Math.round(r.maxWidth*1.5)===554);
-  // 1080p at 100% with scaleFactor passed explicitly must equal the no-factor result.
-  assert.deepEqual(limits(primary,1),limits(primary));
+  assert.equal(Math.round(r.minWidth*1.5),326);assert.equal(Math.round(r.maxWidth*1.5),554);
+  // scaleFactor no longer changes the DIP range.
+  assert.deepEqual(limits({x:0,y:0,width:1707,height:1067},1.5),r);
 });
 test('all card corners stay on-screen independently of a small avatar at every display edge',()=>{
   for(const display of [primary,left,{x:1920,y:180,width:1360,height:768}]){
