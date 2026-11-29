@@ -48,9 +48,22 @@ function Initialize-QPetSuiteRoot {
         }
     }
     [void][IO.Directory]::CreateDirectory($Root)
-    # The installer inherits the current user's ACL. Granting explicit ACLs is
-    # unnecessary here and Set-Acl can require SeSecurityPrivilege on Windows
-    # when the inherited descriptor carries a SACL.
+    $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = Get-Acl -LiteralPath $Root
+    $acl.SetAccessRuleProtection($true, $false)
+    $inheritance = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $principals = @($currentUser, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+        [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    foreach ($principal in $principals) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new($principal,
+            [Security.AccessControl.FileSystemRights]::FullControl, $inheritance,
+            [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
+        [void]$acl.AddAccessRule($rule)
+    }
+    # DirectoryInfo.SetAccessControl persists DirectorySecurity (DACL) without
+    # PowerShell 5.1 Set-Acl's SACL write path, which can require
+    # SeSecurityPrivilege for an ordinary user on some Windows builds.
+    ([IO.DirectoryInfo]::new($Root)).SetAccessControl($acl)
     if (!$marker) {
         Write-QPetSuiteJson $markerPath @{ schemaVersion = 1; application = 'Q-PET Suite'; createdAt = [DateTime]::UtcNow.ToString('o') }
     }
