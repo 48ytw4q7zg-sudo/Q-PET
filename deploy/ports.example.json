@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "note": "No secrets. Copy to deploy/local/ports.json for machine-specific values.",
+  "ports": {
+    "llbotWebUi": 3080,
+    "onebotForwardWs": 6700,
+    "astrBotWebUi": 6185,
+    "astrBotReverseWs": 6199,
+    "maiBotWebUi": 8001,
+    "cliProxyApi": 8317
+  },
+  "urls": {
+    "onebotForward": "ws://127.0.0.1:6700/",
+    "astrBotReverse": "ws://127.0.0.1:6199/ws",
+    "cliProxyBase": "http://127.0.0.1:8317/v1"
+  },
+  "sessionOwners": {
+    "qpetPrivate": "owner QQ from Q-PET settings",
+    "qpetGroup": "group A, optional",
+    "astrBotGroup": "group B only",
+    "maiBotGroup": "group C only"
+  }
+}

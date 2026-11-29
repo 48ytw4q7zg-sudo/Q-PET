@@ -1,31 +1,27 @@
 param(
-    [string] $OpenQqCmd,
+    [string] $CompanionRoot = (Join-Path $PSScriptRoot '..\deploy\local'),
     [string] $ProxyExe,
     [string] $ProxyConfig
 )
 
 $ErrorActionPreference = 'Stop'
 
-$deployRoot = Join-Path $env:USERPROFILE 'QPet-Deploy'
-if (-not $OpenQqCmd) {
-    $OpenQqCmd = Join-Path $deployRoot 'OpenQQ\openqq.cmd'
-}
 if (-not $ProxyExe) {
     $localProxyExe = 'D:\AI\CLIProxyAPI\app\8.1.8\cli-proxy-api.exe'
-    $deployProxyExe = Join-Path $deployRoot 'CLIProxyAPI\cli-proxy-api.exe'
+    $fallbackProxyExe = Join-Path $env:USERPROFILE 'QPet-Deploy\CLIProxyAPI\cli-proxy-api.exe'
     if (Test-Path -LiteralPath $localProxyExe -PathType Leaf) {
         $ProxyExe = $localProxyExe
     } else {
-        $ProxyExe = $deployProxyExe
+        $ProxyExe = $fallbackProxyExe
     }
 }
 if (-not $ProxyConfig) {
     $localProxyConfig = 'D:\AI\CLIProxyAPI\config.yaml'
-    $deployProxyConfig = Join-Path $deployRoot 'CLIProxyAPI\config.yaml'
+    $fallbackProxyConfig = Join-Path $env:USERPROFILE 'QPet-Deploy\CLIProxyAPI\config.yaml'
     if (Test-Path -LiteralPath $localProxyConfig -PathType Leaf) {
         $ProxyConfig = $localProxyConfig
     } else {
-        $ProxyConfig = $deployProxyConfig
+        $ProxyConfig = $fallbackProxyConfig
     }
 }
 
@@ -46,12 +42,14 @@ function New-StartupShortcut {
     $link.Save()
     Write-Host "已创建或更新 $Name"
     Write-Host "  目标: $Target"
-    if ($Arguments) {
-        Write-Host "  参数: $Arguments"
-    }
+    if ($Arguments) { Write-Host "  参数: $Arguments" }
     Write-Host "  起始位置: $WorkingDirectory"
 }
 
-New-StartupShortcut -Name 'OpenQQ.lnk' -Target $OpenQqCmd -Arguments '' -WorkingDirectory ([IO.Path]::GetDirectoryName($OpenQqCmd))
+$astrCmd = Join-Path $CompanionRoot 'Start-AstrBot.cmd'
+$maiCmd = Join-Path $CompanionRoot 'Start-MaiBot.cmd'
+
+New-StartupShortcut -Name 'AstrBot.lnk' -Target $astrCmd -Arguments '' -WorkingDirectory $CompanionRoot
+New-StartupShortcut -Name 'MaiBot.lnk' -Target $maiCmd -Arguments '' -WorkingDirectory $CompanionRoot
 New-StartupShortcut -Name 'CLIProxyAPI.lnk' -Target $ProxyExe -Arguments ('--config "' + $ProxyConfig + '"') -WorkingDirectory ([IO.Path]::GetDirectoryName($ProxyConfig))
 explorer.exe $startup

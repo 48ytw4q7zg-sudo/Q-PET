@@ -16,14 +16,14 @@ Q-PET 是 Windows 上的蓝发小鲸鱼桌宠。在你切换窗口时，她会�
 | --- | --- | --- |
 | 在 Codex 旁边看工作状态 | Codex 原生浮宠，带状态动画和 16 向视线 | Codex 桌面端和 `pets/q-pet/` |
 | 在当前 Codex 窗口养成、看用量、调设置 | 对 Codex 说 **打开 Q-PET 面板** | Codex 桌面端、Codex CLI 和本机 .NET 服务 |
-| 不开 Codex，让她常驻 Windows | 开始菜单 **Q-PET Desktop**，或启用 Windows 登录启动 | Electron 分身、本机 .NET 服务。使用 pi 回答时需已安装 pi |
+| 不开 Codex，让她常驻 Windows | 开始菜单 **Q-PET Desktop**，或启用 Windows 登录启动 | Electron 分身、本机 .NET 服务；LLM 可走本机 CLIProxyAPI、pi 或 Codex CLI |
 | 在 QQ 做群友 | 面板或分身设置中的 **连接与记忆** | 本机 OneBot v11 正向 WebSocket、本人账号或授权群号 |
 
 **Agent 和模型可以分别换。** 内置方式直接请求本机代理。选 pi 会按需启动真实 pi 进程。选 Codex CLI 时才以 Codex CLI 处理该轮对话。三种方式共用角色和当前范围的近期记忆。关闭「使用实时模型」后使用本地角色短句。
 
 ## 二、首次安装
 
-使用有仓库访问权限的 GitHub 账号，点上方「下载主分支源码」，解压，在含有 `README.md` 和 `tools` 的目录打开 PowerShell。已使用 GitHub CLI 登录的用户也可以直接克隆仓库。首次在 Windows 上从零安装、配置 OpenQQ、CLIProxyAPI 和 CC Switch，检查 OpenQQ 启动前状态和运行状态，或设置登录自启动，见 [Windows 从零安装与真机配置步骤](INSTALL-WINDOWS.md)。
+使用有仓库访问权限的 GitHub 账号，点上方「下载主分支源码」，解压，在含有 `README.md` 和 `tools` 的目录打开 PowerShell。已使用 GitHub CLI 登录的用户也可以直接克隆仓库。Windows 上部署 Q-PET + LLBot + AstrBot + MaiBot、配置 CLIProxyAPI 与 CC Switch，或设置登录自启动，见 [Windows 四助手部署步骤](INSTALL-WINDOWS.md)。
 
 ```powershell
 gh repo clone 48ytw4q7zg-sudo/Q-PET

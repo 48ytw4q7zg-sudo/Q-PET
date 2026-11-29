@@ -2,3 +2,6 @@
 **/obj/
 **/target/
 **/__pycache__/
+
+# Private companion deployment data: tokens, QQ sessions, chat databases.
+/deploy/local/

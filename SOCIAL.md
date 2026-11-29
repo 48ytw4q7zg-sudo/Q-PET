@@ -4,7 +4,7 @@
 
 ## 群友怎样接话
 
-QQ 使用已有的本机 OneBot v11 正向 WebSocket。Q-PET 不包含 QQ 登录客户端，需先运行网关并登录 QQ。在「连接与记忆」填写回环地址、允许收发的群号及本人 QQ，再开启连接。有鉴权时可在页面保存访问令牌；令牌存入当前用户的 Windows 凭据管理器，不写进社交设置或返回页面。未保存令牌时仍兼容进程环境中的 `Q_PET_ONEBOT_TOKEN`。没有 QQ 网关时，面板内的模拟群仍可使用。
+QQ 使用已有的本机 OneBot v11 正向 WebSocket。Q-PET 不包含 QQ 登录客户端，需先运行网关并登录 QQ。当前推荐由 LLBot 提供 OneBot v11，正向端口为 `6700`；AstrBot 可使用 `6199/ws` 反向连接，MaiBot 使用同一条 `6700`。在「连接与记忆」填写回环地址、允许收发的群号及本人 QQ，再开启连接。有鉴权时可在页面保存访问令牌；令牌存入当前用户的 Windows 凭据管理器，不写进社交设置或返回页面。未保存令牌时仍兼容进程环境中的 `Q_PET_ONEBOT_TOKEN`。没有 QQ 网关时，面板内的模拟群仍可使用。
 
 ### 以 NapCat 为例连接
 
@@ -15,6 +15,10 @@ QQ 使用已有的本机 OneBot v11 正向 WebSocket。Q-PET 不包含 QQ 登录
 5. 填写主人 QQ 或群白名单，勾选启用连接并保存，点击 **立即重连**。主人 QQ 是授权私聊的对方账号；网关登录账号发出的自身消息不会触发自我回复。
 
 `ws://` 不是可在浏览器地址栏打开的网页。`ERR_UNKNOWN_URL_SCHEME` 不等于网关连接失败；以 Q-PET 的连接状态为准。重连按钮只建立连接和接收事件，不会主动发送 QQ 消息。状态中的「主动发言 → 桌面」仅决定主动搭话的目的地，不会把收到的 QQ 对话回复转移到桌面。
+
+四类凭据必须分清：LLBot WebUI 密码用于管理页；LLBot Auth Token 用于 NTQQ 授权；OneBot Token 用于 LLBot 与 Q-PET、MaiBot 的连接；CLIProxyAPI API Key 用于 `8317/v1` 模型调用。QQ 网关 401/403 查 OneBot Token，模型测试 401/403 查模型代理密钥。
+
+首次并行部署建议按会话分工：Q-PET 负责主人私聊和群 A，AstrBot 只放行群 B，MaiBot 只放行群 C，群号不重叠。安装 AstrBot、MaiBot 不会自动给 Q-PET 增加 Agent 选项。
 
 | 连接状态 | 检查什么 |
 | --- | --- |
