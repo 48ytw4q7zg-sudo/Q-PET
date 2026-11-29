@@ -1,0 +1,170 @@
+import path from 'node:path'
+import { installHostLifecycle } from './hostLifecycle'
+import {
+  redactStartupArgv,
+  pluginLaunchSources,
+  startupLaunchSettings,
+  startupPluginConfigs,
+  startupPluginError,
+  startupPluginNames,
+  startRequestedPlugins,
+  type StartupPluginConfig,
+} from './startupPlugins'
+
+import Log from './log'
+import { Config as LLBotConfig } from '../common/types'
+import { Context } from 'cordis'
+import { DATA_DIR, LOG_DIR, TEMP_DIR } from '../common/globalVars'
+import { existsSync, mkdirSync } from 'node:fs'
+import { version } from '../version'
+import { getPluginDirs, isPluginHmr } from '@/common/utils/environment'
+import { setConfigLogLevel, getLogLevel, bindLoggerFactory, getLogger } from '@/common/logger'
+import LoggerConsole from '@cordisjs/plugin-logger-console'
+import TimerService from '@cordisjs/plugin-timer'
+import ConfigService from './config'
+import { liftBuiltinSettings, migrateToInstances, renameNativeQQSettings, migrateExtractedPlugins, migrateNTQQMessaging, migrateRenamedPackages, migrateWebuiToken } from './config/migrate'
+import { lockInstance } from './instanceLock'
+import { currentInstance, InstanceChoice } from '@/common/instance'
+import { configPaths } from '@/common/configPaths'
+import PluginService from '../plugin/host'
+import BotsService from '../universal/bots'
+import HttpService from '../universal/http'
+import { builtinPlugins } from '../plugin/internal'
+import { installFFmpegBridge } from '@/common/utils/ffmpeg'
+import * as CoreUpdate from './coreUpdate'
+
+declare module 'cordis' {
+  interface Events {
+    'llob/config-updated': (input: LLBotConfig) => void
+  }
+}
+
+function applyLogLevel(ctx: Context): void {
+  const level = getLogLevel()
+  ctx.logger.exporters.forEach((exp) => {
+    exp.levels = { ...exp.levels, default: level }
+  })
+}
+
+async function onLoad() {
+  if (!existsSync(LOG_DIR)) {
+    mkdirSync(LOG_DIR)
+  }
+
+  if (!existsSync(TEMP_DIR)) {
+    mkdirSync(TEMP_DIR)
+  }
+
+  const pluginDir = path.join(DATA_DIR, 'plugins')
+  if (!existsSync(pluginDir)) {
+    mkdirSync(pluginDir)
+  }
+
+  const ctx = new Context()
+  installFFmpegBridge(ctx)
+  const stop = installHostLifecycle(() => ctx.fiber.dispose(), error => getLogger('main').error(error))
+
+  // Awaited: until their exporters are in, log lines go nowhere (the migration below logs what it moved)
+  await ctx.plugin(Log)
+  await ctx.plugin(LoggerConsole, {
+    // 2 = INFO, 3 = DEBUG
+    levels: {
+      default: getLogLevel()
+    }
+  })
+  bindLoggerFactory((name) => ctx.logger(name))
+  const startupFailed = async (error: unknown): Promise<never> => {
+    ctx.logger('main').error(startupPluginError(error))
+    process.exitCode = 1
+    try { await stop() } catch (disposeError) { getLogger('main').error(disposeError) }
+    // A failed headless startup must terminate even if a dependency leaves an unrelated handle alive.
+    process.exit(1)
+  }
+  let requestedPlugins: string[]
+  let requestedConfigs: StartupPluginConfig[]
+  try {
+    requestedPlugins = startupPluginNames()
+    requestedConfigs = startupPluginConfigs()
+  } catch (error) {
+    return startupFailed(error)
+  }
+  // Before the instance is picked: it may create instances (config-storage §9)
+  migrateToInstances(ctx.logger('config'))
+  let instance: InstanceChoice
+  try {
+    instance = currentInstance()
+    await lockInstance(instance.name)
+    // Under the lock, so two processes cannot both rewrite this instance's files
+    // First: the migrations after it find the plugins by their new names
+    migrateRenamedPackages(ctx.logger('config'))
+    migrateWebuiToken(ctx.logger('config'), instance.name)
+    liftBuiltinSettings(ctx.logger('config'))
+    renameNativeQQSettings(ctx.logger('config'))
+    migrateExtractedPlugins(ctx.logger('config'))
+    migrateNTQQMessaging(ctx.logger('config'))
+  } catch (e) {
+    ctx.logger('main').error((e as Error).message)
+    process.exit(1)
+  }
+  ctx.logger('main').info(`实例 ${instance.name}（${instance.reason}），配置在 ${configPaths.instance()}`)
+  // PluginService injects timer. Cordis await() returns immediately for a PENDING fiber, so make this dependency
+  // active before mounting it; startup --plugin actions must wait for its scan and shared-directory registration.
+  await ctx.plugin(TimerService)
+  ctx.plugin(HttpService)
+  ctx.plugin(ConfigService)
+  ctx.plugin(BotsService)
+  // Builtins and optional npm protocol/adapter packages share the same entry lifecycle.
+  const plugins = ctx.plugin(PluginService, {
+    file: configPaths.plugins(),
+    dataDir: configPaths.pluginData(),
+    hostDataDir: configPaths.sharedPluginData(),
+    roots: [pluginDir, ...getPluginDirs().map(dir => path.resolve(dir))],
+    hmr: isPluginHmr(),
+    builtins: builtinPlugins,
+    trust: true,
+  })
+  // Reads the market's npm registries; waits for the plugin service like the builtins do
+  ctx.plugin(CoreUpdate)
+
+  // The settings are the instance's, fixed at startup: applied now and watched from here on
+  ctx.inject(['config'], (ctx) => {
+    ctx.logger.info(`LLBot ${version}`)
+    ctx.logger.info(redactStartupArgv(process.argv))
+    const config = ctx.config.get()
+    setConfigLogLevel(config.logLevel)
+    applyLogLevel(ctx)
+    ctx.on('llob/config-updated', c => { setConfigLogLevel(c.logLevel); applyLogLevel(ctx) })
+    ctx.config.listenChange(c => {
+      ctx.parallel('llob/config-updated', c)
+    })
+    // The log file switch is only ever applied from this event
+    ctx.parallel('llob/config-updated', config)
+  })
+
+  // The launch flags and variables installed plugins declare (llbot.launch) are only known once the plugin service
+  // has scanned them
+  try {
+    await plugins
+    // What --plugin-config says goes last, so it wins over a plugin's own flag or variable for the same field
+    const warn = (message: string) => ctx.logger('startup-plugins').warn(message)
+    const sources = pluginLaunchSources(ctx)
+    const declared = startupLaunchSettings(sources, process.argv, warn)
+    // A package --plugin installs now declares its settings only once it is there
+    const known = new Set(sources.map(source => source.target))
+    const installedLaunch = (packages: readonly string[]) => startupLaunchSettings(
+      pluginLaunchSources(ctx).filter(source => packages.includes(source.target) && !known.has(source.target)), process.argv, warn)
+    await startRequestedPlugins(ctx, requestedPlugins, undefined, [...declared, ...requestedConfigs], installedLaunch)
+  } catch (error) {
+    return startupFailed(error)
+  }
+
+  // 只 log 不退出: 一个 orphaned rejection (如 sendMsg 提前 throw 后 echoP 的 timer) 不该拖垮整个进程
+  process.on('unhandledRejection', (reason) => {
+    ctx.logger.error('[unhandledRejection]', reason)
+  })
+  process.on('uncaughtException', (err) => {
+    ctx.logger.error('[uncaughtException]', err)
+  })
+}
+
+onLoad().catch(e => getLogger('main').error(e))

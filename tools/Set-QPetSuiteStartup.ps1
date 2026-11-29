@@ -34,7 +34,10 @@ try {
                 if (Test-Path -LiteralPath $standalone) {
                     $old = $shell.CreateShortcut($standalone)
                     try {
-                        $desk = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET\desktop'
+                        $installation = Read-QPetSuiteJson (Join-Path $Root 'state/install.json')
+                        $qpetHome = Get-QPetSuiteProperty $installation 'qpetHome'
+                        if (!$qpetHome) { $qpetHome = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET' }
+                        $desk = Join-Path $qpetHome 'desktop'
                         if ($old.TargetPath -ieq (Join-Path $desk 'node_modules\electron\dist\electron.exe') -and
                             $old.Arguments -ceq ('"' + $desk + '" --qpet-login')) { Remove-Item -LiteralPath $standalone -Force }
                     } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($old) }

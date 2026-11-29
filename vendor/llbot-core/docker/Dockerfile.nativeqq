@@ -1,0 +1,17 @@
+# QQ_BASE_IMAGE supplies /opt/QQ/qq and its Linux GUI/runtime dependencies.
+# Supply an image pinned by digest; it must match the Node runtime's glibc ABI.
+ARG QQ_BASE_IMAGE
+FROM node:24-bookworm-slim AS node-runtime
+FROM ${QQ_BASE_IMAGE}
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+WORKDIR /app/llbot
+COPY dist/ .
+COPY docker/startup.sh /startup.sh
+RUN chmod +x /startup.sh
+# Read by the NTQQ protocol plugin (llbot.env); QQ itself it finds at /opt/QQ/qq
+ENV NTQQ_MODE=native
+# The bot installs its own updates into the data volume when it knows it runs in a container (src/main/runtime.ts)
+ENV LLBOT_CONTAINER=1
+VOLUME ["/app/llbot/data", "/root/.config/QQ"]
+ENTRYPOINT ["/startup.sh"]
+CMD []

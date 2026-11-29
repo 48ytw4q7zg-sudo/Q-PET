@@ -15,14 +15,30 @@
     "id": "",
     "apiKey": "",
     "maxTokens": 4096,
-    "allowEmptyApiKey": false
+    "allowEmptyApiKey": false,
+    "agentBackend": "proxy"
   },
   "ports": {
     "llbotWeb": 3080,
     "onebot": 6700,
     "astrbotWeb": 6185,
     "astrbotWs": 6199,
-    "maibotWeb": 8001
+    "maibotWeb": 8001,
+    "qpetBridge": 17670,
+    "maiBridge": 17671
   },
-  "onebotToken": ""
+  "onebotToken": "",
+  "cooperation": {
+    "enabled": false,
+    "dialogueAgent": "maibot",
+    "toolAgent": "astrbot",
+    "botQQ": "",
+    "ownerQQ": "",
+    "groups": [],
+    "bridgeToken": "",
+    "astrbotAgentUrl": "http://127.0.0.1:6185/",
+    "astrbotApiKey": "",
+    "astrbotKeyId": "",
+    "astrbotConfigId": "default"
+  }
 }

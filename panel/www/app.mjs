@@ -141,6 +141,10 @@ function applySnapshot(snap) {
   stage.update(snap);
   if (toolFailed) stage.play('surprise');
   if (snap.gesture) stage.play(snap.gesture);
+  if(snap.socialAction?.id&&snap.socialAction.id!==state.lastActionId){
+    state.lastActionId=snap.socialAction.id;
+    if(Date.now()-Date.parse(snap.socialAction.at)<30000&&!snap.settings?.reducedMotion)stage.play(snap.socialAction.gesture);
+  }
 }
 
 function render() {

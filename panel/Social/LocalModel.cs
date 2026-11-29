@@ -4,8 +4,18 @@ using System.Text.Json;
 namespace QPet.Social;
 
 internal sealed record SocialLine(string Text, string? ReplyTo = null);
-internal sealed record SocialPlan(bool Watched, IReadOnlyList<SocialLine> Lines, bool EndRound, string? NextCue, string Gesture, string Route,string? Sticker=null);
-internal sealed record Incoming(string Scope,string Id,string Speaker,string Text,bool Direct,bool Addressed,bool ReplyToSelf,bool QuotesOther,string? QuoteId,DateTimeOffset At,bool MentionsOther=false,bool Poke=false,string DisplayName="");
+internal sealed record SocialPlan(bool Watched, IReadOnlyList<SocialLine> Lines, bool EndRound, string? NextCue, string Gesture, string Route,string? Sticker=null)
+{
+    // Host-only metadata: a model cannot supply the destination of memory writes.
+    internal string? CooperationMemoryKey {get;init;}
+}
+internal sealed record Incoming(string Scope,string Id,string Speaker,string Text,bool Direct,bool Addressed,bool ReplyToSelf,bool QuotesOther,string? QuoteId,DateTimeOffset At,bool MentionsOther=false,bool Poke=false,string DisplayName="")
+{
+    // Preserve the actual OneBot account and segments for cooperative adapters.
+    // Clone the JsonElement before the receive buffer's JsonDocument is disposed.
+    public string AccountId { get; init; } = "";
+    public JsonElement? Segments { get; init; }
+}
 internal sealed record ModelCatalog(
     bool Available,string[] Models,string Protocol,string DefaultModel,
     string[]? DirectoryModels=null);
@@ -27,7 +37,7 @@ internal sealed partial class LocalModel(string root) : IDisposable
         if(!File.Exists(path))return null;
         var p=JsonSerializer.Deserialize<Provider>(File.ReadAllBytes(path),Json);
         if(p is null || p.Api is not ("anthropic-messages" or "openai-responses" or "openai-completions") || p.Models is not {Length:>0 and <=64} || p.Models.Any(m=>m is null||!UsableId(m.Id)) ||
-            p.CredentialRef is null || !LocalUri(p.BaseUrl,out _))return null;
+            p.CredentialRef is null || !(p.CredentialRef.Source=="qpet-suite"?SuiteUri(p.BaseUrl,out _):LocalUri(p.BaseUrl,out _)))return null;
         return p;
     }
     internal static bool LocalUri(string? value,out Uri uri)

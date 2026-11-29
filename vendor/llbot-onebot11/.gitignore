@@ -1,0 +1,13 @@
+node_modules/
+lib/
+output/
+*.tgz
+_integration/
+data/
+coverage/
+*.log
+*.bak
+*.tsbuildinfo
+test/api/config/test.config.json
+test/api/test-report.html
+test/api/tests/media/generated/

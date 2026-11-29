@@ -12,6 +12,7 @@ internal sealed partial class LocalModel
     private static string ApiRoot(Provider p)
     {
         var address=p.BaseUrl.TrimEnd('/');
+        if(p.CredentialRef.Source=="qpet-suite")return address;
         return address.EndsWith("/v1",StringComparison.Ordinal)?address:address+"/v1";
     }
 

@@ -7,6 +7,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using QPet.Social;
+using QPet.Integration;
 
 namespace QPet;
 
@@ -14,7 +15,7 @@ internal sealed record ProviderChoice(string Key);
 internal sealed record ModelChoice(string Model);
 internal static class Program
 {
-    private static readonly string DataDirectory = Path.GetFullPath(Environment.GetEnvironmentVariable("Q_PET_DATA_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Q-PET"));
+    private static readonly string DataDirectory = AppPaths.Data;
     private static readonly string AppDirectory = AppContext.BaseDirectory;
     private static readonly string BuildIdentity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(AppDirectory.ToUpperInvariant()))) + " ";
     private static readonly string PipeName = "QPet.Codex." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(DataDirectory.ToUpperInvariant())))[..20];
@@ -151,6 +152,24 @@ internal static class Program
         var sessions = Environment.GetEnvironmentVariable("Q_PET_SESSIONS_DIR") ?? Path.Combine(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"), "sessions");
         await using var service = new PanelService(DataDirectory, sessions, models);
         var suite = new CompanionSuite(DataDirectory);
+        CooperationHost? bridgeHost=null;
+        string? bridgeError=null;
+        var bridgeRetry=DateTimeOffset.MinValue;
+        async Task SyncBridgeAsync(CancellationToken token)
+        {
+            var desired=service.Social.Cooperation.Enabled?service.Social.CooperationPort:0;
+            if(bridgeHost is not null&&bridgeHost.Port==desired)return;
+            if(bridgeHost is not null){await bridgeHost.DisposeAsync();bridgeHost=null;}
+            if(desired==0){bridgeError=null;return;}
+            if(DateTimeOffset.UtcNow<bridgeRetry)return;
+            var candidate=new CooperationHost(service.Social.Cooperation);
+            try{await candidate.StartAsync(desired,token);bridgeHost=candidate;bridgeError=null;}
+            catch(Exception error)when(error is IOException or InvalidOperationException or System.Net.Sockets.SocketException){
+                await candidate.DisposeAsync();
+                bridgeError=$"协作端口 {desired} 未能监听，请关闭占用此端口的旧实例或在统一配置修改端口。";
+                bridgeRetry=DateTimeOffset.UtcNow.AddSeconds(10);
+            }
+        }
         var lastRequest = Stopwatch.GetTimestamp();
         app.Use(async (context, next) =>
         {
@@ -177,6 +196,17 @@ internal static class Program
         });
         app.MapGet("/api/state", async (CancellationToken ct) => Results.Json(await service.ReadAsync(ct), Json));
         app.MapGet("/api/suite", async (CancellationToken ct) => Results.Json(await suite.StateAsync(ct), Json));
+        app.MapGet("/api/cooperation",()=>Results.Json(new{
+            runtime=service.Social.Cooperation.Snapshot,tasks=service.Social.Cooperation.RecentTasks,
+            host=new{running=bridgeHost is not null,port=bridgeHost?.Port,error=bridgeError}},Json));
+        app.MapPost("/api/suite/models",async(HttpRequest request,CancellationToken ct)=>{
+            using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
+            return Results.Json(await suite.GetModelsAsync(doc.RootElement,ct),Json);
+        });
+        app.MapPost("/api/suite/model-test",async(HttpRequest request,CancellationToken ct)=>{
+            using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
+            return Results.Json(await suite.TestModelAsync(doc.RootElement,ct),Json);
+        });
         app.MapPost("/api/suite/action", async (HttpRequest request, CancellationToken ct) =>
         {
             using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
@@ -319,17 +349,19 @@ internal static class Program
         var announcement = AnnounceAsync(url, app.Lifetime);
         try
         {
+            await SyncBridgeAsync(ct);
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
             while (await timer.WaitForNextTickAsync(ct))
             {
                 if (!service.Social.RequiresResidency && Stopwatch.GetElapsedTime(Interlocked.Read(ref lastRequest)) > TimeSpan.FromMinutes(15)) break;
                 models.Refresh(); await service.TickAsync(ct);
                 await service.Social.TickAsync(DateTimeOffset.UtcNow,ct);
+                await SyncBridgeAsync(ct);
                 if (announcement.IsFaulted) await announcement;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        finally { await app.StopAsync(); try { await announcement; } catch (OperationCanceledException) when (ct.IsCancellationRequested) { } }
+        finally { if(bridgeHost is not null)await bridgeHost.DisposeAsync();await app.StopAsync(); try { await announcement; } catch (OperationCanceledException) when (ct.IsCancellationRequested) { } }
     }
 
     private static async Task McpAsync()

@@ -1,0 +1,39 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "paths": {
+      "@common/types": ["../../../../../common/types"],
+      "@/common/types": ["../../../../../common/types"],
+      "@shared/*": ["../../../../../common/*"],
+      "@luckylillia-dev/plugin-sdk/webui": ["../../../../../../packages/plugin-sdk/src/webui.ts"],
+      "@/*": ["./*"],
+      "react": ["./node_modules/@types/react"],
+      "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime"],
+      "react-dom": ["./node_modules/@types/react-dom"],
+      "lucide-react": ["./node_modules/lucide-react"],
+      "zustand": ["./node_modules/zustand"],
+      "zustand/middleware": ["./node_modules/zustand/middleware"]
+    },
+    "types": ["vite/client"],
+    "jsx": "react",
+    "allowSyntheticDefaultImports": true,
+    "moduleResolution": "bundler",
+    "module": "esnext",
+    "noEmit": true
+  },
+  "include": [
+    "./**/*",
+    "../../../../../common/types.ts",
+    "../../../../../common/schema/**/*",
+    "../../../protocol/qq-official/setupTypes.ts",
+    "../../../protocol/qq-official/statsTypes.ts",
+    "../../../tool/market/images.ts",
+    "../../../tool/market/origin.ts",
+    "../../../../../version.ts",
+    "../../../../../main/config/defaultConfig.ts",
+    "../BE/types.ts",
+    "../../../../../../packages/plugin-sdk/src/webui.ts",
+    "../../../*/*/client/**/*"
+  ],
+  "exclude": ["node_modules"]
+}

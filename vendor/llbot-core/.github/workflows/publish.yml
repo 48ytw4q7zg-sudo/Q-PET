@@ -1,0 +1,290 @@
+name: Release
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: '选择要构建的目标平台'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - win-cli
+          - win-desktop
+          - linux-x64
+          - linux-arm64
+          - macos-arm64
+          - macos-desktop-arm64
+      publish_npm:
+        description: '同时发布 @luckylillia-dev/luckylillia 到 npm'
+        required: false
+        default: false
+        type: boolean
+      publish_legacy_dist:
+        description: '同时发布旧包 llonebot-dist 到 npm'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build-and-release:
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install dependencies
+        run: |
+          export ELECTRON_SKIP_BINARY_DOWNLOAD=1
+          corepack enable
+          yarn install --no-immutable
+          cd src/plugin/internal/service/webui/FE
+          npm install
+
+      - name: Build
+        run: |
+          yarn build
+          yarn build-webui
+
+      - name: Compress dist
+        run: |
+
+          sudo apt install zip -y
+          cd ./dist/
+          zip -r ../LuckyLillia.zip ./*
+
+      - name: Compress for Windows Cli
+        if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'win-cli' || startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          mkdir luckylillia-cli-win-x64
+          cd luckylillia-cli-win-x64
+          mkdir -p bin/llbot
+          cp ../dist/更新日志.txt ./
+          cp -r ../dist/* bin/llbot/
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-win-x64.exe -O LuckyLillia.exe
+          zip -r ../LuckyLillia-CLI-win-x64.zip ./*
+
+      - name: Compress for Windows Desktop
+        if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'win-desktop' || startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          mkdir luckylillia-desktop-win-x64
+          cd luckylillia-desktop-win-x64
+          mkdir -p bin/llbot
+          cp ../dist/更新日志.txt ./
+          cp -r ../dist/* ./bin/llbot/
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.Desktop/releases/latest/download/lucky-lillia-desktop-win-x64.zip
+          unzip lucky-lillia-desktop-win-x64.zip
+          rm lucky-lillia-desktop-win-x64.zip
+          mv lucky-lillia-desktop.exe LuckyLillia.exe
+          zip -r ../LuckyLillia-Desktop-win-x64.zip ./*
+
+      - name: Compress for Linux CLI x64
+        if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'linux-x64' || startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          mkdir luckylillia-cli-linux-x64
+          cd luckylillia-cli-linux-x64
+          mkdir -p bin/llbot
+          cp ../dist/更新日志.txt ./
+          cp -r ../dist/* ./bin/llbot/
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-linux-x64 -O LuckyLillia
+          chmod +x LuckyLillia
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/start-linux.sh -O start.sh
+          chmod +x start.sh
+          zip -r ../LuckyLillia-CLI-linux-x64.zip ./*
+          # start.sh and the launcher must stay executable once unpacked
+          zipinfo ../LuckyLillia-CLI-linux-x64.zip start.sh LuckyLillia | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "start.sh or LuckyLillia missing"; bad = 1 }; exit bad }'
+
+      - name: Compress for Linux CLI arm64
+        if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'linux-arm64' || startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          mkdir luckylillia-cli-linux-arm64
+          cd luckylillia-cli-linux-arm64
+          mkdir -p bin/llbot
+          cp ../dist/更新日志.txt ./
+          cp -r ../dist/* ./bin/llbot/
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-linux-arm64 -O LuckyLillia
+          chmod +x LuckyLillia
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/start-linux.sh -O start.sh
+          chmod +x start.sh
+          zip -r ../LuckyLillia-CLI-linux-arm64.zip ./*
+          # start.sh and the launcher must stay executable once unpacked
+          zipinfo ../LuckyLillia-CLI-linux-arm64.zip start.sh LuckyLillia | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "start.sh or LuckyLillia missing"; bad = 1 }; exit bad }'
+
+      - name: Compress for macOS CLI arm64
+        if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'macos-arm64' || startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          mkdir luckylillia-cli-macos-arm64
+          cd luckylillia-cli-macos-arm64
+          mkdir -p bin/llbot
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/start-mac.sh -O start.sh
+          chmod +x start.sh
+          cp ../dist/更新日志.txt ./
+          cp -r ../dist/* ./bin/llbot/
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-macos-arm64 -O LuckyLillia
+          chmod +x LuckyLillia
+          tar -cJvf ../LuckyLillia-CLI-macos-arm64.tar.xz ./*
+          # start.sh (removes the quarantine flag) and the launcher must stay executable once unpacked
+          tar -tvJf ../LuckyLillia-CLI-macos-arm64.tar.xz ./start.sh ./LuckyLillia | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "start.sh or LuckyLillia missing"; bad = 1 }; exit bad }'
+
+      - name: Compress for macOS Desktop arm64
+        if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'macos-desktop-arm64' || startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          mkdir luckylillia-desktop-macos-arm64
+          cd luckylillia-desktop-macos-arm64
+          mkdir -p bin/llbot
+          cp ../dist/更新日志.txt ./
+          cp -r ../dist/* ./bin/llbot/
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.Desktop/releases/latest/download/lucky-lillia-desktop-macos-arm64.tar.gz
+          tar -xzvf lucky-lillia-desktop-macos-arm64.tar.gz
+          rm lucky-lillia-desktop-macos-arm64.tar.gz
+          tar -cJvf ../LuckyLillia-Desktop-macos-arm64.tar.xz ./*
+
+      - name: Compress for Docker
+        run: |
+          cp script/install-llbot-docker.sh LuckyLillia-Docker.sh
+
+      # 手动触发时只上传 artifacts
+      - name: Upload LuckyLillia.zip
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuckyLillia
+          path: LuckyLillia.zip
+          retention-days: 30
+
+      - name: Upload LuckyLillia-Desktop-win-x64.zip
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event.inputs.target == 'all' || github.event.inputs.target == 'win-desktop') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuckyLillia-Desktop-win-x64
+          path: LuckyLillia-Desktop-win-x64.zip
+          retention-days: 30
+
+      - name: Upload LuckyLillia-CLI-win-x64.zip
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event.inputs.target == 'all' || github.event.inputs.target == 'win-cli') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuckyLillia-CLI-win-x64
+          path: LuckyLillia-CLI-win-x64.zip
+          retention-days: 30
+
+      - name: Upload LuckyLillia-CLI-linux-x64.zip
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event.inputs.target == 'all' || github.event.inputs.target == 'linux-x64') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuckyLillia-CLI-linux-x64
+          path: LuckyLillia-CLI-linux-x64.zip
+          retention-days: 30
+
+      - name: Upload LuckyLillia-CLI-linux-arm64.zip
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event.inputs.target == 'all' || github.event.inputs.target == 'linux-arm64') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuckyLillia-CLI-linux-arm64
+          path: LuckyLillia-CLI-linux-arm64.zip
+          retention-days: 30
+
+      - name: Upload LuckyLillia-CLI-macos-arm64.tar.xz
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event.inputs.target == 'all' || github.event.inputs.target == 'macos-arm64') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuckyLillia-CLI-macos-arm64
+          path: LuckyLillia-CLI-macos-arm64.tar.xz
+          retention-days: 30
+
+      - name: Upload LuckyLillia-Desktop-macos-arm64.tar.xz
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event.inputs.target == 'all' || github.event.inputs.target == 'macos-desktop-arm64') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuckyLillia-Desktop-macos-arm64
+          path: LuckyLillia-Desktop-macos-arm64.tar.xz
+          retention-days: 30
+
+      - name: Upload LuckyLillia-Docker.sh
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuckyLillia-Docker
+          path: LuckyLillia-Docker.sh
+          retention-days: 30
+
+      # tag 触发时创建 release
+      - name: Extract version from tag
+        if: startsWith(github.ref, 'refs/tags/')
+        id: get-version
+        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release body from changelog
+        if: startsWith(github.ref, 'refs/tags/')
+        id: changelog
+        run: |
+          # 取第一个分段
+          content="$(awk 'BEGIN{RS="=================";ORS=""} NR==1{print}' doc/更新日志.txt)"
+          # 去掉前两行
+          body="$(echo "$content" | tail -n +3)"
+          # 去除前后空白
+          body="$(echo "$body" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          # 输出到 GITHUB_OUTPUT
+          echo "BODY<<EOF" >> $GITHUB_OUTPUT
+          echo "$body" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: ncipollo/release-action@v1
+        with:
+          artifacts: 'LuckyLillia.zip, LuckyLillia-Desktop-win-x64.zip, LuckyLillia-Desktop-macos-arm64.tar.xz, LuckyLillia-CLI-win-x64.zip, LuckyLillia-CLI-linux-x64.zip, LuckyLillia-CLI-linux-arm64.zip, LuckyLillia-CLI-macos-arm64.tar.xz, LuckyLillia-Docker.sh'
+          draft: true
+          token: ${{ secrets.RELEASE_TOKEN }}
+          name: LuckyLilliaBot v${{ steps.get-version.outputs.VERSION }}
+          body: |
+            ${{ steps.changelog.outputs.BODY }}
+
+            **Windows Desktop 版本只支持 Windows Server 2012 R2 / Windows 10 及以上版本**
+
+      - name: Publish to npm
+        if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish_npm || inputs.publish_legacy_dist }}
+        env:
+          # 先只发 @luckylillia-dev/luckylillia；后续需要随 tag 同步发旧包 llonebot-dist 时改为 startsWith(github.ref, 'refs/tags/') || inputs.publish_legacy_dist == true
+          PUBLISH_LUCKYLILLIA: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish_npm == true }}
+          PUBLISH_LEGACY_DIST: ${{ inputs.publish_legacy_dist == true }}
+        run: |
+          npm install -g npm@latest
+          mv dist package
+
+          if [ "$PUBLISH_LEGACY_DIST" = "true" ]; then
+            tar -czf luckylillia-dist.tgz package/*
+            npm publish luckylillia-dist.tgz --provenance
+          fi
+
+          if [ "$PUBLISH_LUCKYLILLIA" = "true" ]; then
+            node -e '
+              const fs = require("fs");
+              const pkg = JSON.parse(fs.readFileSync("package/package.json", "utf8"));
+              pkg.name = "@luckylillia-dev/luckylillia";
+              pkg.engines = { node: ">=22.15" };
+              pkg.license = "GPL-2.0";
+              pkg.repository = { type: "git", url: "git+https://github.com/LuckyLilliaDev/LuckyLilliaBot.git" };
+              pkg.publishConfig = { access: "public" };
+              fs.writeFileSync("package/package.json", JSON.stringify(pkg, null, 2) + "\n");
+            '
+            tar -czf luckylillia.tgz package/*
+            version=$(node -p "JSON.parse(require('fs').readFileSync('package/package.json', 'utf8')).version")
+            tag_flag=""
+            if [[ "$version" == *-* ]]; then
+              tag_flag="--tag next"
+            fi
+            npm publish luckylillia.tgz --provenance --access public $tag_flag
+          fi

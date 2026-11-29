@@ -1,321 +1,277 @@
-# Windows 一体化安装：Q-PET + LLBot + AstrBot + MaiBot
+# Windows 安装：一个 Q-PET 目录运行完整协作套件
 
-本指南从一台尚未准备开发环境的 **Windows x64** 电脑开始。软件准备、上游插件安装和基础配置由本仓库统一处理。你只需下载这一个仓库；首次还要完成自己的 QQ 客户端安装、LLBot 认证、QQ 登录和模型服务配置。本文不把历史电脑上的进程号、目录或登录状态当作新电脑已经具备的条件。
+本指南对应 **Vendor 源码融合版**：仓库已有六份上游源码，安装器实际构建这些源码；统一界面配置模型；Q-PET、MaiBot、AstrBot 通过内部协议协作；LLBot 负责 QQ。无需再次克隆六个上游仓库。
 
-**主要入口：首次运行 `Install-QPetSuite.cmd`，日常运行 `Start-QPetSuite.cmd`，设置进入 Q-PET 的「统一组件」页。**
+## 1. 明确你需要准备什么
 
-## 0. 先看这套安装会做什么
+| 项目 | 怎样获得 |
+| --- | --- |
+| Windows x64 | 当前支持的桌面安装目标；普通当前用户运行即可 |
+| 完整 Q-PET 项目目录 | GitHub 下载 ZIP 并全部解压，或 Git 克隆 |
+| .NET、Node、uv、Python、Yarn、pnpm、Bun | 安装器自动安装在项目 `.runtime`；无需先全局安装 |
+| 模型 | 一个可用的 OpenAI 兼容服务根地址、API Key 和模型 ID；本机 HTTP 或远端 HTTPS |
+| QQ（可选） | 使用 QQ 时准备官方客户端、机器人账号、上游要求的 LLBot Auth Token，并自己完成登录 |
+| 扩展插件与专用模型（可选） | 在 AstrBot/MaiBot 原生管理页配置；例如视觉、embedding、语音或其他服务 |
 
-| 项目 | 安装器的工作 | 使用者需要完成 |
-| --- | --- | --- |
-| Q-PET | 构建本机 .NET 服务、安装 Electron 桌宠和统一组件页 | 选择角色、互动、主动发言与显示偏好 |
-| LLBot 9.0.6 | 下载并校验官方 Windows Desktop 包；安装 NTQQ 1.0.5 与 OneBot11 1.0.4；生成 `qpet-suite` 实例 | 提供有效的 LLBot Auth Token、定位 QQ.exe、登录自己的 QQ |
-| AstrBot 4.29.4 | 创建 Python 3.12 工具环境与独立实例；生成 OneBot 反向连接及基础模型配置 | 完成原生管理页的首次提示；按需选择插件 |
-| MaiBot 1.4.8 | 创建 Python 3.13 工具环境与独立实例；安装官方 OneBot 插件 1.3.3；生成基础配置 | 完成原生管理页的首次提示；调整人格与群聊参与 |
-| 运行环境 | 安装本机隔离的 uv / Python，复用兼容的 Node / .NET 或下载所需版本 | 无需预先安装 Git、Docker、Visual Studio、Python、npm |
-| 模型 | 把你填写的本机兼容接口、完整模型 ID 与 Key 同步到三个回复引擎 | 准备可用的本机模型 / 代理服务及自己的账号或模型文件 |
+桌面文字聊天可以在没有 QQ、CLIProxyAPI、CC Switch、pi 和 Codex CLI 的情况下使用。选择 MaiBot 或 AstrBot 不会要求先安装其他 CLI。只在明确选择可选 pi / Codex 后端时，才需要本机对应程序。
 
-主要发行包由 [components.lock.json](deploy/components.lock.json) 固定版本和 SHA-256。程序放在 `%LOCALAPPDATA%\Q-PET\suite`，不会把你的 QQ 登录态、API Key、聊天数据库或运行日志提交到源码仓库。LLBot Desktop、腾讯 QQ 和 Live2D Core 的许可范围见 [上游说明](third_party/UPSTREAMS.md) 与 [素材署名](CREDITS.md)。
+## 2. 放进一个短路径
 
-**“安装完成”只代表程序已准备好。** “进程运行”“端口监听”“QQ 已登录”“模型成功生成”“目标群实际收发”是不同检查，后文逐项验收。
-
-## 1. 安装前准备
-
-### 1.1 确认电脑架构
-
-1. 右击 Windows 开始按钮，打开 **系统**。
-2. 在 **设备规格 → 系统类型** 查看是否为 **基于 x64 的处理器**。
-3. 本安装入口只面向 Windows x64。ARM64、Linux、macOS 需要各自上游适配，不能直接套用本指南。
-4. 使用自己的普通 Windows 用户打开安装程序即可；本仓库的运行环境和启动项按当前用户管理。
-
-首次需要从 GitHub、npm、PyPI 和官方运行时下载站联网取包。解压源码与各环境会占用磁盘空间；仓库还含高清角色素材，请选择有足够可用空间的本地磁盘。
-
-### 1.2 准备 QQ 客户端与两个账号身份
-
-1. 打开 [腾讯 QQ 官方下载页](https://im.qq.com/)，下载并安装 Windows QQ。
-2. 记下 `QQ.exe` 所在位置。常见位置为 `C:\Program Files\Tencent\QQNT\QQ.exe`；实际以你的安装为准，不要直接照抄不存在的路径。
-3. 如果找不到，打开开始菜单搜索 QQ，右击快捷方式 → **打开文件所在的位置** → 查看快捷方式属性中的 **目标**。
-4. 准备作为机器人的 **机器人 QQ**，以及向机器人发送验证消息的 **主人 QQ**。两者不同；机器人发给自己的消息不会用于私聊验收。
-5. 如旧 OpenQQ 或普通 QQ 正在运行，先完成下方迁移或从托盘正常退出，避免两种 QQ 宿主同时争用同一个登录实例。旧 OpenQQ 的兼容性检查结果不能替代 LLBot 的兼容性要求。
-
-### 1.3 确认 LLBot Auth Token 可用
-
-本版本 NTQQ 插件的原生和直连模式都会检查 **LLBot Auth Token**。安装器会安装插件，但不生成、代领或跳过这项认证。
-
-在 [LLBot 官方仓库](https://github.com/LuckyLilliaDev/LuckyLilliaBot) 及其官方渠道查看当前认证方式。若上游暂时不开放新账号或你尚无有效 Token，先将 **启用 QQ 接入** 保持关闭。程序可以装好，QQ 链路需要等该条件满足后继续，不能仅凭本仓库的安装成功提示判定 QQ 已接通。[认证来源与实现说明](third_party/UPSTREAMS.md)
-
-### 1.4 模型服务：已有就复用，没有就先关闭实时模型
-
-统一组件页使用 **本机 OpenAI 兼容接口**，例如 `http://127.0.0.1:8317/v1`。目前统一入口只接受 `127.0.0.1`、`localhost` 或 `::1` 回环地址，保持 Q-PET 现有接口边界。
-
-- **已有 CLIProxyAPI 的电脑：** 继续使用原来的实例、配置和账号。你此前报告的 `8317` 端口可作为检查起点，但先按第 6 节在自己电脑上验证；安装器不会升级或覆盖 CLIProxyAPI。
-- **从未安装任何模型服务：** 先保持实时模型关闭，完成程序安装和 QQ 通道测试。需要使用 CLIProxyAPI 时，从 [官方项目](https://github.com/router-for-me/CLIProxyAPI) / [官方发行页](https://github.com/router-for-me/CLIProxyAPI/releases/latest) 按当前文档部署，完成自己的供应商授权，再填写它提供的本机接口与客户端 API Key。其他本机 OpenAI 兼容服务也可以使用。
-- **已有 CC Switch、pi 或 Codex：** 保留原有配置。Q-PET 的「连接与记忆」仍支持这些入口，它们不会被本安装器卸载或重建。
-
-LLBot 负责 QQ 通信，不负责提供大模型。AstrBot 和 MaiBot 也需要能真实生成文字的模型接口。安装四个项目不会自动产生供应商账号、API 额度或本地大模型权重。
-
-## 2. 下载这一个仓库
+### 2.1 使用 ZIP（无需 Git）
 
 1. 打开 [Q-PET 仓库](https://github.com/48ytw4q7zg-sudo/Q-PET)。
-2. 点击绿色 **Code** → **Download ZIP**。如果正在审核尚未合并的 PR，要在该 PR 的分支下载，主分支中尚未出现的文件不能用于这次测试。
-3. 等下载完成，右击 ZIP → **全部提取**。
-4. 建议将解压后的目录放到固定位置，例如 `D:\Q-PET-Source`。不要在 ZIP 预览窗口里双击安装脚本。
-5. 进入源码最内层，确认同一层有：
+2. 点击绿色 **Code → Download ZIP**。
+3. 在下载的 ZIP 上右键 → **全部提取**。不要在 ZIP 预览里运行安装器。
+4. 将含 `README.md`、`Install-QPetSuite.cmd` 的那层文件夹放在 `D:\Q-PET`，或另一个可写短路径。
+5. 打开它，应看到 `vendor`、`panel`、`desktop`、`integrations`、`tools`、`deploy`。六个 `vendor` 子目录都应存在。
 
-| 应存在的文件 / 目录 | 用途 |
-| --- | --- |
-| `README.md` | 项目首页 |
-| `Install-QPetSuite.cmd` | 一体化安装 |
-| `Start-QPetSuite.cmd` | 日常启动 |
-| `deploy\components.lock.json` | 固定上游版本与散列 |
-| `tools\Install-QPetSuite.ps1` | 安装主脚本 |
-| `panel\`、`desktop\` | 桌宠本机服务与界面源码 |
+这个 ZIP 包含实际上游源码；不需要 Git 子模块或额外执行 subtree 命令。`.runtime` 会在安装时生成，不会包含其他人的账号。
 
-如果这一层只有另一个 `Q-PET-main` 文件夹，再进入那一层。已经用 Git 的用户也可正常克隆或拉取，但没有 Git 不影响 ZIP 安装。
+### 2.2 使用已有 Git 工作区
 
-## 3. 运行安装器
-
-### 3.1 最简单的安装
-
-1. 双击根目录 **`Install-QPetSuite.cmd`**。
-2. 保持安装窗口打开。首次会准备运行环境、下载六个上游组件、校验 SHA-256、安装依赖、初始化实例，再构建 Q-PET。
-3. 出现上游首次使用提示时，阅读原程序的提示再操作。安装器不会替你接受 QQ 登录或领取 LLBot 认证。
-4. 安装结束后会启动受管组件并打开桌宠。初始配置将 **QQ 接入与实时模型关闭**；这时尚未给任何群配置回复引擎。
-5. 找到桌面上的小鲸鱼。左击头部或右击角色打开菜单，进入设置，再切到 **统一组件**。
-
-首次创建 Python 环境和 npm 依赖可能较慢。若出现下载失败或 SHA-256 不一致，保留错误提示，不要手改锁文件把失败值改成当前文件散列；应确认下载来源和网络后重试。
-
-### 3.2 从 PowerShell 运行、指定目录或只看计划
-
-在源码文件夹的资源管理器地址栏输入 `powershell`，回车。以下命令都在该窗口执行：
+若已经克隆并合并了本次修正，在当前仓库根目录运行：
 
 ```powershell
-# 只显示计划，不下载、不创建目录。
+git status --short
+git branch --show-current
+git remote get-url origin
+```
+
+确认远端是自己的 Q-PET 仓库，查看是否有尚未提交的源码修改。工作区干净时更新：
+
+```powershell
+git switch main
+if ($LASTEXITCODE -ne 0) { throw "切换失败，请先处理工作区提示。" }
+git pull --ff-only origin main
+if ($LASTEXITCODE -ne 0) { throw "更新失败，请检查分支差异。" }
+```
+
+已有本地源码改动时不要直接覆盖或强制重置它们。以下步骤都从包含 `Install-QPetSuite.cmd` 的目录开始。
+
+### 2.3 退出已有运行实例
+
+如果当前已运行旧套件，先从它的统一组件页停止组件，再退出桌宠。不要同时启动旧实例和新目录，否则它们会争用管理页与桥接端口。
+
+旧版默认套件目录是 `%LOCALAPPDATA%\Q-PET\suite`。确实使用这个旧目录时，可从新仓库执行：
+
+```powershell
+$QPetOldSuite = Join-Path $env:LOCALAPPDATA 'Q-PET\suite'
+if (Test-Path -LiteralPath (Join-Path $QPetOldSuite 'state\install.json')) {
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Stop-QPetSuite.ps1 -Root $QPetOldSuite
+    if ($LASTEXITCODE -ne 0) { throw "旧套件未能正常停止，请查看上面的具体进程提示。" }
+}
+```
+
+如果旧套件还开着登录自启动，先在旧统一页关闭；或对同一个旧目录运行 `tools\Set-QPetSuiteStartup.ps1 -Root $QPetOldSuite -Disable`。然后从托盘退出旧桌宠，按下一节安装到当前项目。不要整体移动旧 Python 虚拟环境或复制旧进程记录，它们包含绝对路径。新目录会创建自己的配置和账号隔离记忆，旧数据保留；在新页面填写自己的模型和 QQ 设置即可。
+
+## 3. 一次安装全部组件
+
+### 3.1 双击安装
+
+1. 双击 `Install-QPetSuite.cmd`。
+2. 保持安装窗口打开。第一次要下载工具、依赖、原生资源，并编译三个 Dashboard/前后端；耗时取决于网络与机器。
+3. 安装器遇到真实错误会停止并保留错误文本。不要只看窗口是否关闭；应看到安装成功和后续入口。
+4. 默认启动桌宠与组件管理。若某上游首次运行弹出许可、管理账户或设置提示，按窗口说明完成。
+
+安装器的实际顺序：校验和准备工具 → 指纹与源码副本 → LLBot 核心和两个插件 → AstrBot Dashboard/wheel → MaiBot Dashboard/wheel → 运行环境与实例 → 两个 Q-PET 桥插件 → 默认配置 → Q-PET 本体。
+
+### 3.2 希望先装好再启动
+
+在项目目录空白处右键打开 PowerShell，执行：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-QPetSuite.ps1 -NoStart
+if ($LASTEXITCODE -ne 0) { throw "安装未完成，先处理上一条错误。" }
+```
+
+`-NoStart` 会完成构建、发布和安装，但不启动 Q-PET/QQ/模型，不创建登录启动项。之后双击 `Start-QPetSuite.cmd`。
+
+只想预览安装计划：
+
+```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-QPetSuite.ps1 -Plan
-
-# 正式安装到默认位置。
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-QPetSuite.ps1
 ```
 
-要换安装目录，使用：
+此命令不创建目录、不下载、不更改系统。默认 `SourceMode=Vendor`；`Release` 是旧官方发行包兼容模式，不能代替带宿主补丁的完整协作模式。
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-QPetSuite.ps1 -Root "D:\Q-PET-Suite"
-```
+### 3.3 安装结束后核对位置
 
-只安装、暂不启动整套组件时，加 `-NoStart`。`-SkipQPet` 用于已有桌宠时修复组件环境，不适合第一次从零安装。
-
-默认运行目录为 `%LOCALAPPDATA%\Q-PET\suite`。自定义目录会记录到当前用户配置与 `Q_PET_SUITE_ROOT`，日常不需要反复填写。运行脚本的临时执行策略参数只影响这次 PowerShell，不要求修改系统全局策略。
-
-## 4. 在「统一组件」填写一次基础配置
-
-### 4.1 认识页面
-
-页面显示 LLBot、AstrBot、MaiBot 的安装情况、受管进程、端口和管理页入口。可以分别 **启动**、**停止**、打开 **管理页**，也可以 **启动全部组件** / **停止全部组件**。
-
-此处的端口检测用于排障；端口正常不表示账号在线、认证成功或模型已经回答。首次管理页需要密码、条款确认或认证时，以对应组件的窗口和日志提示为准。不要把各项目的不同密码都填成同一个 Token。
-
-### 4.2 填「QQ 账号与分工」
-
-第一轮可以先不勾选 **启用 QQ 接入**，填好其他字段后保存，完成下一节的 LLBot 登录，再开启。
-
-| 字段 | 怎样填写 |
+| 内容 | 默认位置 |
 | --- | --- |
-| 机器人 QQ | LLBot 将登录的机器人账号，纯数字 |
-| 主人 QQ | 用于向机器人发私聊的另一个账号，不能等于机器人 QQ |
-| Q-PET 互动群 | 只由 Q-PET 处理的群；没有则留空 |
-| AstrBot 工具群 | 只由 AstrBot 处理的群；没有则留空 |
-| MaiBot 闲聊群 | 只由 MaiBot 处理的群；没有则留空 |
-| QQ 客户端路径 | 实际 `QQ.exe` 完整路径；填写前确认文件存在 |
+| 桌面与服务 | `D:\Q-PET\.runtime\qpet` |
+| 组件、运行工具、独立 Python 环境 | `D:\Q-PET\.runtime\suite` |
+| LLBot 持久配置与登录数据 | `.runtime\suite\instances\llbot` |
+| AstrBot 工作目录 | `.runtime\suite\instances\astrbot` |
+| MaiBot 工作目录 | `.runtime\suite\instances\maibot` |
+| 统一私有配置 | `.runtime\suite\config\suite.json` |
+| 本地源码构建及 wheel | `.runtime\build\vendor-<指纹>` |
+| 安装记录与源码来源 | `.runtime\suite\state\install.json` |
 
-每个群只填进一个列表。群号写数字，多个按界面提示分隔；不要填群名称、邀请链接或示例群号。统一配置会拒绝重复分配，主人私聊由 Q-PET 负责，AstrBot / MaiBot 的私聊默认关闭。尚未分配的群保持不参与。
+快捷方式在 Windows 当前用户的开始菜单/启动文件夹，官方 QQ 客户端可位于腾讯安装目录。这些系统入口不影响主要程序和业务数据位于同一个 Q-PET 文件夹。
 
-例如你有三个自己的测试群，可以将 A 交给 Q-PET、B 交给 AstrBot、C 交给 MaiBot。先只加测试群，逐个通过第 7 节验收，再添加实际希望使用的群。
+不要整体搬动已经安装的 Python 虚拟环境后直接运行。变更总目录时，在新目录重新执行安装器，让绝对路径、程序集和快捷方式按新位置生成。
 
-### 4.3 填「共用模型接口」
+## 4. 只填写一次模型配置
 
-如果模型服务暂时未准备好，保持 **启用实时模型** 关闭，先做 QQ 通道与 Q-PET 离线回应测试。服务已就绪时填写：
+1. 打开 Q-PET 设置，进入 **统一组件**。
+2. 找到 **模型接口**，勾选 **启用实时模型**。后面的连接测试不会自动勾选这个开关；未勾选时，保存后仍不会启用实时模型或协作对话。
+3. **API 根地址**填写供应商的 OpenAI 兼容根路径。例如本机代理 `http://127.0.0.1:8317/v1`；远端填写供应商给出的 HTTPS 根路径。不要把 `/chat/completions` 或 `/models` 的完整端点填到根地址。
+4. **API Key** 填该模型服务的 Key。它不是 LLBot Auth Token，也不是 QQ/管理页密码。
+5. 点 **获取模型列表**。这一步会请求真实 `/models`，不会发送 QQ 消息。
+6. 选择列表里的完整 ID，包括 `cn/` 等前缀。供应商没有列表接口时，可直接填供应商文档给出的 ID。
+7. 点 **测试所选模型**，应显示实际模型回答。列表成功但生成 HTTP 400，表示生成请求或该模型能力仍有问题，不能当作已验证。
+8. 输出预算默认 4096，按模型需要调整。推理模型通常需要留出最终回答空间。
+9. 改 API 根地址到另一家服务时重新填 Key；页面不会把原有密钥自动带到另一个服务商。
 
-| 字段 | 示例 / 规则 |
-| --- | --- |
-| 模型接口地址 | `http://127.0.0.1:8317/v1`，以代理实际基础地址为准 |
-| 完整模型 ID | 按服务实际返回值，例如 `cn/hy4flash-free`；保留 `cn/`、斜杠和大小写 |
-| 模型 API Key | 这个本机代理的客户端访问 Key，不是 LLBot Token 或网页登录密码 |
-| 生成预算（token） | 可从 4096 开始，按模型支持的上限调整；含推理与最终输出 |
+Key 保存后输入框清空/不回显属于正常行为，页面会显示是否已配置。留空表示保留已有值，清除按钮才会清除。无鉴权选项只适用于你明确配置的本机无鉴权服务，远端 HTTPS 必须有自己的 Key。
 
-基础地址通常填写到 `/v1`，不要再拼 `/chat/completions`。列表能获取某个模型，只说明服务提供了目录，仍需实际生成测试。已有 `cn/hy4flash-free` 等配置时，不要去掉前缀后另建一个看起来相同的模型。
+## 5. 选 Agent，先接通桌面协作
 
-统一配置负责基础文字模型。图片理解、语音、额外检索、插件工具等功能，仍取决于所选模型和各项目支持情况，需要时在原生管理页进一步配置。
+1. 在统一组件页的 **运行方式** 中选择 **统一协作（推荐）**。
+2. **对话引擎** 选 **MaiBot**；**MaiBot 的工具助手** 选 **AstrBot**。
+3. 先保持 QQ 关闭，群号留空。
+4. 点 **保存设置并启动**。控制器先校验，再停止受管组件、生成配置并重新启动；无需手工复制多个 Key。
+5. 配置器自动生成 OneBot 令牌、内部桥令牌和仅授予 `chat` 权限的 AstrBot API Key，写入各组件的私有配置。它不会替你填写 LLBot Auth Token 或接受账号登录。
+6. 查看三个组件状态；打开原生管理页完成必要的首次设置。MaiBot 的实例/许可提示按上游窗口完成，保持受管窗口运行。
+7. 回统一页刷新，查看协作监听和 MaiBot 桥状态；桥未就绪时打开组件日志，不要在多个地方手工重新建立另一份实例。
+8. 对桌宠说一句话。MaiBot 接纳是异步过程；后续回复通过桌宠气泡/历史显示。自然群聊引擎可以决定沉默，并非每次接纳都等于生成。
+9. 再问“看看你现在的状态，并做一个伸懒腰动作”。启用对应工具、模型支持工具选择时，应能看到工具任务、AstrBot 执行结果和 Q-PET 动作。
 
-### 4.4 保存配置
+切换到 **AstrBot**，同一对话会直接使用 AstrBot 完整 Agent；切换到 **Q-PET**，使用桌宠自己的短句与记忆。选 pi / Codex 只适用于 Q-PET 后端，未安装时按钮不可选。切换后保存，下一轮按新选择执行。
 
-点击 **保存配置并重启组件**。后台会：
+默认人格来自 `personas/qpet.json`，首次生成到 MaiBot 和 AstrBot。之后在上游界面手工编辑的人格会保留，重新保存 API 不会抹掉。各组件数据库保持独立，不要让它们使用同一个数据库文件。
 
-1. 检查模型地址、QQ 号、群分工与端口是否合法。
-2. 停止本安装器受管的 LLBot / AstrBot / MaiBot 进程。
-3. 更新这三个实例的对应配置，同时保留不归统一字段管理的其他设置。
-4. 把 Q-PET 的模型、QQ 范围和 OneBot Token 同步到本机设置。
-5. 再启动受管组件。
+## 6. 再接入 QQ
 
-保存会短暂中断 QQ 通道；先等完成再测试。密钥不会在状态 JSON 中回显，页面中空的密钥输入不等于已存密钥丢失。各组件运行目录可能含供应商 Key、QQ 登录数据或聊天记录，不能作为源码上传。
+### 6.1 在统一页设范围
 
-## 5. 完成 LLBot 认证与 QQ 登录
+1. **机器人 QQ**：准备用来登录 LLBot 的账号。
+2. **主人 QQ**：你自己的另一个 QQ 账号。不能用机器人账号给自己发私聊测试。
+3. **协作群**：只填你要让机器人参与的群号，一行一个；先用自己的小测试群。
+4. 开启 QQ 接入并保存。
+5. 协作模式下只需填协作群；不要再给 AstrBot/MaiBot 配置同群的旧直连入口。生成器会关闭相应旧入口。
 
-1. 在统一组件页确认 LLBot 已启动；如果未启动，点击其卡片的 **启动**。
-2. 打开 LLBot 的窗口或 **管理页**，默认地址为 `http://127.0.0.1:3080/`。如修改过端口，用卡片显示的地址。
-3. 选择安装器生成的 **`qpet-suite`** 实例。NTQQ 和 OneBot11 插件已经安装，不需要从旧 OpenQQ 复制插件，也不要再建一套占用 `6700` 的连接。
-4. 在 LLBot / NTQQ 的认证界面按上游提示填入 **LLBot Auth Token**。这项认证只在 LLBot 原界面处理，Q-PET 不收集这项 Token。
-5. 确认插件指向你的 QQ 客户端。如果 LLBot 报 QQ 路径或版本不兼容，按其提示修复；不要用 OpenQQ 的旧 `doctor` 输出当作 LLBot 已兼容的依据。
-6. 按 LLBot 提示完成机器人 QQ 登录、扫码或账号验证。二维码和验证码只在自己的电脑上使用。
-7. 确认 LLBot 显示机器人账号在线。
-8. 回到统一组件页，勾选 **启用 QQ 接入**，确认机器人 QQ、主人 QQ 和群分工，点 **保存配置并重启组件**。
-9. 如果组件重启后要求重新确认登录，在 LLBot 窗口按提示完成。随后检查 Q-PET「连接与记忆」里的 OneBot 状态。
+### 6.2 打开 LLBot 并登录
 
-这一套配置同时使用：
+1. 从统一组件卡片点击 **打开 LLBot 管理页**，默认 `http://127.0.0.1:3080/`。
+2. 按 LLBot 页面完成管理密码、NTQQ 的上游 Auth Token 和 QQ 客户端/账号选择。
+3. 机器人账号扫码或完成上游要求的登录验证。
+4. 确认页面显示实际登录的账号与统一页机器人 QQ 一致。
+5. 等待正向 OneBot 端口 `6700` 就绪，Q-PET 显示 OneBot 已连接。
 
-| 通道 | 谁发起连接 | 地址 |
+不要在浏览器地址栏打开 `ws://127.0.0.1:6700/`，它是 WebSocket 服务地址。网页入口是 `http://127.0.0.1:3080/`。端口监听只证明服务存在，QQ 离线仍需完成账号登录。
+
+### 6.3 凭据用途
+
+| 凭据 | 由谁提供 | 用在哪里 |
 | --- | --- | --- |
-| Q-PET 正向 WS | Q-PET → LLBot | `ws://127.0.0.1:6700/` |
-| MaiBot 正向 WS | MaiBot OneBot 插件 → LLBot | `ws://127.0.0.1:6700/` |
-| AstrBot 反向 WS | LLBot → AstrBot | `ws://127.0.0.1:6199/ws` |
+| 模型 API Key | 模型供应商/自己的代理 | 统一模型设置 |
+| LLBot Auth Token | LLBot 上游授权 | LLBot/NTQQ 登录配置 |
+| LLBot WebUI 密码 | 首次管理设置 | 管理页登录 |
+| OneBot Token | Q-PET 自动生成 | Q-PET ↔ LLBot |
+| 内部桥令牌 | Q-PET 自动生成 | Q-PET ↔ 自有桥接插件 |
+| AstrBot chat API Key | Q-PET 自动生成并写入该受管实例 | Q-PET → AstrBot Agent |
 
-Q-PET 自身仍只使用正向 WS，反向连接供 AstrBot 使用。统一配置已生成这些连接，无需套用旧 OpenQQ 六页向导。
+### 6.4 测真正的收发
 
-**浏览器只打开 `http://...` 管理页。** 把 `ws://127.0.0.1:6700/` 输入浏览器地址栏导致 `ERR_UNKNOWN_URL_SCHEME`，不能用来判断服务失败。Q-PET 需要同一连接同时收事件与发 API，所以不要把它的路径改成 `/api` 或 `/event`。
+1. 用主人账号私聊机器人：“你好”。
+2. 看 Q-PET 统一页的入站、投递、工具和出站记录。
+3. 成功发送应出现 `sent` 与真正的 QQ 消息 ID；只出现 `accepted` 表示 MaiBot 接纳了消息。
+4. 用测试群发 `@机器人` 和一句问题；未列入协作群的其他群应不进入协作。
+5. 如需查询类功能，先在 AstrBot 启用真实查询工具，再让 MaiBot执行相关任务。没有查询插件时，不能把模型文本当成联网查询结果。
+6. 测试期间保持一个 QQ 登录链路和一个受管套件，不要同时启动旧 OpenQQ/另一份同账号网关。
 
-### 凭据对应表
+## 7. 更活泼、日常启动和更新
 
-| 凭据 | 用在哪里 | 不要混用成 |
-| --- | --- | --- |
-| LLBot Auth Token | LLBot NTQQ 认证 | OneBot 访问令牌 |
-| OneBot Token | LLBot 与三个客户端之间；由统一配置生成并同步 | LLBot 认证、WebUI 密码 |
-| 管理页密码 / 登录 Token | 各项目自己的管理页 | 模型 API Key |
-| 模型 API Key | 本机模型代理的客户端访问 | QQ Token、供应商 WebUI 密码 |
+### 主动交流
 
-## 6. 确认模型服务实际可用
+在 **连接与记忆** 中启用主动发言，选择桌面或 QQ 主人私聊，设置允许时段、空闲分钟和冷却分钟。先使用较温和的设置，如空闲 10 分钟、冷却 30 分钟、白天时段，再根据实际使用调整。允许主动开口的群必须属于已授权群。
 
-如果复用 CLIProxyAPI 的默认 `8317` 端口，可在 PowerShell 执行：
+Q-PET 从该会话真实的近期问题和计划产生意图，再交给当前对话引擎。MaiBot 使用原生 proactive API；没有合适意图时可以保持安静。人格、自然接话风格和上游高级策略可在 MaiBot 原生管理页进一步调整。为避免重叠调度，同范围不要另建重复的上游自动发送任务。
+
+### 启停与托盘
+
+- 日常启动：`Start-QPetSuite.cmd`。
+- 查看/启停单个组件：统一组件页。
+- 桌宠最小化到系统托盘，点击托盘图标恢复；退出桌宠与停止上游组件是不同操作。
+- 完整停止组件：
 
 ```powershell
-Test-NetConnection 127.0.0.1 -Port 8317 -InformationLevel Quiet
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Stop-QPetSuite.ps1 -Root .\.runtime\suite
 ```
 
-- `True`：该端口有服务监听，继续进行真实生成测试。
-- `False`：先启动你自己的模型服务，核对它实际监听的端口。重新安装桌宠不能让未运行的代理自动出现。
+整套开机启动使用统一组件页的登录启动开关；安装器默认不会替你开启。命令行等价操作：
 
-回到 Q-PET 的 **连接与记忆**，确认实际模型 ID 与统一配置一致，点 **测试所选模型回答**。测试使用固定问题和空记忆，不发送 QQ 消息。成功后，在 AstrBot 与 MaiBot 的原生界面分别做一次文字测试，确保它们确实使用同一可用服务。
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Set-QPetSuiteStartup.ps1 -Root .\.runtime\suite
+# 关闭整套自启动时添加 -Disable。
+```
 
-| 结果 | 下一步 |
+### 修改源码后同步 GitHub
+
+1. 在统一页停止三个组件，退出桌宠。
+2. 修改 `vendor/`、`integrations/` 或 Q-PET 自身代码；保留上游许可和修改说明。
+3. 重新运行 `Install-QPetSuite.cmd`。本地源码指纹改变会产生新构建；状态页显示实际加载路径和来源。
+4. 运行测试和资源校验，再提交源文件。所有运行凭据留在 `.runtime`。
+
+```powershell
+git status --short
+git ls-files .runtime deploy/local
+# 上一条应无输出。不要对这些目录使用 git add -f。
+git add -- panel desktop vendor integrations contracts personas tools deploy third_party README.md INSTALL-WINDOWS.md SOCIAL.md COOPERATION.md CREDITS.md .github
+python .\tools\file-checksums.py --write
+git add -- SHA256SUMS.txt
+git diff --cached --check
+python .\tools\file-checksums.py
+git commit -m "Update integrated Q-PET suite"
+git push
+```
+
+如果改了新文件却尚未 `git add`，校验清单不会包含它；因此先添加实际要提交的源码，再写清单。ZIP 用户不需要 Git 即可安装，但要同步自己的源码改动需使用 Git 工作区。
+
+## 8. 逐项验收
+
+| 检查 | 正确结果 |
 | --- | --- |
-| HTTP 401 / 403 | 检查本机代理客户端 Key，确认供应商授权是否有效 |
-| HTTP 400 / 404 | 核对完整模型 ID、`/v1` 基础地址与 Chat Completions 兼容性 |
-| 只有模型列表，没有回答 | 检查生成接口是否支持这个模型、额度和上游日志 |
-| 提示预算耗尽 | 在模型允许范围内提高生成预算，再保存重试 |
-| 端口无法连接 | 启动本机代理，检查实际端口与监听地址 |
+| 安装退出码 | 0，组件入口真实存在 |
+| 源码生效 | 状态显示 Vendor、buildId、源指纹和实际加载路径 |
+| 模型列表 | 返回真实供应商模型 ID，前缀不丢失 |
+| 模型测试 | 真实返回内容；失败显示错误，不声称成功 |
+| 无 QQ 桌面 | 关闭 QQ 仍可使用 MaiBot/AstrBot 对话 |
+| MaiBot 桥 | 心跳就绪，HTTP 投递 accepted；回复异步到达 |
+| 工具调用 | Recent tasks 出现 tool_completed；失败有对应错误 |
+| QQ 成功 | 出站 sent，含 OneBot 实际 message_id |
+| 去重 | 相同投递 ID 回调返回既有结果，不发第二次 |
+| 会话隔离 | 群 A、群 B、主人私聊、桌面有独立桥会话 |
+| 动作 | AstrBot 工具请求的是实际八种桌宠动作之一 |
+| 自启动 | 本机登录重启后入口指向当前 .runtime，账号状态需本人检查 |
 
-本安装器不会停止、升级或重新配置你原来运行的 CLIProxyAPI。QQ 认证失败与模型 API 认证失败是两条不同链路，应分开检查。
-
-## 7. 分别验收三套回复引擎
-
-不要只以界面显示“正在运行”结束部署。按以下顺序发送你自己授权的测试消息：
-
-1. **Q-PET 私聊。** 用主人 QQ 向机器人发一句「你好」。Q-PET 应收到并回复。实时模型尚未启用时，可先确认本地角色回应。
-2. **Q-PET 群。** 在只分给 Q-PET 的群里 `@机器人`。确认是 Q-PET 这一路处理，其他两套日志没有回复同一条。
-3. **AstrBot 群。** 在只分给 AstrBot 的群里按其设置 `@机器人` 发一个普通问题。先测试文字，再逐个启用所需插件。
-4. **MaiBot 群。** 在只分给 MaiBot 的群中点名或 `@机器人`。先确认消息进入插件并得到一次模型回答，再调自然参与程度。
-5. **未分配范围。** 在未加入三个列表的测试群中发送消息，应没有这套统一配置的自动回复。
-6. **重启。** 在统一页停止全部组件，再启动全部组件；检查 QQ 登录恢复情况，再重复一次私聊和一个群测试。
-
-三套引擎共享一个 QQ 身份，但它们的记忆、角色配置和回复策略分别保存。群互斥避免同一账号在同一个群里由多个引擎重复回答；本版没有把 AstrBot / MaiBot 的全部记忆搬进 Q-PET，也没有承诺自动同步各项目的所有插件和人格参数。
-
-### 想让角色更活泼
-
-- **桌面动画与 Q-PET 互动：** 在桌宠设置中调整动作与显示偏好；在「连接与记忆」开启主动发言，先选择桌面，设置合理的空闲、允许时段和冷却。主动发言需要真实的近期话题，不保证固定每隔几分钟机械发一句。
-- **Q-PET 群：** 参与度可选活跃；主动开口的群必须同时在 Q-PET 自己的群范围中。每群仍受时段、空闲和冷却约束。
-- **AstrBot：** 在其管理页选择所需工具、人格与插件；插件若另有账号或模型要求，按各自说明配置。
-- **MaiBot：** 在其管理页调整人格和群聊策略。先只对自己的测试群调整频率，再看消息密度与模型调用量决定是否继续提高。
-
-这里的三套主动行为互相独立。停止某个组件或清空它负责的群不会自动关闭另外两个引擎的行为。
-
-## 8. 日常启动、停止、托盘与开机启动
-
-### 日常使用
-
-双击源码根目录的 **`Start-QPetSuite.cmd`**，会启动受管的 LLBot、AstrBot、MaiBot，再打开桌宠。已经安装后的控制脚本也保存在运行目录的 `control` 中。
-
-只停止某一个组件或查看状态，在源码根目录 PowerShell 中运行：
+### 只读状态与端口
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Get-QPetSuiteStatus.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Stop-QPetSuite.ps1 -Component maibot
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Start-QPetSuite.ps1 -Component maibot
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Get-QPetSuiteStatus.ps1 -Root .\.runtime\suite -Json
+$QPetPorts = @(3080, 6185, 8001, 6700, 17670, 17671)
+Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+    Where-Object { $_.LocalPort -in $QPetPorts } |
+    Select-Object LocalAddress, LocalPort, OwningProcess |
+    Sort-Object LocalPort
 ```
 
-`-Component` 可选 `llbot`、`astrbot`、`maibot` 或 `All`。停止全部只停止这套工具已登记的三个组件进程树，Q-PET 面板保留，方便重新启动；不会按名字结束所有 `node.exe` 或所有 Python。检测到被其他程序占用的端口或无法确认归属的进程时，先解决冲突再继续。
-
-### 托盘
-
-Q-PET 角色菜单 **最小化到托盘** 会隐藏桌宠，点 / 双击托盘图标可恢复。它不等于停止 QQ 回复。要停整套 QQ 组件，用统一页的停止按钮；要只禁用 QQ 接入，关闭该开关后保存。LLBot、AstrBot、MaiBot 自己的窗口和托盘行为由上游决定。
-
-### 登录 Windows 后启动整套
-
-先确认第 7 节验收通过，再点击统一组件页的 **启用整套登录启动**。也可执行：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Set-QPetSuiteStartup.ps1
-```
-
-取消：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Set-QPetSuiteStartup.ps1 -Disable
-```
-
-这会管理当前用户的 `Q-PET Suite.lnk`，并处理本项目已知的旧桌宠单独启动入口，避免重复启动。已安装整套组件时，角色菜单及「连接与记忆」中原来的桌宠单独自启开关会禁用并提示改用 **统一组件**；这属于统一管理行为，不是启动功能损坏。整套入口不会替你创建 CLIProxyAPI 自启，也不删除其他软件的启动项。模型代理需要登录启动时，使用你原来的代理启动方式。
-
-旧的 `Create-StartupShortcuts.ps1` 现在转调整套启动设置，旧的 `Check-WindowsSetup.ps1` 现在转调只读状态检查；它们不再创建 OpenQQ 目录或快捷方式。
-
-### 已按旧手动指南安装过 LLBot / AstrBot / MaiBot
-
-旧版 `Start-Companions.ps1`、`Get-CompanionStatus.ps1` 与 `deploy/ports.example.json` 仍保留给此前放在 `deploy/local` 的手动部署。它们不会读取新套件的安装记录，也不会被新入口调用。新套件请使用 `Start-QPetSuite.cmd` 和 `Get-QPetSuiteStatus.ps1`。
-
-迁移时，先在各旧程序自己的窗口正常退出，再运行新的统一安装入口。新套件使用独立目录，不自动搬移旧账号凭据或聊天历史；在统一页填写新配置，并在 LLBot 完成登录。若过去创建过 `AstrBot.lnk`、`MaiBot.lnk` 或其他独立登录启动项，先在 Windows 启动文件夹中停用明确属于旧部署的项，再启用 `Q-PET Suite`，避免新旧程序争用端口。旧的 CLIProxyAPI 启动项可继续用于原模型服务。
-
-## 9. 更新、日志与故障定位
-
-### 更新这套项目
-
-1. 下载审核后的新源码，或正常拉取合并后的提交。
-2. 在统一页停止全部组件。
-3. 运行新源码中的 `Install-QPetSuite.cmd`；遇到已有目录被手工改动或未验证时，先查看错误信息，不要直接删除整个运行目录。
-4. 重新启动并做一次私聊、群聊与模型测试。上游锁文件变化应随代码一起审核，不要自行把版本号改成 `latest` 绕过散列校验。
-
-### 查看状态
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Get-QPetSuiteStatus.ps1 -Json
-Test-NetConnection 127.0.0.1 -Port 6700 -InformationLevel Quiet
-Test-NetConnection 127.0.0.1 -Port 6199 -InformationLevel Quiet
-```
-
-管理页默认地址：LLBot `http://127.0.0.1:3080/`，AstrBot `http://127.0.0.1:6185/`，MaiBot `http://127.0.0.1:8001/`。修改端口后以统一页为准；不要向局域网或公网开放这些本机管理入口来解决本机配置问题。
-
-| 现象 | 检查顺序 |
+| 现象 | 下一步 |
 | --- | --- |
-| 安装窗口报下载 / 散列失败 | 网络、官方发行地址、下载是否完整；不跳过校验 |
-| 组件未安装 | 确认运行的是完整仓库的安装入口，查看上一次安装错误 |
-| 管理页端口被占用 | 状态页确认占用；先退出旧服务，或在统一配置修改为不冲突的端口 |
-| LLBot 运行但 QQ 离线 | Auth Token、QQ 客户端路径与兼容版本、扫码 / 登录状态 |
-| `6700` 未监听 | QQ 接入是否启用、LLBot 实例 / OneBot 插件是否正常、是否仍有旧 OpenQQ |
-| Q-PET 401 / 403 | OneBot Token 是否与 LLBot 一致；重新保存统一配置同步，不填 LLBot Auth |
-| Q-PET 已连但没消息 | QQ 在线状态、主人与机器人是否不同、群是否分给 Q-PET |
-| AstrBot 没事件 | `6199/ws` 监听与 LLBot 反向连接、AstrBot 群分工 |
-| MaiBot 没事件 | 官方 OneBot 插件是否启用、正向连接、MaiBot 群分工与插件日志 |
-| 三套同时回复同一群 | 检查是否在原生页面另开了重复范围 / 其他插件；重新按互斥分工保存 |
-| 模型报 HTTP 400 | 完整模型 ID、API 协议与预算；不能仅靠换一个显示名解决 |
-| 登录后没启动 | Windows 启动应用是否禁用 `Q-PET Suite`、自定义运行目录是否还存在 |
+| 找不到 vendor | 使用完整仓库 ZIP，不是单独下载脚本 |
+| 下载/哈希失败 | 检查网络与固定来源，重试；不要跳过校验 |
+| 源码编译失败 | 保留具体组件的错误，修复后重跑；不要当作已安装 |
+| 提示另一实例占用端口 | 正常停止那个实例，或在统一配置改端口；控制器不会杀掉无关进程 |
+| 6700 拒绝连接 | LLBot/OneBot 未就绪或 QQ 未登录，先查 LLBot 页面 |
+| QQ 401/403 | 统一 OneBot Token 与网关配置不一致，重新保存统一配置 |
+| Mai 桥未就绪 | 查 Mai 首次设置、桥插件加载、17670/17671 和受管运行目录 |
+| Astr 401/403 | 查看自动生成的 chat key 与数据库配置，重新保存统一配置；不要重建任意别人的 Key |
+| 模型 HTTP 400 | 用列表中的完整 ID，核对供应商接口类型、模型工具能力与预算 |
+| 只有 accepted | Mai 可能决定沉默或仍在处理；查看桥状态和日志，不代表 QQ 已发送 |
+| uncertain | 回执不确定，先检查 QQ 实际消息，系统不会盲目重发 |
+| 原生管理页缺少某功能 | 到对应上游管理页配置该插件/专用模型，确认它实际已启用 |
 
-运行目录的 `logs` 保存启动包装器日志，各上游还会在自己的实例目录写日志。分享诊断时先查看内容，删去 Key、Token、账号、二维码、聊天正文等个人信息；不要打包整个 `suite` 目录上传仓库。`state/configuration.json` 是用于状态展示的脱敏摘要，`config/suite.json` 是本机私有配置，二者用途不同。
 
 ## 迁移：从 OpenQQ 切换（无备份）
 
@@ -368,7 +324,3 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Remove-OpenQQ.ps
 6. 重新打开 PowerShell / Q-PET，避免继承仍在旧进程中的环境变量。然后按第 3～7 节继续 LLBot 安装与验证。
 
 这一步只处理已明确识别的旧组件；“脚本执行成功”不代表已经搜索并删除电脑上所有历史副本、浏览器记录或外部数据。源代码仓库也不应保存这些个人运行文件。
-
-## 开发与验收范围
-
-仓库提供安装计划、配置生成、端口与进程状态工具和自动化检查。它们可以验证固定包来源、配置结构与隔离边界。**Windows 真机安装、LLBot 认证与 QQ 登录、真实群收发、外部模型回答和整机重新登录后的启动行为，仍要按本指南在实际电脑上完成。** 旧文档中的 OpenQQ `doctor` 记录及历史 PID 不再作为当前整套部署验收结论。

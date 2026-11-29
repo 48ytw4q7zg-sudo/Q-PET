@@ -8,17 +8,21 @@ Never put credentials in command-line arguments; use ``apply --stdin``.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import copy
 import datetime as dt
+import hashlib
 import json
 import math
 import os
 from pathlib import Path, PureWindowsPath
 import re
 import secrets
+import sqlite3
 import sys
 import tempfile
 import tomllib
+import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -28,16 +32,20 @@ NTQQ = "@luckylillia-dev/plugin-nt-protocol"
 ONEBOT = "@luckylillia-dev/plugin-onebot11"
 MAI_PLUGIN = "maibot-team.snowluma-adapter"
 MAI_PLUGIN_DIR = "MaiBot-SnowLuma-Adapter"
+MAI_BRIDGE = "qpet.cooperation-bridge"
 ASTR_PROVIDER = "qpet-suite"
 ASTR_MODEL = "qpet-suite/model"
 MAI_PROVIDER = "qpet-suite"
 MAI_MODEL = "qpet-suite-model"
+ASTR_PERSONA = "qpet-suite"
+MAI_DEFAULT_PERSONALITY = "是女大学生，现在正在上网聊天。一般不包容且善良，但有时候有点一反常态，表现出锐利攻击性。善于用人类的角度思考问题，聊天比较日常。"
 DENY_ALL = "qpet-suite:deny-all"
 MAX_JSON_BYTES = 128 * 1024
 MAX_CONFIG_BYTES = 8 * 1024 * 1024
+COOPERATION_PORTS = {"qpetBridge": 17670, "maiBridge": 17671}
 DEFAULT_PORTS = {
     "llbotWeb": 3080, "onebot": 6700, "astrbotWeb": 6185,
-    "astrbotWs": 6199, "maibotWeb": 8001,
+    "astrbotWs": 6199, "maibotWeb": 8001, "qpetBridge": 17670, "maiBridge": 17671,
 }
 
 
@@ -57,8 +65,17 @@ def default_config() -> dict[str, Any]:
             "enabled": False, "baseUrl": "http://127.0.0.1:8317/v1",
             "id": "", "apiKey": "", "maxTokens": 4096,
             "allowEmptyApiKey": False,
+            "agentBackend": "proxy",
         },
         "ports": dict(DEFAULT_PORTS),
+        "cooperation": {
+            "enabled": False, "dialogueAgent": "maibot", "toolAgent": "astrbot",
+            "botQQ": "", "ownerQQ": "", "groups": [],
+            "bridgeToken": secrets.token_hex(32),
+            "astrbotAgentUrl": "http://127.0.0.1:6185/",
+            "astrbotApiKey": "abk_" + secrets.token_urlsafe(32),
+            "astrbotKeyId": str(uuid.uuid4()), "astrbotConfigId": "default",
+        },
         "onebotToken": secrets.token_hex(32),
     }
 
@@ -92,11 +109,11 @@ def merge_input(original: dict, patch: dict) -> dict:
         raise ConfigError("输入必须是 JSON 对象。")
     patch = copy.deepcopy(patch)
     allowed = {
-        "schemaVersion", "qq", "model", "ports", "onebotToken",
+        "schemaVersion", "qq", "model", "ports", "onebotToken", "cooperation",
     }
     if set(patch) - allowed:
         raise ConfigError("统一配置包含不支持的顶层字段。")
-    for section in ("qq", "model", "ports"):
+    for section in ("qq", "model", "ports", "cooperation"):
         if section in patch and not isinstance(patch[section], dict):
             raise ConfigError("qq、model、ports 必须是 JSON 对象。")
     if patch.get("onebotToken") in (None, ""):
@@ -109,7 +126,42 @@ def merge_input(original: dict, patch: dict) -> dict:
         raise ConfigError("model.clearApiKey 必须是布尔值。")
     if clear:
         model["apiKey"] = ""
-    return merge_dict(original, patch)
+    previous_model = original.get("model", {})
+    if isinstance(model.get("baseUrl"), str) and previous_model.get("apiKey") and not model.get("apiKey") and not clear:
+        try:
+            old = urlsplit(previous_model.get("baseUrl", ""))
+            new = urlsplit(model["baseUrl"])
+        except (ValueError, TypeError):
+            raise ConfigError("模型接口地址格式不正确。") from None
+        if (old.scheme, old.netloc.lower()) != (new.scheme, new.netloc.lower()):
+            raise ConfigError("接口主机或端口已更换，请重新填写对应 API Key，避免发送旧密钥。")
+    cooperation = patch.get("cooperation", {})
+    for key in ("bridgeToken", "astrbotApiKey", "astrbotKeyId", "astrbotConfigId"):
+        if cooperation.get(key) in (None, ""):
+            cooperation.pop(key, None)
+    result = migrate_config(merge_dict(migrate_config(original), patch))
+    # QQ identity has one source. Old cooperative snapshots stored a duplicate.
+    result["cooperation"]["botQQ"] = result["qq"]["botQQ"]
+    result["cooperation"]["ownerQQ"] = result["qq"]["ownerQQ"]
+    result["cooperation"]["astrbotAgentUrl"] = f"http://127.0.0.1:{result['ports']['astrbotWeb']}/"
+    return result
+
+
+def migrate_config(config: dict) -> dict:
+    """Fill new optional fields without replacing settings or existing keys."""
+    result = copy.deepcopy(config)
+    if not isinstance(result, dict):
+        raise ConfigError("统一配置必须是对象。")
+    defaults = default_config()
+    for section in ("qq", "model", "ports", "cooperation"):
+        target = object_at(result, section)
+        for key, value in defaults[section].items():
+            target.setdefault(key, value)
+    cooperation = result["cooperation"]
+    for key in ("bridgeToken", "astrbotApiKey", "astrbotKeyId", "astrbotConfigId"):
+        if cooperation.get(key) == "":
+            cooperation[key] = defaults["cooperation"][key]
+    return result
 
 
 def is_account(value: Any) -> bool:
@@ -117,9 +169,42 @@ def is_account(value: Any) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[0-9]{1,20}", value)) and value != "0"
 
 
+def validate_cooperation(config: dict) -> None:
+    value = config["cooperation"]
+    if not isinstance(value, dict):
+        raise ConfigError("cooperation 必须是 JSON 对象。")
+    expected = {"enabled", "dialogueAgent", "toolAgent", "botQQ", "ownerQQ", "groups", "bridgeToken",
+                "astrbotAgentUrl", "astrbotApiKey", "astrbotKeyId", "astrbotConfigId"}
+    if set(value) != expected:
+        raise ConfigError("协作配置字段不完整或包含不支持的字段。")
+    if type(value["enabled"]) is not bool:
+        raise ConfigError("协作模式开关必须是布尔值。")
+    if value["dialogueAgent"] not in ("qpet", "maibot", "astrbot") or value["toolAgent"] not in ("astrbot", "disabled"):
+        raise ConfigError("对话引擎可选 Q-PET、MaiBot 或 AstrBot；工具引擎可选 AstrBot 或关闭。")
+    for key in ("botQQ", "ownerQQ"):
+        if not isinstance(value[key], str) or value[key] and not is_account(value[key]):
+            raise ConfigError("协作 QQ 号格式不正确。")
+    if (not isinstance(value["groups"], list) or len(value["groups"]) > 32
+            or any(not is_account(item) for item in value["groups"])
+            or len(set(value["groups"])) != len(value["groups"])):
+        raise ConfigError("协作群列表格式不正确。")
+    for key in ("bridgeToken", "astrbotApiKey", "astrbotKeyId", "astrbotConfigId"):
+        text = value[key]
+        if not isinstance(text, str) or not text or len(text) > 2048 or any(ord(c) < 33 or ord(c) > 126 for c in text):
+            raise ConfigError("内部协作凭据格式不正确；请重新运行初始化。")
+    if value["astrbotAgentUrl"] != f"http://127.0.0.1:{config['ports']['astrbotWeb']}/":
+        raise ConfigError("内部 AstrBot 地址必须与套件管理端口一致。")
+    if value["enabled"]:
+        if not config["model"]["enabled"]:
+            raise ConfigError("启用协作引擎前请开启实时模型并填写接口、模型和 API Key。")
+        if value["dialogueAgent"] == "qpet" and value["toolAgent"] != "disabled":
+            raise ConfigError("Q-PET 对话路线不调用 AstrBot 工具；需要工具协作请选择 MaiBot 或 AstrBot。")
+        if (value["dialogueAgent"] != "qpet" or value["toolAgent"] != "disabled") and config["model"]["agentBackend"] != "proxy":
+            raise ConfigError("MaiBot 和 AstrBot 使用统一 API；CLI 路线仅适用于 Q-PET 对话且关闭 AstrBot 工具时。")
+
 def validate_input(config: dict) -> dict:
     result = copy.deepcopy(config)
-    if set(result) != {"schemaVersion", "qq", "model", "ports", "onebotToken"}:
+    if set(result) != {"schemaVersion", "qq", "model", "ports", "onebotToken", "cooperation"}:
         raise ConfigError("统一配置字段不完整或包含不支持的字段。")
     if type(result["schemaVersion"]) is not int or result["schemaVersion"] != SCHEMA_VERSION:
         raise ConfigError("统一配置版本不受支持。")
@@ -130,10 +215,12 @@ def validate_input(config: dict) -> dict:
         raise ConfigError("qq、model、ports 必须是 JSON 对象。")
     if set(qq) != {"enabled", "botQQ", "ownerQQ", "qpetGroups", "astrbotGroups", "maibotGroups", "qqPath"}:
         raise ConfigError("qq 配置字段不完整或包含不支持的字段。")
-    if set(model) != {"enabled", "baseUrl", "id", "apiKey", "maxTokens", "allowEmptyApiKey"}:
+    if set(model) != {"enabled", "baseUrl", "id", "apiKey", "maxTokens", "allowEmptyApiKey", "agentBackend"}:
         raise ConfigError("model 配置字段不完整或包含不支持的字段。")
     if any(type(v) is not bool for v in (qq["enabled"], model["enabled"], model["allowEmptyApiKey"])):
         raise ConfigError("enabled 和 allowEmptyApiKey 必须是布尔值。")
+    if model["agentBackend"] not in ("proxy", "pi", "codex"):
+        raise ConfigError("Q-PET 模型路线可选统一 API、pi 或 Codex。")
     for key in ("botQQ", "ownerQQ"):
         if not isinstance(qq[key], str) or qq[key] and not is_account(qq[key]):
             raise ConfigError("QQ 账号须为 1 至 20 位 ASCII 数字，且不能为 0。")
@@ -149,17 +236,18 @@ def validate_input(config: dict) -> dict:
         if len(set(groups)) != len(groups) or seen.intersection(groups):
             raise ConfigError("三个引擎的群号必须互不重复，避免重复回复。")
         seen.update(groups)
-    if qq["enabled"] and not (qq["ownerQQ"] or seen):
+    if qq["enabled"] and not (qq["ownerQQ"] or seen or result["cooperation"].get("groups")):
         raise ConfigError("启用 QQ 前至少配置主人 QQ 或一个分配给引擎的群。")
     path = qq["qqPath"]
     if not isinstance(path, str) or len(path) > 4096 or any(ord(c) < 32 for c in path):
         raise ConfigError("QQ 程序路径格式不正确。")
     if path and (not PureWindowsPath(path).is_absolute() or PureWindowsPath(path).suffix.lower() != ".exe"):
         raise ConfigError("QQ 程序路径须为空（自动检测）或完整的 Windows EXE 路径。")
+    validate_cooperation(result)
     if set(ports) != set(DEFAULT_PORTS) or any(type(p) is not int or not 1024 <= p <= 65535 for p in ports.values()):
-        raise ConfigError("五个组件端口须完整填写，范围为 1024 至 65535。")
+        raise ConfigError("七个组件端口须完整填写，范围为 1024 至 65535。")
     if len(set(ports.values())) != len(ports):
-        raise ConfigError("五个组件的监听端口不能重复。")
+        raise ConfigError("组件的监听端口不能重复。")
     if type(model["maxTokens"]) is not int or not 256 <= model["maxTokens"] <= 32768:
         raise ConfigError("生成预算须为 256 至 32768 token。")
     mid = model["id"]
@@ -177,17 +265,19 @@ def validate_input(config: dict) -> dict:
         loopback = host.lower() in {"127.0.0.1", "::1", "localhost"}
         if (uri.scheme not in ("http", "https") or not host or uri.username is not None
                 or uri.password is not None or uri.query or uri.fragment
-                or not loopback or port == 0):
+                or (uri.scheme != "https" and not loopback) or port == 0):
             raise ValueError
     except ValueError:
-        raise ConfigError("模型接口只允许本机 127.0.0.1 或 ::1 的 HTTP(S) 地址，且不能携带凭据、查询参数或片段。") from None
+        raise ConfigError("模型接口允许 HTTPS 或本机 HTTP，不能携带凭据、查询参数或片段。") from None
     # Q-PET LocalModel.LocalUri accepts literal loopback addresses only. Resolve
     # the spelling localhost without DNS, keeping the existing safety boundary.
     if host.lower() == "localhost":
         uri = uri._replace(netloc="127.0.0.1" + (f":{port}" if port is not None else ""))
     base = uri.geturl().rstrip("/")
-    # All three consumers use the same OpenAI-compatible /v1 API root.
-    model["baseUrl"] = base if base.endswith("/v1") else base + "/v1"
+    # Add /v1 only for a bare origin. Preserve provider-specific API roots.
+    if uri.path.rstrip("/").endswith(("/chat/completions", "/models", "/responses")):
+        raise ConfigError("请填写 API 根地址（如 /v1），不要填写 /chat/completions、/models 或 /responses。")
+    model["baseUrl"] = base if uri.path.rstrip("/") else base + "/v1"
     for name, value, maximum in (("model.apiKey", model["apiKey"], 4096), ("onebotToken", result["onebotToken"], 2048)):
         if not isinstance(value, str) or len(value) > maximum or any(ord(c) < 33 or ord(c) > 126 for c in value):
             raise ConfigError("API Key 和 OneBot Token 只能包含可打印 ASCII 字符，不能含空白或换行。")
@@ -391,8 +481,25 @@ def llbot_version() -> str:
         raise ConfigError("找不到有效的 deploy/components.lock.json。") from None
 
 
+def llbot_data_path(files: Files, version: str) -> str:
+    working_directory = files.read("state/install.json").get("paths", {}).get("llbotWorkingDirectory")
+    if not working_directory:
+        return f"apps/llbot/{version}/bin/llbot/data"
+    try:
+        path = Path(working_directory)
+        if not path.is_absolute():
+            raise ValueError
+        relative = path.relative_to(files.root)
+        # Files.path additionally rejects symlinks/junctions and traversal.
+        result = (relative / "data").as_posix()
+        files.path(result + "/manager.json")
+        return result
+    except (ValueError, TypeError):
+        raise ConfigError("LLBot 工作目录必须位于本套件目录中。") from None
+
+
 def configure_llbot(files: Files, config: dict, version: str) -> None:
-    base = f"apps/llbot/{version}/bin/llbot/data"
+    base = llbot_data_path(files, version)
     qq, ports, token = config["qq"], config["ports"], config["onebotToken"]
     manager = files.read(base + "/manager.json")
     manager["gateway"] = merge_dict(object_at(manager, "gateway"), {"host": "127.0.0.1", "port": ports["llbotWeb"]})
@@ -432,7 +539,7 @@ def configure_llbot(files: Files, config: dict, version: str) -> None:
     })
     upsert(connect, "name", "qpet-suite-astrbot", {
         **common, "type": "ws-reverse",
-        "enable": qq["enabled"] and bool(qq["astrbotGroups"]),
+        "enable": qq["enabled"] and bool(qq["astrbotGroups"]) and not config["cooperation"]["enabled"],
         "url": f"ws://127.0.0.1:{ports['astrbotWs']}/ws",
     })
     trusted = list_at(plugins, "trusted")
@@ -442,7 +549,40 @@ def configure_llbot(files: Files, config: dict, version: str) -> None:
     files.put(plugins_path, plugins)
 
 
-def configure_astrbot(files: Files, config: dict) -> None:
+def read_persona() -> dict:
+    path = Path(__file__).resolve().parents[2] / "personas" / "qpet.json"
+    try:
+        if path.stat().st_size > 16 * 1024:
+            raise ConfigError("默认角色文件过大。")
+        source = read_json_bytes(path.read_bytes())
+        name, voice, rules = source["name"], source["voice"], source["rules"]
+        identity = source.get("identity", "蓝发鲸尾的 AI 桌面伙伴，喜欢自然地陪伴和交流")
+        if (not all(isinstance(item, str) and 0 < len(item) <= 2000 for item in (name, voice, identity))
+                or not isinstance(rules, list) or len(rules) > 20
+                or any(not isinstance(item, str) or len(item) > 2000 for item in rules)):
+            raise ConfigError("默认角色文件格式无效。")
+        prompt = f"你是 {name}，{identity}。表达风格：{voice}。\n" + "\n".join(rules)
+        return {"name": name, "voice": voice, "prompt": prompt,
+                "fingerprint": hashlib.sha256(json_bytes(source)).hexdigest()}
+    except (OSError, KeyError, TypeError):
+        raise ConfigError("找不到有效的 personas/qpet.json 默认角色文件。") from None
+
+
+def astrbot_persona(files: Files, identifier: str) -> str | None:
+    path = files.path("instances/astrbot/data/data_v4.db")
+    if not path.exists():
+        return None
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as database:
+            if not database.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personas'").fetchone():
+                return None
+            row = database.execute("SELECT system_prompt FROM personas WHERE persona_id=?", (identifier,)).fetchone()
+            return row[0] if row else None
+    except sqlite3.Error:
+        raise ConfigError("无法读取 AstrBot 角色配置，请停止组件后重试。") from None
+
+
+def configure_astrbot(files: Files, config: dict, persona: dict) -> None:
     path = "instances/astrbot/data/cmd_config.json"
     astr = files.read(path)
     qq, model, ports = config["qq"], config["model"], config["ports"]
@@ -455,7 +595,7 @@ def configure_astrbot(files: Files, config: dict) -> None:
     })
     object_at(astr, "dashboard").update({"host": "127.0.0.1", "port": ports["astrbotWeb"]})
     upsert(list_at(astr, "platform"), "id", "qpet-suite-qq", {
-        "type": "aiocqhttp", "enable": qq["enabled"] and bool(qq["astrbotGroups"]),
+        "type": "aiocqhttp", "enable": qq["enabled"] and bool(qq["astrbotGroups"]) and not config["cooperation"]["enabled"],
         "ws_reverse_host": "127.0.0.1", "ws_reverse_port": ports["astrbotWs"],
         "ws_reverse_token": config["onebotToken"],
     })
@@ -484,12 +624,15 @@ def configure_astrbot(files: Files, config: dict) -> None:
     runner = object_at(astr, "agent_runner")
     runner["runner_type"] = "local"
     object_at(object_at(runner, "config"), "model")["provider_id"] = suite_model["id"]
+    role = object_at(object_at(runner, "config"), "persona")
+    if role.get("persona_id", "default") in ("", "default") and astrbot_persona(files, "default") in (None, "You are a helpful and friendly assistant."):
+        role["persona_id"] = ASTR_PERSONA
     # Active replies stay an explicit per-engine choice after basic routing works.
     object_at(object_at(astr, "provider_ltm_settings"), "active_reply").setdefault("enable", False)
     files.put(path, astr)
 
 
-def configure_maibot(files: Files, config: dict) -> None:
+def configure_maibot(files: Files, config: dict, persona: dict) -> None:
     base = "instances/maibot"
     qq, model, ports = config["qq"], config["model"], config["ports"]
     bot_path = base + "/config/bot_config.toml"
@@ -498,7 +641,21 @@ def configure_maibot(files: Files, config: dict) -> None:
         raise ConfigError("MaiBot 尚未初始化。请先运行安装脚本或 maibot init --directory 对应实例目录。")
     bot = files.read(bot_path)
     object_at(bot, "bot").update({"platform": "qq", "qq_account": qq["botQQ"]})
+    previous = files.read("state/persona.json")
+    personality = object_at(bot, "personality")
+    if personality.get("personality") in (None, MAI_DEFAULT_PERSONALITY, previous.get("prompt")):
+        # Only a pristine upstream preset or an unchanged generated field is
+        # managed. Custom personality text is never overwritten by model changes.
+        personality["personality"] = persona["prompt"]
+        if not previous or personality.get("behavior_style") == previous.get("prompt"):
+            personality["behavior_style"] = persona["prompt"]
+        if not previous or personality.get("reply_style") == previous.get("voice"):
+            personality["reply_style"] = persona["voice"]
+        if object_at(bot, "bot").get("nickname") in (None, "麦麦", previous.get("name")):
+            bot["bot"]["nickname"] = persona["name"]
     object_at(bot, "debug")["enable_console_input"] = False
+    # The managed suite needs no upstream telemetry to chat or use plugins.
+    object_at(bot, "telemetry")["enable"] = False
     files.put(bot_path, bot)
     host_path = base + "/host/config.toml"
     host = files.read(host_path)
@@ -532,7 +689,7 @@ def configure_maibot(files: Files, config: dict) -> None:
     adapter_path = base + f"/plugins/{MAI_PLUGIN_DIR}/config.toml"
     adapter = files.read(adapter_path)
     object_at(adapter, "plugin").update({
-        "enabled": qq["enabled"] and model["enabled"] and bool(qq["maibotGroups"]),
+        "enabled": qq["enabled"] and model["enabled"] and bool(qq["maibotGroups"]) and not config["cooperation"]["enabled"],
         "config_version": "2.8.0",
     })
     object_at(adapter, "client").update({
@@ -554,7 +711,73 @@ def configure_maibot(files: Files, config: dict) -> None:
         "group": {"default_action": "block", "allow_ids": qq["maibotGroups"], "deny_ids": []},
         "private": {"default_action": "block", "allow_ids": [], "deny_ids": []},
     })
+    cooperation = config["cooperation"]
+    enabled = cooperation["enabled"] and model["enabled"]
+    upsert(entries, "qpet_suite", "qpet-cooperation-qq", {
+        "plugin_id": MAI_BRIDGE, "platform": "qq", "account_id": qq["botQQ"],
+        "scope": "qpet-cooperation",
+        "group": {"default_action": "block", "allow_ids": cooperation["groups"] if enabled and qq["enabled"] else [], "deny_ids": []},
+        "private": {"default_action": "block", "allow_ids": [qq["ownerQQ"]] if enabled and qq["enabled"] and qq["ownerQQ"] else [], "deny_ids": []},
+    })
+    upsert(entries, "qpet_suite", "qpet-cooperation-desktop", {
+        "plugin_id": MAI_BRIDGE, "platform": "qpet_desktop", "account_id": "qpet",
+        "scope": "qpet-cooperation",
+        "group": {"default_action": "block", "allow_ids": [], "deny_ids": []},
+        "private": {"default_action": "block", "allow_ids": ["desktop"] if enabled else [], "deny_ids": []},
+    })
     files.put(policy_path, policy)
+
+
+def provision_astrbot_key(files: Files, config: dict) -> None:
+    """Provision one private, chat-only key using the pinned upstream DB schema.
+
+    This runs only on init/apply after managed workers have stopped. The hash and
+    schema match AstrBot 4.29.4 ApiKey/ApiKeyService; other keys and tables remain
+    untouched. A transaction makes retries safe. No plaintext key enters SQLite.
+    """
+    path = files.path("instances/astrbot/data/data_v4.db")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    value = config["cooperation"]
+    key_hash = hashlib.pbkdf2_hmac("sha256", value["astrbotApiKey"].encode(), b"astrbot_api_key", 100_000).hex()
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).isoformat(" ")
+    try:
+        # sqlite3's own context manager commits/rolls back but does not close
+        # the connection. Close it after the transaction so Windows can reopen
+        # or replace the database immediately, including on error paths.
+        with closing(sqlite3.connect(path, timeout=5)) as database, database:
+            database.execute("""CREATE TABLE IF NOT EXISTS api_keys (
+                created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL,
+                inner_id INTEGER PRIMARY KEY AUTOINCREMENT, key_id VARCHAR(36) NOT NULL UNIQUE,
+                name VARCHAR(255) NOT NULL, key_hash VARCHAR(128) NOT NULL UNIQUE,
+                key_prefix VARCHAR(24) NOT NULL, scopes JSON, created_by VARCHAR(255) NOT NULL,
+                last_used_at DATETIME, expires_at DATETIME, revoked_at DATETIME)""")
+            found = database.execute("SELECT key_hash, created_by FROM api_keys WHERE key_id = ?", (value["astrbotKeyId"],)).fetchone()
+            if found and found[0] != key_hash:
+                raise ConfigError("AstrBot 内部密钥标识已被其他配置占用，未修改已有密钥。")
+            if not found:
+                database.execute("""INSERT INTO api_keys
+                    (created_at, updated_at, key_id, name, key_hash, key_prefix, scopes, created_by)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (now, now, value["astrbotKeyId"], "Q-PET internal chat", key_hash,
+                     value["astrbotApiKey"][:12], json.dumps(["chat"]), INSTANCE))
+            database.execute("""CREATE TABLE IF NOT EXISTS personas (
+                created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL,
+                id INTEGER PRIMARY KEY AUTOINCREMENT, persona_id VARCHAR(255) NOT NULL UNIQUE,
+                system_prompt TEXT NOT NULL, begin_dialogs JSON, tools JSON, skills JSON,
+                custom_error_message TEXT, folder_id VARCHAR(36), sort_order INTEGER NOT NULL DEFAULT 0)""")
+            persona = read_persona()
+            previous = files.read("state/persona.json")
+            current = database.execute("SELECT system_prompt FROM personas WHERE persona_id=?", (ASTR_PERSONA,)).fetchone()
+            if current is None:
+                database.execute("INSERT INTO personas (created_at,updated_at,persona_id,system_prompt,begin_dialogs,sort_order) VALUES (?,?,?,?,?,0)",
+                                 (now, now, ASTR_PERSONA, persona["prompt"], "[]"))
+            elif current[0] == previous.get("prompt") and current[0] != persona["prompt"]:
+                database.execute("UPDATE personas SET system_prompt=?,updated_at=? WHERE persona_id=?",
+                                 (persona["prompt"], now, ASTR_PERSONA))
+        if os.name != "nt":
+            path.chmod(0o600)
+    except sqlite3.Error:
+        raise ConfigError("AstrBot 内部密钥配置失败；请先停止组件后重新保存统一设置。") from None
 
 
 def public_state(config: dict, configured: bool) -> dict:
@@ -563,6 +786,11 @@ def public_state(config: dict, configured: bool) -> dict:
         "qqEnabled": config["qq"]["enabled"], "modelEnabled": config["model"]["enabled"],
         "ports": dict(config["ports"]),
         "groupCounts": {name: len(config["qq"][name + "Groups"]) for name in ("qpet", "astrbot", "maibot")},
+        "cooperationEnabled": config["cooperation"]["enabled"],
+        "cooperationGroups": len(config["cooperation"]["groups"]),
+        "dialogueAgent": config["cooperation"]["dialogueAgent"],
+        "toolAgent": config["cooperation"]["toolAgent"],
+        "agentBackend": config["model"]["agentBackend"],
         "hasOwnerQQ": bool(config["qq"]["ownerQQ"]),
         "hasApiKey": bool(config["model"]["apiKey"]),
         "hasOnebotToken": bool(config["onebotToken"]),
@@ -573,7 +801,7 @@ def public_state(config: dict, configured: bool) -> dict:
 
 def ensure_fresh_instances(files: Files, version: str) -> None:
     """Never adopt a pre-existing running/custom workspace behind the user's back."""
-    if files.path(f"apps/llbot/{version}/bin/llbot/data/manager.json").exists():
+    if files.path(llbot_data_path(files, version) + "/manager.json").exists():
         raise ConfigError("检测到未由套件管理的 LLBot 实例；请使用新的套件安装目录。")
     astr = files.read("instances/astrbot/data/cmd_config.json")
     if astr.get("platform") or astr.get("provider_sources") or astr.get("provider"):
@@ -586,10 +814,14 @@ def ensure_fresh_instances(files: Files, version: str) -> None:
 
 
 def prepare(files: Files, config: dict, configured: bool) -> dict:
+    if config["cooperation"]["enabled"] and files.read("state/install.json").get("sourceMode") != "Vendor":
+        raise ConfigError("协作模式需要本地源码构建版；请运行 Install-QPetSuite.cmd 安装 Vendor 模式后再启用。")
     version = llbot_version()
+    persona = read_persona()
     configure_llbot(files, config, version)
-    configure_astrbot(files, config)
-    configure_maibot(files, config)
+    configure_astrbot(files, config, persona)
+    configure_maibot(files, config, persona)
+    files.put("state/persona.json", persona)
     state = public_state(config, configured)
     files.put("config/suite.json", config)
     files.put("state/configuration.json", state)
@@ -608,12 +840,21 @@ def run(root: Path, command: str, patch: dict | None = None) -> dict:
         return {"ok": True, **{k: state[k] for k in allowlist if k in state}}
     if command == "init":
         if private_path.exists():
-            config = validate_input(files.read("config/suite.json"))
+            original = files.read("config/suite.json")
+            config = validate_input(merge_input(original, {}))
             previous = files.read("state/configuration.json")
-            return {"ok": True, **public_state(config, bool(previous.get("configured"))), "unchanged": True}
+            unchanged = config == original and files.read("state/persona.json").get("fingerprint") == read_persona()["fingerprint"]
+            # Reinstallation can change artifact paths/working directories even
+            # when suite.json is identical. Reapply owned runtime fields after
+            # the installer has stopped workers; retain all unrelated settings.
+            state = prepare(files, config, bool(previous.get("configured")))
+            provision_astrbot_key(files, config)
+            files.commit()
+            return {"ok": True, **state, "unchanged": unchanged, "migrated": not unchanged, "reapplied": True}
         ensure_fresh_instances(files, llbot_version())
         config = validate_input(default_config())
         state = prepare(files, config, False)
+        provision_astrbot_key(files, config)
         files.commit()
         return {"ok": True, **state}
     if not private_path.exists():
@@ -621,6 +862,7 @@ def run(root: Path, command: str, patch: dict | None = None) -> dict:
     config = validate_input(merge_input(files.read("config/suite.json"), patch or {}))
     state = prepare(files, config, True)
     if command == "apply":
+        provision_astrbot_key(files, config)
         files.commit()
     elif command != "validate":
         raise ConfigError("不支持此配置命令。")

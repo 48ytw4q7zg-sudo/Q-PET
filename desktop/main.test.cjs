@@ -18,12 +18,12 @@ const monitor=(width=2560,height=1600,scaleFactor=1,x=0,y=0,id=1)=>({
 
 // Run the shipping entry point. Only the OS/service boundaries are replaced;
 // geometry, IPC authorization, event handlers and persistence run unchanged.
-async function launch({saved,displays=[monitor()]}={}){
+async function launch({saved,displays=[monitor()],qpetHome}={}){
   const files=new Map(),writes=[],windows=[],trays=[],timers=new Set(),ipcHandlers=new Map();
-  const userData=path.resolve('/virtual/qpet-test-user'),local=path.join(userData,'Q-PET');
+  const userData=path.resolve('/virtual/qpet-test-user'),local=qpetHome||path.join(userData,'Q-PET');
   const stateFile=path.join(local,'desktop-window.json');
   const dotnet=path.resolve('/virtual/program-files/dotnet/dotnet.exe');
-  files.set(path.join(__dirname,'runtime.json'),JSON.stringify({assembly:path.join(local,'builds','test','QPet.Panel.dll'),dotnet}));
+  files.set(path.join(__dirname,'runtime.json'),JSON.stringify({assembly:path.join(local,'builds','test','QPet.Panel.dll'),dotnet,qpetHome}));
   if(saved!==undefined)files.set(stateFile,JSON.stringify(saved));
   const fileSystem={
     readFileSync(file){if(files.has(file))return files.get(file);throw Object.assign(new Error('Missing fixture: '+file),{code:'ENOENT'});},
@@ -33,7 +33,7 @@ async function launch({saved,displays=[monitor()]}={}){
   };
   const app=new EventEmitter();
   Object.assign(app,{
-    setName(){},setPath(){},setAppUserModelId(){},commandLine:{appendSwitch(){}},
+    setName(){},setPath(name,value){this[name]=value;},setAppUserModelId(){},commandLine:{appendSwitch(){}},
     requestSingleInstanceLock:()=>true,whenReady:()=>Promise.resolve(),quitCount:0,exitCode:null,
     quit(){this.quitCount++;this.emit('before-quit');},exit(code){this.exitCode=code;}
   });
@@ -102,6 +102,7 @@ async function launch({saved,displays=[monitor()]}={}){
   const schedule=(callback,delay,repeat)=>{
     const timer={callback,delay,repeat,unref(){return this;}};timers.add(timer);return timer;
   };
+  const environment={LOCALAPPDATA:userData,ProgramFiles:path.resolve('/virtual/program-files')};
   vm.runInNewContext(source,{
     require(name){
       if(name==='electron')return electron;
@@ -111,7 +112,7 @@ async function launch({saved,displays=[monitor()]}={}){
       if(name==='node:path'||name==='node:util')return require(name);
       throw new Error('Unexpected dependency '+name);
     },
-    __dirname,URL,console,process:{env:{LOCALAPPDATA:userData,ProgramFiles:path.resolve('/virtual/program-files')},argv:[],pid:41},
+    __dirname,URL,console,process:{env:environment,argv:[],pid:41},
     setTimeout:(callback,delay)=>schedule(callback,delay,false),clearTimeout:timer=>timers.delete(timer),
     setInterval:(callback,delay)=>schedule(callback,delay,true),clearInterval:timer=>timers.delete(timer)
   },{filename:path.join(__dirname,'main.cjs')});
@@ -121,7 +122,7 @@ async function launch({saved,displays=[monitor()]}={}){
   const pet=windows[0],tray=trays[0];
   const event=override=>({sender:pet.webContents,senderFrame:{url:pet.webContents.getURL()},...override});
   return {
-    app,pet,tray,windows,screen,writes,timers,
+    app,pet,tray,windows,screen,writes,timers,environment,
     send(channel,value,override){ipcMain.emit(channel,event(override),value);},
     state(override){return ipcHandlers.get('qpet:window-state')(event(override));},
     saved(){return files.has(stateFile)?JSON.parse(files.get(stateFile)):null;},
@@ -133,6 +134,15 @@ async function launch({saved,displays=[monitor()]}={}){
     permission(type){let allowed;permissionHandler(pet.webContents,type,value=>{allowed=value;});return allowed;}
   };
 }
+
+test('a normal shortcut uses the installed Q_PET_HOME and passes it to the panel process tree',async()=>{
+  const qpetHome=path.resolve('/virtual/Q-PET/.runtime/qpet');
+  const runtime=await launch({qpetHome});
+  assert.equal(runtime.environment.Q_PET_HOME,qpetHome);
+  assert.equal(runtime.app.userData,path.join(qpetHome,'desktop-profile'));
+  runtime.send('qpet:size-level',20);runtime.flushPersistence();
+  assert.ok(runtime.writes.includes(path.join(qpetHome,'desktop-window.json')+'.41.tmp'));
+});
 
 test('the desktop starts at the minimum physical size with transparent areas passing input through',async()=>{
   const runtime=await launch({displays:[monitor(2560,1600,1.5)]});

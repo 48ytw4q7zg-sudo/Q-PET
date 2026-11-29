@@ -2,7 +2,7 @@
 
 Q-PET 统一部署套件由 Q-PET 的安装、配置、启动和诊断代码，以及独立运行的上游组件组成。感谢 LuckyLilliaDev、AstrBotDevs、Mai-with-u 及各项目的贡献者。
 
-用户从 Q-PET 的一个安装入口开始；安装器自动取得锁定版本的官方发行包、核对哈希并部署到本机。这个仓库保存集成代码、固定来源和许可证文本。QQ 账号、LLBot 授权、模型服务凭据及运行数据由用户在本机配置。
+用户从 Q-PET 的一个安装入口开始；本分支把锁定提交的源码快照保存在 `vendor/llbot-core`、`vendor/llbot-ntqq`、`vendor/llbot-onebot11`、`vendor/astrbot`、`vendor/maibot` 与 `vendor/maibot-onebot`。NTQQ 快照排除了 `native/production`，该原生包仍按锁定发布资源在安装时下载校验并补入构建副本。仓库同时保存集成代码、协作桥、固定来源和许可证文本。QQ 账号、LLBot 授权、模型服务凭据及运行数据由用户在本机配置。
 
 ## 锁定清单
 
@@ -30,7 +30,7 @@ Q-PET 统一部署套件由 Q-PET 的安装、配置、启动和诊断代码，�
 - MaiBot：[edf42446f123149c57fc79765dd5a8b004b8524c](https://github.com/Mai-with-u/MaiBot/tree/edf42446f123149c57fc79765dd5a8b004b8524c)
 - MaiBot OneBot 适配器：[bc3e98d1bae330d8e6ef633ad4bf14b3d727b883](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/tree/bc3e98d1bae330d8e6ef633ad4bf14b3d727b883)
 
-清单还保存 AstrBot、MaiBot 的同版本 PyPI 源码发行包 URL 和 SHA-256，便于核对已安装包的对应源码。版本号以发行标签或 PyPI 元数据为依据；某些上游 package.json 的版本号可能滞后于发行标签。
+本地源码以以上固定提交为基础。集成实现位于 `panel/Integration`、`integrations`、`contracts`、`personas` 与安装/测试脚本；MaiBot 工具上下文的宿主注入补丁在 `vendor/maibot/src/plugin_runtime/component_query.py`，用于覆盖模型伪造的身份字段。源码构建中的其他最小补丁及用途记录在 [PATCHES.md](PATCHES.md)。修改后来源 SHA 仍指向原始上游，实际运行来源另记录本地源码指纹和 `buildId`。清单还保存 AstrBot、MaiBot 的同版本 PyPI 源码发行包 URL 和 SHA-256，便于核对已安装包的对应源码。版本号以发行标签或 PyPI 元数据为依据；某些上游 package.json 的版本号可能滞后于发行标签。
 
 ## 本仓库保留的许可材料
 
@@ -45,7 +45,7 @@ Q-PET 统一部署套件由 Q-PET 的安装、配置、启动和诊断代码，�
 
 ### LLBot Desktop 与原生账号接入
 
-LLBot Desktop 和 NTQQ 官方包由安装器直接从上游固定发行地址取得，原包与校验信息在本机留存。它们不作为 Q-PET 源文件或重新署名的二进制上传到本仓库。
+默认 Vendor 模式直接构建 LLBot 核心，不使用 LLBot Desktop。NTQQ 官方原生资源以及可选 Release 模式的 LLBot Desktop 包由安装器直接从固定上游地址取得，原包与校验信息在本机留存。它们不作为 Q-PET 源文件或重新署名的二进制上传到本仓库。
 
 NTQQ 1.0.5 的官方 QQ 客户端桥接和纯协议登录都需要有效的 **LLBot Auth Token**。这是上游服务的账号授权流程，复制公开源码不会自动获得授权。QQ 登录和扫码仍由用户在自己的机器上完成。
 
@@ -59,7 +59,7 @@ LLBot Auth Token、LLBot WebUI 密码、OneBot Token 和模型 API Key 各有独
 
 ### AstrBot 与 MaiBot
 
-安装器在各自的独立 Python 环境中安装原始发行包；配置和插件放在各自实例目录。它们通过本机协议与 Q-PET、LLBot 协作。后续修改、重新打包或对外提供上游程序时，应继续保留相应源码和许可信息，并按各上游实际许可证处理。
+默认 Vendor 安装器构建本地前后端，安装生成的 AstrBot、MaiBot、MaiBot Dashboard wheel；可选 Release 模式安装对应官方发行包。各组件使用独立 Python 环境，配置和插件放在稳定的实例目录。它们通过本机协议与 Q-PET、LLBot 协作。后续修改、重新打包或对外提供上游程序时，应继续保留相应源码和许可信息，并按各上游实际许可证处理。
 
 MaiBot 的用户协议和隐私说明由其首次启动流程提供，Q-PET 不替用户伪造已阅读或已接受状态。
 

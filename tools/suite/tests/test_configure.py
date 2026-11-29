@@ -5,12 +5,15 @@ No QQ, provider, or upstream program is started by these tests.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import datetime as dt
 import importlib.util
 import json
+import hashlib
 import os
 from pathlib import Path
 import subprocess
+import sqlite3
 import sys
 import tempfile
 import tomllib
@@ -29,6 +32,7 @@ class SuiteConfigTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix="qpet-suite-test-")
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
+        self.write_json("state/install.json", {"sourceMode": "Vendor"})
         # The installer's maibot init creates these BEFORE configure.py init.
         self.write_toml("instances/maibot/config/bot_config.toml", {
             "inner": {"version": "8.16.37"},
@@ -104,6 +108,7 @@ class SuiteConfigTests(unittest.TestCase):
         self.assertEqual(adapter["plugin"]["config_version"], "2.8.0")
         host = self.read_toml("instances/maibot/host/config.toml")
         self.assertEqual(host["webui"]["hosts"], ["127.0.0.1"])
+        self.assertFalse(self.read_toml("instances/maibot/config/bot_config.toml")["telemetry"]["enable"])
 
     def test_apply_wires_all_three_with_same_token_and_distinct_groups(self):
         self.initialize()
@@ -279,7 +284,6 @@ class SuiteConfigTests(unittest.TestCase):
             {"ports": {"onebot": True}},
             {"model": {"id": "bad id"}},
             {"model": {"baseUrl": "http://example.com/v1"}},
-            {"model": {"baseUrl": "https://example.com/v1"}},
             {"model": {"baseUrl": "http://127.0.0.2:8317/v1"}},
             {"model": {"baseUrl": "http://127.0.0.1:0/v1"}},
             {"model": {"baseUrl": "https://secret:password@example.com/v1"}},
@@ -301,6 +305,175 @@ class SuiteConfigTests(unittest.TestCase):
         self.assertEqual(self.read_json("config/suite.json")["model"]["baseUrl"], "http://127.0.0.1:8317/v1")
         suite.run(self.root, "apply", {"model": {"baseUrl": "http://localhost:8317/"}})
         self.assertEqual(self.read_json("config/suite.json")["model"]["baseUrl"], "http://127.0.0.1:8317/v1")
+
+    def test_remote_https_preserves_custom_api_root_and_rejects_empty_auth(self):
+        self.initialize()
+        suite.run(self.root, "apply", {"model": {"enabled": True, "baseUrl": "https://api.example.test/openai/v1", "id": "cn/hy4flash-free", "apiKey": "test-key"}})
+        model = self.read_json("config/suite.json")["model"]
+        self.assertEqual(model["baseUrl"], "https://api.example.test/openai/v1")
+        self.assertEqual(model["id"], "cn/hy4flash-free")
+        with self.assertRaises(suite.ConfigError):
+            suite.run(self.root, "validate", {"model": {"clearApiKey": True, "allowEmptyApiKey": True}})
+        for suffix in ("/models", "/chat/completions", "/responses"):
+            with self.subTest(suffix=suffix), self.assertRaises(suite.ConfigError):
+                suite.run(self.root, "validate", {"model": {"baseUrl": "https://api.example.test/v1" + suffix}})
+
+    def test_cooperation_bootstraps_desktop_without_qq_credentials(self):
+        self.initialize()
+        result = suite.run(self.root, "apply", {"model": {"enabled": True, "id": "cn/hy4flash-free", "apiKey": "test-key"}, "cooperation": {"enabled": True}})
+        self.assertTrue(result["cooperationEnabled"])
+        self.assertFalse(result["qqEnabled"])
+        policy = self.read_toml("instances/maibot/config/adapter_policy.toml")
+        desktop = next(entry for entry in policy["adapters"] if entry.get("qpet_suite") == "qpet-cooperation-desktop")
+        self.assertEqual(desktop["plugin_id"], "qpet.cooperation-bridge")
+        self.assertEqual(desktop["platform"], "qpet_desktop")
+        self.assertEqual(desktop["private"]["allow_ids"], ["desktop"])
+        self.assertEqual(desktop["group"]["allow_ids"], [])
+        config = self.read_json("config/suite.json")
+        with closing(sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db")) as db, db:
+            row = db.execute("SELECT key_hash,scopes,created_by FROM api_keys WHERE key_id=?", (config["cooperation"]["astrbotKeyId"],)).fetchone()
+        expected = hashlib.pbkdf2_hmac("sha256", config["cooperation"]["astrbotApiKey"].encode(), b"astrbot_api_key", 100_000).hex()
+        self.assertEqual(row, (expected, '["chat"]', suite.INSTANCE))
+        self.assertNotIn(config["cooperation"]["astrbotApiKey"].encode(), (self.root / "instances/astrbot/data/data_v4.db").read_bytes())
+
+    def test_cooperation_disables_duplicate_direct_routes_and_scopes_bridge(self):
+        self.initialize()
+        value = self.full_patch()
+        value["cooperation"] = {"enabled": True, "groups": ["10001", "20001", "30001"]}
+        suite.run(self.root, "apply", value)
+        connections = next(x for x in self.llbot_plugins()["entries"] if x["name"] == suite.ONEBOT)["config"]["connect"]
+        self.assertTrue(connections[0]["enable"])
+        self.assertFalse(connections[1]["enable"])
+        self.assertFalse(self.read_json("instances/astrbot/data/cmd_config.json")["platform"][0]["enable"])
+        self.assertFalse(self.read_toml("instances/maibot/plugins/MaiBot-SnowLuma-Adapter/config.toml")["plugin"]["enabled"])
+        policy = self.read_toml("instances/maibot/config/adapter_policy.toml")
+        bridge = next(entry for entry in policy["adapters"] if entry.get("qpet_suite") == "qpet-cooperation-qq")
+        self.assertEqual(bridge["group"]["allow_ids"], ["10001", "20001", "30001"])
+        self.assertEqual(bridge["private"]["allow_ids"], ["123456002"])
+        config = self.read_json("config/suite.json")
+        self.assertEqual(config["cooperation"]["botQQ"], config["qq"]["botQQ"])
+        self.assertEqual(config["cooperation"]["ownerQQ"], config["qq"]["ownerQQ"])
+
+    def test_internal_keys_are_stable_and_private_across_port_changes(self):
+        self.initialize()
+        before = self.read_json("config/suite.json")["cooperation"]
+        suite.run(self.root, "apply", {"ports": {"astrbotWeb": 16185}, "cooperation": {"bridgeToken": "", "astrbotApiKey": ""}})
+        after = self.read_json("config/suite.json")["cooperation"]
+        self.assertEqual(before["bridgeToken"], after["bridgeToken"])
+        self.assertEqual(before["astrbotApiKey"], after["astrbotApiKey"])
+        self.assertEqual(before["astrbotKeyId"], after["astrbotKeyId"])
+        self.assertEqual(after["astrbotAgentUrl"], "http://127.0.0.1:16185/")
+        with closing(sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db")) as db, db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM api_keys").fetchone()[0], 1)
+
+    def test_sqlite_connections_close_after_success_early_return_and_conflict(self):
+        connections = []
+        connect = sqlite3.connect
+
+        def record_connection(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connections.append(connection)
+            self.addCleanup(connection.close)
+            return connection
+
+        with patch.object(suite.sqlite3, "connect", side_effect=record_connection):
+            self.initialize()
+            files = suite.Files(self.root)
+            self.assertIsNone(suite.astrbot_persona(files, "absent-persona"))
+            conflict = self.read_json("config/suite.json")
+            conflict["cooperation"]["astrbotApiKey"] += "-conflict"
+            with self.assertRaises(suite.ConfigError):
+                suite.provision_astrbot_key(files, conflict)
+
+        # Retain every connection object so GC cannot mask an open handle.
+        # This verifies the Windows file-lock regression on every platform.
+        self.assertGreaterEqual(len(connections), 3)
+        for connection in connections:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                connection.execute("SELECT 1")
+
+    def test_source_build_llbot_keeps_mutable_data_out_of_versioned_artifacts(self):
+        self.write_json("state/install.json", {"sourceMode": "Vendor", "paths": {"llbotWorkingDirectory": str(self.root / "instances/llbot")}})
+        self.initialize()
+        self.assertTrue((self.root / "instances/llbot/data/manager.json").is_file())
+        self.assertFalse((self.root / "apps/llbot/9.0.6/bin/llbot/data").exists())
+        self.write_json("state/install.json", {"sourceMode": "Vendor", "paths": {"llbotWorkingDirectory": str(self.root.parent / "outside")}})
+        with self.assertRaises(suite.ConfigError):
+            suite.run(self.root, "validate", self.full_patch())
+
+    def test_reinstall_reapplies_unchanged_private_settings_to_new_runtime_location(self):
+        self.initialize()
+        original = self.read_json("config/suite.json")
+        self.write_json("state/install.json", {"sourceMode": "Vendor", "paths": {"llbotWorkingDirectory": str(self.root / "instances/llbot")}})
+        result = self.initialize()
+        self.assertTrue(result["reapplied"])
+        self.assertEqual(self.read_json("config/suite.json"), original)
+        self.assertTrue((self.root / "instances/llbot/data/manager.json").exists())
+        self.assertTrue((self.root / "instances/llbot/data/instances/qpet-suite/plugins.json").exists())
+
+    def test_release_install_cannot_claim_patched_cooperative_runtime(self):
+        self.initialize()
+        self.write_json("state/install.json", {"sourceMode": "Release"})
+        values = self.full_patch()
+        values["cooperation"] = {"enabled": True}
+        with self.assertRaisesRegex(suite.ConfigError, "Vendor"):
+            suite.run(self.root, "validate", values)
+        values["cooperation"]["enabled"] = False
+        self.assertTrue(suite.run(self.root, "validate", values)["validated"])
+
+    def test_common_persona_initializes_pristine_presets_and_preserves_user_edits(self):
+        bot = self.read_toml("instances/maibot/config/bot_config.toml")
+        bot["personality"]["personality"] = suite.MAI_DEFAULT_PERSONALITY
+        self.write_toml("instances/maibot/config/bot_config.toml", bot)
+        self.initialize()
+        expected = suite.read_persona()
+        current = self.read_toml("instances/maibot/config/bot_config.toml")
+        self.assertEqual(current["bot"]["nickname"], expected["name"])
+        self.assertEqual(current["personality"]["personality"], expected["prompt"])
+        self.assertEqual(current["personality"]["reply_style"], expected["voice"])
+        astr = self.read_json("instances/astrbot/data/cmd_config.json")
+        self.assertEqual(astr["agent_runner"]["config"]["persona"]["persona_id"], suite.ASTR_PERSONA)
+        with closing(sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db")) as db, db:
+            self.assertEqual(db.execute("SELECT system_prompt FROM personas WHERE persona_id=?", (suite.ASTR_PERSONA,)).fetchone()[0], expected["prompt"])
+            db.execute("UPDATE personas SET system_prompt=? WHERE persona_id=?", ("用户编辑的 AstrBot 人设", suite.ASTR_PERSONA))
+        current["bot"]["nickname"] = "用户的桌宠"
+        current["personality"]["personality"] = "用户编辑的 MaiBot 人设"
+        self.write_toml("instances/maibot/config/bot_config.toml", current)
+        suite.run(self.root, "apply", self.full_patch())
+        current = self.read_toml("instances/maibot/config/bot_config.toml")
+        self.assertEqual(current["bot"]["nickname"], "用户的桌宠")
+        self.assertEqual(current["personality"]["personality"], "用户编辑的 MaiBot 人设")
+        with closing(sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db")) as db, db:
+            self.assertEqual(db.execute("SELECT system_prompt FROM personas WHERE persona_id=?", (suite.ASTR_PERSONA,)).fetchone()[0], "用户编辑的 AstrBot 人设")
+        self.assertEqual(self.read_json("state/persona.json")["fingerprint"], expected["fingerprint"])
+
+    def test_migration_fills_new_routes_and_internal_credentials_without_losing_existing_key(self):
+        self.initialize()
+        old = self.read_json("config/suite.json")
+        old["model"].pop("agentBackend")
+        old["model"]["apiKey"] = "old-user-api-key"
+        old["cooperation"].pop("dialogueAgent")
+        old["cooperation"].pop("toolAgent")
+        old["cooperation"]["astrbotApiKey"] = ""
+        old["cooperation"]["astrbotKeyId"] = ""
+        self.write_json("config/suite.json", old)
+        result = self.initialize()
+        self.assertTrue(result["migrated"])
+        current = self.read_json("config/suite.json")
+        self.assertEqual(current["model"]["apiKey"], "old-user-api-key")
+        self.assertEqual(current["onebotToken"], old["onebotToken"])
+        self.assertEqual(current["model"]["agentBackend"], "proxy")
+        self.assertTrue(current["cooperation"]["astrbotApiKey"].startswith("abk_"))
+
+    def test_cli_route_cannot_silently_replace_selected_maibot_or_astrbot(self):
+        self.initialize()
+        values = self.full_patch()
+        values["model"]["agentBackend"] = "pi"
+        values["cooperation"] = {"enabled": True, "dialogueAgent": "maibot"}
+        with self.assertRaises(suite.ConfigError):
+            suite.run(self.root, "validate", values)
+        values["cooperation"].update({"dialogueAgent": "qpet", "toolAgent": "disabled"})
+        self.assertTrue(suite.run(self.root, "validate", values)["validated"])
 
     def test_clearing_key_also_clears_maibot_copy_when_realtime_is_disabled(self):
         self.initialize()

@@ -1,7 +1,9 @@
 using System.Net;
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -96,6 +98,72 @@ internal static class QqBridgeChecks
         check(gateway.BadCredentials==0&&gateway.TextFrames==0&&decisions==0&&acknowledgements==0&&finished==0&&
             observed.All(s=>!s.Contains(Token,StringComparison.Ordinal)&&!s.Contains(PrivateBody,StringComparison.Ordinal)),
             "QQ diagnostics use only the injected fixture token, send no actions and expose no private details");
+        await DeliveryChecksAsync(check);
+    }
+
+    private static async Task DeliveryChecksAsync(Action<bool,string> check)
+    {
+        await using var gateway=await Gateway.OpenAsync();
+        var config=new SocialSettings{QqEnabled=true,OwnerQq="22201",Groups=["33301"],Gateway=gateway.Url+"/probe"};
+        var received=new TaskCompletionSource<Incoming>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var receipts=new ConcurrentQueue<QqSendReceipt>();
+        var quoteIdentity=new TaskCompletionSource<(string Account,string Target,string Scope,string Message)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int acknowledged=0;
+        await using var bridge=new QqBridge(()=>config,(input,_)=>{
+            received.TrySetResult(input);return Task.FromResult(new SocialPlan(false,[],true,null,"inspect","cooperation:maibot"));
+        },(_,_)=>false,(_,_,_)=>acknowledged++,(_,_)=>{},()=>Token,receipts.Enqueue,
+            (account,target,scope,message)=>{quoteIdentity.TrySetResult((account,target,scope,message));return false;});
+        var peer=await gateway.Connections.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(8));
+        await SendAsync(peer,new{post_type="meta_event",meta_event_type="lifecycle",sub_type="connect",self_id=90001,time=1});
+        using(var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            while(!bridge.Ready)await Task.Delay(10,timeout.Token);
+        check(bridge.ConnectedAccount=="90001","the cooperative sender binds the actual OneBot account");
+
+        await SendAsync(peer,new{post_type="message",message_type="group",self_id=90001,user_id=22201,group_id=33301,message_id=7001,time=1,
+            message=new object[]{new{type="at",data=new{qq="90001"}},new{type="text",data=new{text="fixture question"}},new{type="image",data=new{url="https://example.invalid/fixture.png"}}}});
+        var incoming=await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        check(incoming.AccountId=="90001"&&incoming.Segments?.GetArrayLength()==3&&incoming.Addressed,
+            "cooperative ingress retains real account, mentions and media segments beyond the receive document lifetime");
+
+        var segments=JsonNode.Parse("[{\"type\":\"text\",\"data\":{\"text\":\"fixture answer\"}}]")!.AsArray();
+        var task=bridge.SendSegmentsAsync("owner",segments,"90001",CancellationToken.None);
+        var action=await gateway.Frames.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        check(action.GetProperty("action").GetString()=="send_private_msg"&&action.GetProperty("params").GetProperty("user_id").GetString()=="22201",
+            "cooperative replies use the authenticated OneBot connection and configured private recipient");
+        await SendAsync(peer,new{echo=action.GetProperty("echo").GetString(),status="ok",retcode=0,data=new{message_id=900002}});
+        var sent=await task;
+        check(sent.Sent&&sent.MessageId=="900002"&&sent.Status=="sent"&&acknowledged==1,
+            "sent is reported only with the actual OneBot message receipt");
+
+        var wrongAccount=await bridge.SendSegmentsAsync("owner",segments,"90002",CancellationToken.None);
+        var forbiddenGroup=await bridge.SendSegmentsAsync("qq-group:44401",segments,"90001",CancellationToken.None);
+        var localFile=await bridge.SendSegmentsAsync("owner",JsonNode.Parse("[{\"type\":\"image\",\"data\":{\"file\":\"file:///private.png\"}}]")!.AsArray(),"90001",CancellationToken.None);
+        check(!wrongAccount.Sent&&!forbiddenGroup.Sent&&!localFile.Sent&&!gateway.Frames.Reader.TryRead(out _),
+            "account mismatch, unapproved groups and local-file uploads never reach the gateway");
+
+        var missingReceipt=bridge.SendSegmentsAsync("owner",segments,"90001",CancellationToken.None);
+        action=await gateway.Frames.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        await SendAsync(peer,new{echo=action.GetProperty("echo").GetString(),status="ok",retcode=0,data=new{}});
+        var unknown=await missingReceipt;
+        check(!unknown.Sent&&unknown.Status=="unknown"&&acknowledged==1,
+            "an action response without a QQ message id remains uncertain and is never called sent");
+
+        var native=bridge.SendLineAsync("owner",new SocialLine("native fixture",null),CancellationToken.None,"90001","22201");
+        action=await gateway.Frames.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        config=config with{OwnerQq="22202"};
+        await SendAsync(peer,new{post_type="meta_event",meta_event_type="lifecycle",sub_type="connect",self_id=90002,time=2});
+        await SendAsync(peer,new{echo=action.GetProperty("echo").GetString(),status="ok",retcode=0,data=new{message_id=900003}});
+        check(await native&&receipts.Last() is {AccountId:"90001",TargetId:"22201",Direct:true,MessageId:"900003"},
+            "QQ receipts retain the actual sending account and recipient when configuration changes before acknowledgement");
+        var wrongNative=await bridge.SendLineAsync("owner",new SocialLine("must not send",null),CancellationToken.None,"90001","22201");
+        var wrongRecipient=await bridge.SendSegmentsAsync("owner",segments,"90002",CancellationToken.None,"22201");
+        check(!wrongNative&&!wrongRecipient.Sent&&!gateway.Frames.Reader.TryRead(out _),
+            "native and cooperative private replies cannot move to a newly selected account or owner");
+        await SendAsync(peer,new{post_type="message",message_type="group",self_id=90002,user_id=22201,group_id=33301,message_id=7002,time=2,
+            message=new object[]{new{type="reply",data=new{id="900003"}},new{type="text",data=new{text="quoted fixture"}}}});
+        var quote=await quoteIdentity.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        check(quote==("90002","33301","qq-group:33301","900003"),
+            "QQ quote recognition receives the actual account and conversation instead of legacy scope alone");
     }
 
     private static object Heartbeat(bool online)=>new{
@@ -114,6 +182,7 @@ internal static class QqBridgeChecks
         internal int TextFrames=>Volatile.Read(ref textFrames);
         internal string Url{get;private set;}="";
         internal Channel<WebSocket> Connections{get;}=Channel.CreateUnbounded<WebSocket>();
+        internal Channel<JsonElement> Frames{get;}=Channel.CreateUnbounded<JsonElement>();
 
         private Gateway()
         {
@@ -153,7 +222,11 @@ internal static class QqBridgeChecks
                 while(socket.State is WebSocketState.Open or WebSocketState.CloseSent){
                     var frame=await socket.ReceiveAsync(buffer.AsMemory(),context.RequestAborted);
                     if(frame.MessageType==WebSocketMessageType.Close)break;
-                    if(frame.MessageType==WebSocketMessageType.Text)Interlocked.Increment(ref textFrames);
+                    if(frame.MessageType==WebSocketMessageType.Text){
+                        Interlocked.Increment(ref textFrames);
+                        using var value=JsonDocument.Parse(buffer.AsMemory(0,frame.Count));
+                        Frames.Writer.TryWrite(value.RootElement.Clone());
+                    }
                 }
             }catch(Exception error)when(error is WebSocketException or IOException or OperationCanceledException){}
         }
@@ -161,6 +234,7 @@ internal static class QqBridgeChecks
         public async ValueTask DisposeAsync()
         {
             Connections.Writer.TryComplete();
+            Frames.Writer.TryComplete();
             await app.StopAsync();await app.DisposeAsync();
         }
     }

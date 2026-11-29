@@ -9,6 +9,19 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: qpet-suite-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  POWERSHELL_TELEMETRY_OPTOUT: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  YARN_ENABLE_TELEMETRY: '0'
+  DO_NOT_TRACK: '1'
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+
 jobs:
   check:
     strategy:
@@ -48,6 +61,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test panel/tests/suite.mjs panel/tests/hit-test.mjs desktop/window-geometry.test.cjs desktop/main.test.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Actual MaiBot SDK and HTTP plugin contracts
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check maibot-plugin-sdk==2.23.0 aiohttp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s integrations/tests -p 'test_*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Parse PowerShell scripts
         shell: pwsh
         run: |
@@ -66,3 +86,89 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./tools/tests/suite-installer.tests.ps1 -WindowsLifecycle
+  maibot-runtime:
+    name: Actual MaiBot source backend and SDK runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Build the actual backend with its pinned runtime dependencies
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.13.10
+          python -c "import shutil; shutil.copytree('vendor/maibot', '.runtime/maibot-backend-ci/source', ignore=shutil.ignore_patterns('.git', 'node_modules', '.venv', '__pycache__', '*.pyc'))"
+          uv build --no-config --python 3.13 --wheel --out-dir "$PWD/.runtime/maibot-backend-ci/wheels" "$PWD/.runtime/maibot-backend-ci/source"
+          uv venv --python 3.13 .runtime/maibot-backend-ci/venv
+          uv pip install --python .runtime/maibot-backend-ci/venv/bin/python .runtime/maibot-backend-ci/wheels/maibot-1.4.8-py3-none-any.whl 'maibot-dashboard==1.10.8' 'maibot-plugin-sdk==2.23.0' 'silk-python>=0.2.8'
+      - name: Exercise real Host, Planner, tool discovery and gateway callbacks
+        run: python tools/suite/tests/smoke_maibot_runtime.py --python .runtime/maibot-backend-ci/venv/bin/python
+        # This fast backend check uses the pinned published Dashboard. The full
+        # Windows source-install job below builds and verifies the local frontend.
+  source-install:
+    name: Build and install the complete Windows source suite
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build vendored frontends and backends, install into one folder
+        shell: powershell
+        run: |
+          ./tools/Install-QPetSuite.ps1 -Root "$PWD/.runtime/suite" -QPetHome "$PWD/.runtime/qpet" -SourceMode Vendor -NoStart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify actual installed source products without account login
+        id: verify_install
+        shell: powershell
+        run: |
+          $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($state.sourceMode -cne 'Vendor' -or !$state.sourceBuild.buildId) { throw 'Source installation provenance missing.' }
+          foreach ($name in @('llbot', 'astrbot', 'maibot')) {
+            if (!(Test-Path -LiteralPath $state.paths.$name -PathType Leaf)) { throw "Missing installed entry: $name" }
+          }
+          & $state.paths.python ./tools/suite/source_build.py verify $state.sourceBuild.artifactDirectory $state.sourceBuild.checksums
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tools/Get-QPetSuiteStatus.ps1 -Root "$PWD/.runtime/suite" -Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output ("Installed source build: " + $state.sourceBuild.buildId)
+      - name: Exercise installed LLBot manager and local plugins without QQ login
+        if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          & $state.paths.python ./tools/suite/tests/smoke_llbot_runtime.py --node $state.paths.llbotExecutable --core (Split-Path -Parent $state.paths.llbot)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise installed AstrBot Agent, generated credentials and Q-PET tools
+        if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $astrbotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/astrbot/Scripts/python.exe'
+          if (!(Test-Path -LiteralPath $astrbotPython -PathType Leaf)) { throw 'Installed AstrBot Python environment missing.' }
+          & $state.paths.python ./tools/suite/tests/smoke_astrbot_runtime.py --python $astrbotPython
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise installed MaiBot Host, Planner and duplex Q-PET gateway
+        if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $maibotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/maibot/Scripts/python.exe'
+          if (!(Test-Path -LiteralPath $maibotPython -PathType Leaf)) { throw 'Installed MaiBot Python environment missing.' }
+          & $state.paths.python ./tools/suite/tests/smoke_maibot_runtime.py --python $maibotPython
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise actual Q-PET, MaiBot and AstrBot as one desktop chain
+        if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $desktop = Get-Content -LiteralPath .runtime/qpet/desktop/runtime.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $maibotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/maibot/Scripts/python.exe'
+          $astrbotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/astrbot/Scripts/python.exe'
+          & $state.paths.python ./tools/suite/tests/smoke_cooperative_runtime.py --maibot-python $maibotPython --astrbot-python $astrbotPython --qpet-dll $desktop.assembly --dotnet $desktop.dotnet
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
