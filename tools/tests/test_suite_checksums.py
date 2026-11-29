@@ -17,6 +17,24 @@ SPEC.loader.exec_module(MODULE)
 
 
 class ChecksumTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("git"), "Requires Git checkout conversion")
+    def test_nested_vendor_attributes_preserve_release_bytes_on_windows_checkout(self):
+        attributes = SOURCE.parents[1] / "vendor/maibot/src/A_memorix/.gitattributes"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            nested = root / "vendor/maibot/src/A_memorix"
+            nested.mkdir(parents=True)
+            (root / ".gitattributes").write_bytes(b"* -text\n")
+            shutil.copyfile(attributes, nested / ".gitattributes")
+            source = nested / "fixture.py"
+            source.write_bytes(b"first_line = 1\nsecond_line = 2\n")
+            expected = MODULE.digest(source)
+            subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "-c", "core.autocrlf=false", "add", "."], check=True)
+            source.unlink()
+            subprocess.run(["git", "-C", str(root), "-c", "core.autocrlf=true", "checkout", "--", "vendor/maibot/src/A_memorix/fixture.py"], check=True)
+            self.assertEqual(MODULE.digest(source), expected)
+
     def test_symlink_and_windows_placeholder_have_the_same_digest(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -374,7 +374,7 @@ function Test-QPetSuitePort {
 
 function Get-QPetSuitePorts {
     param([string]$Root)
-    $ports = [ordered]@{ llbotWeb = 3080; onebot = 6700; astrbotWeb = 6185; astrbotWs = 6199; maibotWeb = 8001 }
+    $ports = [ordered]@{ llbotWeb = 3080; onebot = 6700; astrbotWeb = 6185; astrbotWs = 6199; maibotWeb = 8001; qpetBridge = 17670; maiBridge = 17671 }
     $configuration = Read-QPetSuiteJson (Join-Path $Root 'state\configuration.json')
     $configured = Get-QPetSuiteProperty $configuration 'ports'
     foreach ($key in @($ports.Keys)) {
@@ -387,6 +387,20 @@ function Get-QPetSuitePorts {
     }
     if (@($ports.Values | Select-Object -Unique).Count -ne $ports.Count) { throw 'Suite ports must not overlap.' }
     return [pscustomobject]$ports
+}
+
+function Get-QPetSuiteReservedPorts {
+    param([ValidateSet('llbot', 'astrbot', 'maibot')][string]$Component, $Ports, $Installation)
+    switch ($Component) {
+        'llbot' { @($Ports.llbotWeb, $Ports.onebot) }
+        'astrbot' { @($Ports.astrbotWeb, $Ports.astrbotWs) }
+        'maibot' {
+            $Ports.maibotWeb
+            if ((Get-QPetSuiteProperty $Installation 'sourceMode') -eq 'Vendor') { $Ports.maiBridge }
+        }
+    }
+    # qpetBridge belongs to the independently managed Q-PET panel, which is
+    # expected to be listening before a cooperating MaiBot worker starts.
 }
 
 function Get-QPetSuitePowerShell {
@@ -606,7 +620,7 @@ function Start-QPetSuiteManaged {
         if (Test-QPetSuiteOwnedProcess $Root $records[$id]) { continue }
         $executable = Get-QPetSuiteProperty $installation.paths $id
         if (!$executable -or !(Test-Path -LiteralPath $executable -PathType Leaf)) { throw "$id is not installed." }
-        $reserved = switch ($id) { 'llbot' { @($ports.llbotWeb, $ports.onebot) }; 'astrbot' { @($ports.astrbotWeb, $ports.astrbotWs) }; 'maibot' { @($ports.maibotWeb) } }
+        $reserved = @(Get-QPetSuiteReservedPorts $id $ports $installation)
         foreach ($port in $reserved) { if (Test-QPetSuitePort $port) { throw "Port $port is already in use by an unmanaged process. Close that instance before starting $id." } }
     }
     foreach ($id in $ids) {
@@ -663,7 +677,7 @@ function Stop-QPetSuiteManaged {
         try {
             Assert-QPetSuiteNoDetachedComponent $Root $installation $ids
             foreach ($id in $ids) {
-                $reserved = switch ($id) { 'llbot' { @($ports.llbotWeb, $ports.onebot) }; 'astrbot' { @($ports.astrbotWeb, $ports.astrbotWs) }; 'maibot' { @($ports.maibotWeb) } }
+                $reserved = @(Get-QPetSuiteReservedPorts $id $ports $installation)
                 foreach ($port in $reserved) {
                     if (Test-QPetSuitePort $port) { throw "Port $port is still held by an unmanaged process. No configuration should be overwritten until that instance is closed." }
                 }

@@ -133,6 +133,18 @@ try {
     Assert-Throws { Get-QPetSuitePorts $portsRoot } 'Overlapping ports must be rejected.'
     Write-QPetSuiteJson (Join-Path $portsRoot 'state\configuration.json') @{ ports = @{ onebot = 80 } }
     Assert-Throws { Get-QPetSuitePorts $portsRoot } 'Privileged ports must be rejected.'
+    Write-QPetSuiteJson (Join-Path $portsRoot 'state\configuration.json') @{ ports = @{ maiBridge = 6700 } }
+    Assert-Throws { Get-QPetSuitePorts $portsRoot } 'The MaiBot bridge must not overlap a component port.'
+    Write-QPetSuiteJson (Join-Path $portsRoot 'state\configuration.json') @{ ports = @{ qpetBridge = 17671 } }
+    Assert-Throws { Get-QPetSuitePorts $portsRoot } 'The Q-PET bridge must not overlap the MaiBot bridge.'
+    Write-QPetSuiteJson (Join-Path $portsRoot 'state\configuration.json') @{ ports = @{ qpetBridge = 18670; maiBridge = 18671 } }
+    $ports = Get-QPetSuitePorts $portsRoot
+    Assert-That ($ports.qpetBridge -eq 18670 -and $ports.maiBridge -eq 18671) 'Bridge port overrides must be read from the generated configuration.'
+    $vendorMaiPorts = @(Get-QPetSuiteReservedPorts 'maibot' $ports ([pscustomobject]@{ sourceMode = 'Vendor' }))
+    Assert-That ($vendorMaiPorts.Count -eq 2 -and $ports.maibotWeb -in $vendorMaiPorts -and $ports.maiBridge -in $vendorMaiPorts) 'Vendor MaiBot must reserve its dashboard and bridge listeners.'
+    Assert-That ($ports.qpetBridge -notin $vendorMaiPorts) 'MaiBot must not reserve the Q-PET panel bridge listener.'
+    $releaseMaiPorts = @(Get-QPetSuiteReservedPorts 'maibot' $ports ([pscustomobject]@{ sourceMode = 'Release' }))
+    Assert-That ($releaseMaiPorts.Count -eq 1 -and $releaseMaiPorts[0] -eq $ports.maibotWeb) 'Release MaiBot must not reserve a bridge that is not installed.'
 
     # Exercise atomic state replacement and exclusive lifecycle locks.
     $jsonPath = Join-Path $testRoot 'state\replacement.json'
@@ -174,21 +186,27 @@ try {
 } finally { $job.Dispose() }
 '@ | Set-Content -LiteralPath $wrapper -Encoding ASCII
         $powerShell = Get-QPetSuitePowerShell
-        Write-QPetSuiteJson (Join-Path $lifecycle 'state\install.json') @{ schemaVersion = 1; paths = @{ llbot = $powerShell; astrbot = $powerShell; maibot = $powerShell } }
+        Write-QPetSuiteJson (Join-Path $lifecycle 'state\install.json') @{ schemaVersion = 1; sourceMode = 'Vendor'; paths = @{ llbot = $powerShell; astrbot = $powerShell; maibot = $powerShell } }
         $listeners = @()
         $freePorts = @()
         try {
-            1..5 | ForEach-Object {
+            1..7 | ForEach-Object {
                 $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
                 $listener.Start(); $listeners += $listener; $freePorts += $listener.LocalEndpoint.Port
             }
         } finally { $listeners | ForEach-Object { $_.Stop() } }
         Write-QPetSuiteJson (Join-Path $lifecycle 'config\suite.json') @{ schemaVersion = 1 }
-        Write-QPetSuiteJson (Join-Path $lifecycle 'state\configuration.json') @{ schemaVersion = 1; configured = $false; ports = @{ llbotWeb = $freePorts[0]; onebot = $freePorts[1]; astrbotWeb = $freePorts[2]; astrbotWs = $freePorts[3]; maibotWeb = $freePorts[4] } }
+        Write-QPetSuiteJson (Join-Path $lifecycle 'state\configuration.json') @{ schemaVersion = 1; configured = $false; ports = @{ llbotWeb = $freePorts[0]; onebot = $freePorts[1]; astrbotWeb = $freePorts[2]; astrbotWs = $freePorts[3]; maibotWeb = $freePorts[4]; qpetBridge = $freePorts[5]; maiBridge = $freePorts[6] } }
         $collision = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $freePorts[2])
         $collision.Start()
         try { Assert-Throws { Start-QPetSuiteManaged $lifecycle 'astrbot' } 'An unrelated port listener must block startup without being killed.' }
         finally { $collision.Stop() }
+        $bridgeCollision = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $freePorts[6])
+        $bridgeCollision.Start()
+        try {
+            Assert-Throws { Start-QPetSuiteManaged $lifecycle 'maibot' } 'An unrelated bridge listener must block Vendor MaiBot startup.'
+            Assert-That (Test-QPetSuitePort $freePorts[6]) 'Blocking MaiBot startup must leave the unrelated bridge listener running.'
+        } finally { $bridgeCollision.Stop() }
         Start-QPetSuiteManaged $lifecycle 'astrbot'
         try {
             $first = (Get-QPetSuiteProcessRecords $lifecycle)['astrbot']

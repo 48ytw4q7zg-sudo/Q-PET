@@ -21,6 +21,7 @@
 
 ## 构建与分发
 
+- `vendor/maibot/src/A_memorix/.gitattributes` 为自动识别的文本指定 `eol=lf`。该子目录的上游属性覆盖根目录规则，Windows 的 `core.autocrlf=true` 原本会改写 155 个检出文件，导致同一源码的校验不一致。保留逐字节校验，并用真实 Git 检出回归测试确认 LF 与发布 ZIP 一致。
 - NTQQ 快照不包含 `native/production`；按固定官方发布包哈希恢复到 `.runtime/build` 的副本，在原生检查通过后构建。不会以空模块替代。
 - OneBot11 构建通过上游 `scripts/use-ntqq.mjs` 指向本次本地 NTQQ 构建，不使用另一份宿主 SDK 单例。
 - AstrBot 的 Dashboard 先构建并复制到其 Python 包目录，再打包 wheel；MaiBot Dashboard 用其上游包结构构建独立 wheel，与本地主程序一起安装。

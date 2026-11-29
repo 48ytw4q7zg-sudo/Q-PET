@@ -25,6 +25,7 @@ try
     await SuiteChecks.RunAsync(root,Check);
     await QqBridgeChecks.RunAsync(Check);
     await CooperationChecks.RunAsync(root,Check);
+    await CooperationMemoryChecks.RunAsync(root,Check);
     var now = DateTimeOffset.Now;
     var date = DateOnly.FromDateTime(now.DateTime);
     var settings = new PetSettings();

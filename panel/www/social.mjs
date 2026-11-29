@@ -443,7 +443,9 @@ export function initSocial(doc = document) {
 
   function render(s) {
     if(Array.isArray(s.scopes)){
-      const names=s.scopes.map(id=>{const opt=doc.createElement('option');opt.value=id;opt.textContent=id==='owner'?'本人和桌宠':id==='simulation'?'本机模拟群':id.replace('qq-group:','QQ 群 ');return opt;});
+      const names=s.scopes.map(id=>{const opt=doc.createElement('option');opt.value=id;
+        const parts=id.split(':');
+        opt.textContent=parts[0]==='cooperation'?(parts[2]==='desktop'?'协作 · 桌面对话':parts[2]==='private'?`协作 · 主人私聊 ${parts[3]}（QQ ${parts[1]}）`:`协作 · QQ 群 ${parts[3]}（账号 ${parts[1]}）`):id==='owner'?'本人和桌宠':id==='simulation'?'本机模拟群':id.replace('qq-group:','QQ 群 ');return opt;});
       scopeControl.replaceChildren(...names);scopeControl.value=s.scope||'owner';
     }
     state = s;

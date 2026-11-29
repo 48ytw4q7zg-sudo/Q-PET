@@ -40,6 +40,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     private readonly ConcurrentDictionary<string,SemaphoreSlim> queues=new(StringComparer.Ordinal);
     private readonly Persona persona=new(AppContext.BaseDirectory);
     private readonly CompanionMemory memory;
+    private readonly CompanionMemory cooperationMemory;
     private readonly LocalModel models;
     private readonly QqBridge qq;
     private readonly QqCredential qqCredential;
@@ -56,6 +57,7 @@ internal sealed class SocialEngine : IAsyncDisposable
         public Dictionary<string,string> RoundSpeakers{get;init;}=new();
         public Dictionary<string,DateTimeOffset> LastInterjection{get;init;}=new();
         public Dictionary<string,DateTimeOffset> LastGroupShare{get;init;}=new();
+        public Dictionary<string,DateTimeOffset> LastCooperativeProactive{get;init;}=new();
     }
     private readonly ConcurrentDictionary<string,QPet.Core.AgentTaskRow> liveTurns=new();
     internal IEnumerable<QPet.Core.AgentTaskRow> AgentTasks=>liveTurns.Values.Where(t=>t.Phase=="running"||DateTimeOffset.UtcNow-t.UpdatedAt<TimeSpan.FromSeconds(25))
@@ -72,7 +74,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     internal SocialEngine(string directory)
     {
         root=Path.Combine(directory,"social");Directory.CreateDirectory(root);
-        memory=new(root);models=new(root);qqCredential=new(root);
+        memory=new(root);cooperationMemory=new(Path.Combine(root,"cooperation"));models=new(root);qqCredential=new(root);
         var catalog=models.Describe();
         config=Load("settings.json",new SocialSettings{ModelEnabled=catalog.Available,ModelId=catalog.DefaultModel});
         Validate(config,catalog,loading:true);
@@ -81,7 +83,7 @@ internal sealed class SocialEngine : IAsyncDisposable
         suiteConfigFile=()=>Path.Combine(suite.Root,"config","suite.json");
         Cooperation=new(Path.Combine(root,"cooperation"),()=>CooperationOptions.Load(suiteConfigFile()),
             SendCooperationAsync,CooperationState,RequestCooperationAction);
-        qq=new(()=>config,(m,ct)=>DecideAsync(m,false,ct,fromQq:true),WasSelf,RememberSent,CommitRound,qqCredential.Read);
+        qq=new(()=>config,ReceiveQqAsync,WasSelf,RememberSent,CommitRound,qqCredential.Read);
         RefreshSuite();
     }
 
@@ -186,10 +188,33 @@ internal sealed class SocialEngine : IAsyncDisposable
             modelStatus="统一配置尚未就绪，请在统一组件页保存并检查诊断。";
         }
     }
+    // Platform targets retain the existing QQ sender format. Cooperative memory
+    // has a separate store and always includes account + conversation identity;
+    // the legacy owner/group archives have no account boundary and are never
+    // injected into another engine's context or proactive requests.
     private static string SocialScope(CooperationScope scope)=>scope.Kind=="group"?"qq-group:"+scope.Id:Owner;
+    private bool CooperativeDialogue=>Cooperation.Enabled&&Cooperation.DialogueAgent!="qpet";
+    private static string CooperationMemoryAlias(CooperationScope scope)=>"cooperation:"+scope.Key;
+    private CooperationScope[] CooperativeMemoryScopes()
+    {
+        var options=Cooperation.CurrentOptions;
+        if(!options.Enabled||options.DialogueAgent=="qpet")return [];
+        var candidates=new[]{new CooperationScope("desktop","desktop","qpet"),new("private",options.OwnerQq,options.BotQq)}
+            .Concat(options.Groups.Select(group=>new CooperationScope("group",group,options.BotQq)));
+        return candidates.Where(options.Allows).ToArray();
+    }
+    private (CompanionMemory Store,string Key,string Alias) MemoryView(string? requested)
+    {
+        var scopes=CooperativeMemoryScopes();
+        if(requested is null or "" or Owner && scopes.Length>0)requested=CooperationMemoryAlias(scopes[0]);
+        var scope=scopes.FirstOrDefault(s=>CooperationMemoryAlias(s)==requested);
+        if(scope is not null)return(cooperationMemory,scope.Key,CooperationMemoryAlias(scope));
+        var legacy=AllowedScope(requested);
+        return(memory,legacy,legacy);
+    }
     private object CooperationState(CooperationScope scope)
     {
-        var card=memory.Snapshot(SocialScope(scope),DateTimeOffset.UtcNow);
+        var card=cooperationMemory.Snapshot(scope.Key,DateTimeOffset.UtcNow);
         return new{name="Q-PET",scope=scope.ToJson(),gestures=CooperativeGestures,
             context=new{card.ResumeCue,notes=card.Card.Take(8).Select(x=>x.Text),recent=card.Recent.TakeLast(6).Select(x=>new{x.Text,x.IsSelf})}};
     }
@@ -209,25 +234,34 @@ internal sealed class SocialEngine : IAsyncDisposable
             if(string.IsNullOrWhiteSpace(text))return new("failed",Error:"桌面没有可显示的文本。");
             var id="desktop-"+Guid.NewGuid().ToString("N");var now=DateTimeOffset.UtcNow;
             RememberSent(Owner,id,text);
+            cooperationMemory.Record(scope.Key,id,"Q-PET",text,true,now,true);
             lock(meta){delivery=delivery with{LastBubble=new(id,text,now)};Save("delivery.json",delivery);}
             return new("sent");
         }
         var result=await qq.SendSegmentsAsync(SocialScope(scope),segments,scope.BotQq,ct);
+        if(result.Sent&&result.MessageId is {Length:>0} sentId){
+            var text=string.Concat(segments.Select(s=>s?["type"]?.GetValue<string>()=="text"?s?["data"]?["text"]?.ToString():"["+s?["type"]?.GetValue<string>()+"]"));
+            cooperationMemory.Record(scope.Key,"sent:"+sentId,"Q-PET",text,true,DateTimeOffset.UtcNow,true);
+        }
         return new(result.Status=="unknown"?"uncertain":result.Status,
             long.TryParse(result.MessageId,out var messageId)?messageId:null,
             result.Sent?null:result.Status=="unknown"?"未取得 QQ 消息回执；不会自动重发。":"QQ 未连接或此消息未获授权。");
     }
     private void RememberSent(string scope,string id,string text)
     {
-        memory.Record(scope,id,"Q-PET",text,true,DateTimeOffset.UtcNow,true);
+        // Keep transport reply-id bookkeeping, but do not backfill cooperative
+        // replies into the legacy account-less owner/group archive.
+        if(!CooperativeDialogue)memory.Record(scope,id,"Q-PET",text,true,DateTimeOffset.UtcNow,true);
         lock(meta){if(!delivery.Sent.TryGetValue(scope,out var ids))delivery.Sent[scope]=ids=[];if(ids.Contains(id))return;
             ids.Add(id);if(ids.Count>100)ids.RemoveAt(0);Save("delivery.json",delivery);}
     }
     internal object State(string scope=Owner)
     {
-        scope=AllowedScope(scope);
-        var m=memory.Snapshot(scope,DateTimeOffset.UtcNow);var catalog=models.Describe();
-        lock(meta)return new{settings=config,scopes=new[]{Owner,"simulation"}.Concat(config.Groups.Select(g=>"qq-group:"+g)),scope,model=new{catalog.Available,catalog.Models,catalog.Protocol,catalog.DefaultModel,catalog.DirectoryModels,status=modelStatus},gatewayStatus=qq.Status,gatewayReady=qq.Ready,qqToken=qqCredential.State(),
+        var view=MemoryView(scope);scope=view.Alias;
+        var m=view.Store.Snapshot(view.Key,DateTimeOffset.UtcNow);var catalog=models.Describe();
+        var cooperativeScopes=CooperativeMemoryScopes().Select(CooperationMemoryAlias).ToArray();
+        var visibleScopes=cooperativeScopes.Length>0?cooperativeScopes.Append("simulation"):new[]{Owner,"simulation"}.Concat(config.Groups.Select(g=>"qq-group:"+g));
+        lock(meta)return new{settings=config,scopes=visibleScopes,scope,model=new{catalog.Available,catalog.Models,catalog.Protocol,catalog.DefaultModel,catalog.DirectoryModels,status=modelStatus},gatewayStatus=qq.Status,gatewayReady=qq.Ready,qqToken=qqCredential.State(),
             agent=new{available=AgentTurn.Available(),lastRoute,status=modelStatus},cooperation=new{Cooperation.Enabled,Cooperation.DialogueAgent,Cooperation.Status},startup=LoginStartup.State(),
             memory=new{m.Card,m.ResumeCue,m.Intents},lastBubble=delivery.LastBubble,archiveCount=(int?)null};
     }
@@ -259,9 +293,9 @@ internal sealed class SocialEngine : IAsyncDisposable
     private string AllowedScope(string? scope)=>scope is null or "" or "owner"?Owner:scope=="simulation"||config.Groups.Any(g=>scope=="qq-group:"+g)?scope:throw new ArgumentException("请选择当前授权的记忆范围。");
     internal bool Forget(string id,string? scope=null)
     {
-        var actual=AllowedScope(scope);
-        bool removed=memory.Forget(actual,id,DateTimeOffset.UtcNow);
-        if(removed&&actual==Owner)Interlocked.Increment(ref ownerChanges);
+        var view=MemoryView(scope);
+        bool removed=view.Store.Forget(view.Key,id,DateTimeOffset.UtcNow);
+        if(removed&&view.Key==Owner)Interlocked.Increment(ref ownerChanges);
         return removed;
     }
     internal async Task<SocialPlan> TalkAsync(string input,CancellationToken ct)
@@ -271,6 +305,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     }
     internal Task<SocialPlan> SimulateAsync(string text,bool addressed,bool quoteOther,CancellationToken ct)=>
         DecideAsync(new("simulation","sim-"+Guid.NewGuid().ToString("N"),"模拟群友",text,false,addressed,false,quoteOther,quoteOther?"another":null,DateTimeOffset.UtcNow),true,ct);
+    internal Task<SocialPlan> ReceiveQqAsync(Incoming incoming,CancellationToken ct)=>DecideAsync(incoming,false,ct,fromQq:true);
 
     private async Task<(SocialPlan? Plan,string Status)> RunModelAsync(Incoming m,MemorySnapshot card,string id,int budget,CancellationToken ct,string backend,bool proactive=false){
         var source=backend=="proxy"?"Q-PET":backend;
@@ -287,7 +322,13 @@ internal sealed class SocialEngine : IAsyncDisposable
     {
         var queue=queues.GetOrAdd(incoming.Scope,_=>new(1,1));await queue.WaitAsync(ct);
         try{
-            var now=DateTimeOffset.UtcNow;var before=memory.Snapshot(incoming.Scope,now);
+            var now=DateTimeOffset.UtcNow;
+            var cooperative=!forceOffline&&CooperativeDialogue;
+            CooperationScope? cooperationScope=cooperative?(fromQq?new(incoming.Direct?"private":"group",incoming.Direct?incoming.Speaker:incoming.Scope[9..],incoming.AccountId):new("desktop","desktop","qpet")):null;
+            if(cooperative&&!Cooperation.CurrentOptions.Allows(cooperationScope!))return new(false,[],true,null,"idle","silent");
+            var activeMemory=cooperative?cooperationMemory:memory;
+            var memoryScope=cooperationScope?.Key??incoming.Scope;
+            var before=activeMemory.Snapshot(memoryScope,now);
             var clean=CompanionMemory.Sanitize(incoming.Text);var m=incoming with{Text=clean};
             var named=m.Addressed||m.ReplyToSelf||m.Text.Contains("小鲸鱼",StringComparison.Ordinal)||m.Text.Contains("Q-PET",StringComparison.OrdinalIgnoreCase)||m.Text.Contains("D指导",StringComparison.OrdinalIgnoreCase)||m.Text.Contains("DeepSeek",StringComparison.OrdinalIgnoreCase);
             if((named||m.Poke)&&clean.Length==0){clean=m.Poke?"[拍了拍你]":"[点名]";m=m with{Text=clean};}
@@ -300,23 +341,22 @@ internal sealed class SocialEngine : IAsyncDisposable
             if(m.Poke&&!cfg.QqPoke)watch=false;
             if(clean.Length==0||clean=="[敏感内容已省略]")watch=false;
             bool forgetRequest=watch && (m.Direct || m.Speaker==config.OwnerQq) && (clean.StartsWith("忘掉",StringComparison.Ordinal)||clean.StartsWith("忘记",StringComparison.Ordinal));
-            if(memory.HasEvent(m.Scope,m.Id))return new(false,[],true,null,"idle","silent");
+            if(activeMemory.HasEvent(memoryScope,m.Id))return new(false,[],true,null,"idle","silent");
             if(m.Scope==Owner)Interlocked.Increment(ref ownerChanges);
-            if(!forceOffline&&Cooperation.Enabled&&Cooperation.DialogueAgent!="qpet"&&!forgetRequest){
+            if(cooperative&&!forgetRequest){
                 if(clean=="[敏感内容已省略]"||m.Poke&&!cfg.QqPoke)return new(false,[],true,null,"idle","silent");
-                var scope=fromQq?new CooperationScope(m.Direct?"private":"group",m.Direct?m.Speaker:m.Scope[9..],m.AccountId):new("desktop","desktop","qpet");
                 var segments=m.Segments is {} raw&&raw.ValueKind==JsonValueKind.Array?JsonNode.Parse(raw.GetRawText())?.AsArray():null;
-                var dispatched=await Cooperation.SubmitAsync(new(scope,m.Id,m.Speaker,m.DisplayName,m.Text,segments,m.Addressed,m.ReplyToSelf,m.QuotesOther,m.At),ct);
+                var dispatched=await Cooperation.SubmitAsync(new(cooperationScope!,m.Id,m.Speaker,m.DisplayName,m.Text,segments,m.Addressed,m.ReplyToSelf,m.QuotesOther,m.At),ct);
                 modelStatus=dispatched.Status+(dispatched.Error is {Length:>0}?"："+dispatched.Error:"");
                 lastRoute="cooperation:"+Cooperation.DialogueAgent;
-                if(dispatched.Accepted)memory.Record(m.Scope,m.Id,m.Speaker,m.Text,false,m.At,true);
+                if(dispatched.Accepted)cooperationMemory.Record(memoryScope,m.Id,m.Speaker,m.Text,false,m.At,true);
                 return new(false,[],true,null,"inspect",dispatched.Accepted?lastRoute:"cooperation-error");
             }
-            if(!watch || forgetRequest)memory.Record(m.Scope,m.Id,m.Speaker,m.Text,false,m.At,false);
+            if(!watch || forgetRequest)activeMemory.Record(memoryScope,m.Id,m.Speaker,m.Text,false,m.At,false);
             if(!watch)return new(false,[],true,null,"idle","silent");
             if(forgetRequest){var part=clean[2..].Trim(' ', '：',':','，');var hit=part.Length>0?before.Card.FirstOrDefault(n=>n.Text.Contains(part,StringComparison.OrdinalIgnoreCase)):null;
-                bool forgotten=hit is not null && memory.Forget(m.Scope,hit.Id,now);var line=forgotten?"从近期卡划掉了":"近期卡里没找到";
-                if(!fromQq)memory.Record(m.Scope,"out:"+m.Id+":0","Q-PET",line,true,now,true);
+                bool forgotten=hit is not null && activeMemory.Forget(memoryScope,hit.Id,now);var line=forgotten?"从近期卡划掉了":"近期卡里没找到";
+                if(!fromQq)activeMemory.Record(memoryScope,"out:"+m.Id+":0","Q-PET",line,true,now,true);
                 return new(true,[new(line)],true,null,"inspect","offline");}
             SocialPlan? result=null;
             try{
@@ -381,7 +421,12 @@ internal sealed class SocialEngine : IAsyncDisposable
     private static string Clip(string text,int limit)=>text[..Math.Min(text.Length,limit)];
 
     private static string IntentionText(MemoryIntent i)=>i.Kind=="ask" ? "上回说的「"+Clip(i.Text,42)+"」，后来弄明白了吗？" : "刚想起「"+Clip(i.Text,42)+"」，要一起接着做吗？";
-    internal object Preview(){var i=memory.Snapshot(Owner,DateTimeOffset.UtcNow).Intents.FirstOrDefault();return i is null ? new{text="还没有近期想继续的事。",kind="none"} : new{text=IntentionText(i),kind=i.Kind};}
+    internal object Preview(){
+        var c=config;var options=Cooperation.CurrentOptions;
+        var scope=c.Channel=="qq"?new CooperationScope("private",options.OwnerQq,options.BotQq):new("desktop","desktop","qpet");
+        var i=(CooperativeDialogue?cooperationMemory.Snapshot(scope.Key,DateTimeOffset.UtcNow):memory.Snapshot(Owner,DateTimeOffset.UtcNow)).Intents.FirstOrDefault();
+        return i is null?new{text="还没有近期想继续的事。",kind="none"}:new{text=IntentionText(i),kind=i.Kind};
+    }
     private static bool InProactiveWindow(SocialSettings c,DateTimeOffset now)
     {
         var local=TimeOnly.FromDateTime(now.LocalDateTime);TryClock(c.From,out var start);TryClock(c.Until,out var end);
@@ -392,6 +437,7 @@ internal sealed class SocialEngine : IAsyncDisposable
         RefreshSuite();
         var c=config;if(!c.ProactiveEnabled || c.Channel=="qq"&&!qq.Ready)return;
         if(!InProactiveWindow(c,now))return;
+        if(CooperativeDialogue){await TickCooperativeAsync(c,now,ct);return;}
         if(c.QqEnabled&&qq.Ready&&c.ProactiveGroups.Length>0)await ShareGroupIntentAsync(c,now,ct);
         lock(meta)if(delivery.LastProactive is { } prior&&now-prior<TimeSpan.FromMinutes(c.CooldownMinutes))return;
         var ownerRevision=Interlocked.Read(ref ownerChanges);
@@ -399,13 +445,6 @@ internal sealed class SocialEngine : IAsyncDisposable
         if(intent is null||card.LastInteraction is not { } activity||now-activity<TimeSpan.FromMinutes(c.IdleMinutes))return;
         // Reserve before calling a model or sending anything, including after a restart.
         if(!memory.MarkIntentUsed(Owner,intent.Id,now))return;
-        if(Cooperation.Enabled&&Cooperation.DialogueAgent!="qpet"){
-            var scope=c.Channel=="qq"?new CooperationScope("private",c.OwnerQq,qq.ConnectedAccount):new("desktop","desktop","qpet");
-            var dispatch=await Cooperation.SubmitProactiveAsync(scope,IntentionText(intent),ct);
-            modelStatus=dispatch.Status;
-            if(dispatch.Accepted)lock(meta){delivery=delivery with{LastProactive=now};Save("delivery.json",delivery);}
-            return;
-        }
         string text=IntentionText(intent);
         if(c.ModelEnabled){
             var prompt=new Incoming(Owner,"intent-"+intent.Id,"Q-PET",intent.Text,true,false,false,false,null,now);
@@ -424,6 +463,27 @@ internal sealed class SocialEngine : IAsyncDisposable
         if(c.Channel=="qq")return;
         memory.Record(Owner,"proactive:"+bubble.Id,"Q-PET",text,true,now,true);
     }
+    private async Task TickCooperativeAsync(SocialSettings c,DateTimeOffset now,CancellationToken ct)
+    {
+        var options=Cooperation.CurrentOptions;
+        var scopes=new List<CooperationScope>();
+        if(c.QqEnabled&&qq.Ready)scopes.AddRange(c.ProactiveGroups.Distinct().Select(group=>new CooperationScope("group",group,qq.ConnectedAccount)));
+        scopes.Add(c.Channel=="qq"?new("private",c.OwnerQq,qq.ConnectedAccount):new("desktop","desktop","qpet"));
+        foreach(var scope in scopes.Where(options.Allows)){
+            lock(meta)if(delivery.LastCooperativeProactive.TryGetValue(scope.Key,out var last)&&now-last<TimeSpan.FromMinutes(c.CooldownMinutes))continue;
+            var card=cooperationMemory.Snapshot(scope.Key,now);var intent=card.Intents.FirstOrDefault();
+            if(intent is null||card.LastInteraction is not {} activity||now-activity<TimeSpan.FromMinutes(c.IdleMinutes))continue;
+            if(config!=c||!InProactiveWindow(c,DateTimeOffset.UtcNow)||!Cooperation.CurrentOptions.Allows(scope)||
+                cooperationMemory.Snapshot(scope.Key,DateTimeOffset.UtcNow).LastInteraction!=activity)return;
+            // Reserve only this account/conversation's intent before asynchronous
+            // dispatch; unrelated owner/group memory is never a fallback source.
+            if(!cooperationMemory.MarkIntentUsed(scope.Key,intent.Id,now))continue;
+            var dispatch=await Cooperation.SubmitProactiveAsync(scope,IntentionText(intent),ct);
+            modelStatus=dispatch.Status;
+            if(dispatch.Accepted)lock(meta){delivery.LastCooperativeProactive[scope.Key]=now;Save("delivery.json",delivery);}
+            return;
+        }
+    }
     private async Task ShareGroupIntentAsync(SocialSettings c,DateTimeOffset now,CancellationToken ct){
         foreach(var group in c.ProactiveGroups.Distinct()){
             if(!c.Groups.Contains(group))continue;var scope="qq-group:"+group;
@@ -432,12 +492,6 @@ internal sealed class SocialEngine : IAsyncDisposable
             var card=memory.Snapshot(scope,now);var intent=card.Intents.FirstOrDefault();
             if(intent==null||card.LastInteraction is not {} at||now-at<TimeSpan.FromMinutes(c.IdleMinutes))continue;
             if(!memory.MarkIntentUsed(scope,intent.Id,now))continue;
-            if(Cooperation.Enabled&&Cooperation.DialogueAgent!="qpet"){
-                var dispatch=await Cooperation.SubmitProactiveAsync(new("group",group,qq.ConnectedAccount),IntentionText(intent),ct);
-                modelStatus=dispatch.Status;
-                if(dispatch.Accepted)lock(meta){delivery.LastGroupShare[scope]=now;Save("delivery.json",delivery);}
-                return;
-            }
             var line=IntentionText(intent);
             if(c.ModelEnabled){
                 var m=new Incoming(scope,"intent-"+intent.Id,"Q-PET",intent.Text,false,false,false,false,null,now);

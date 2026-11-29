@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -30,6 +31,49 @@ def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
+
+
+def diagnostic_excerpt(directory: Path, private: dict, model_key: str) -> list[str]:
+    """Only expose bounded exception/frame lines from this generated fixture.
+
+    MaiBot writes generated WebUI credentials during first start. Never publish
+    complete logs, configuration, prompts or arbitrary stdout in CI diagnostics.
+    """
+    hidden = {model_key}
+
+    def collect(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if re.search(r"key|token|password|secret", key, re.I) and isinstance(item, str) and item:
+                    hidden.add(item)
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    collect(private)
+    sensitive = re.compile(r"token|password|secret|api.?key|authorization|credential|密码|口令|令牌", re.I)
+    relevant = re.compile(r"Traceback|^\s*File .+, line \d+|\b\w*(?:Error|Exception):|qpet\.cooperation-bridge.*(?:失败|failed|error)", re.I)
+    result = []
+    for name in ("init.log", "host-loader.log", "maibot.log"):
+        path = directory / name
+        if not path.is_file():
+            continue
+        # Read a bounded suffix, including when an upstream failure loops.
+        with path.open("rb") as handle:
+            handle.seek(max(0, path.stat().st_size - 128 * 1024))
+            lines = handle.read(128 * 1024).decode("utf-8", errors="replace").splitlines()
+        selected = []
+        for line in lines:
+            line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line)
+            if sensitive.search(line) or not relevant.search(line):
+                continue
+            for item in hidden:
+                line = line.replace(item, "<redacted>")
+            line = line.replace(str(directory), "<private-smoke>")
+            selected.append(line[:1000])
+        result.extend(name + ": " + line for line in selected[-12:])
+    return result[-30:]
 
 def run(python: Path, keep=False, load_only=False):
     inspected = subprocess.run([str(python), '-c', "import importlib.metadata,json,pathlib; d=importlib.metadata.distribution('maibot'); u=json.loads(d.read_text('direct_url.json') or '{}'); dashboard=importlib.metadata.distribution('maibot-dashboard'); print(json.dumps({'version':d.version,'localWheel':u.get('url','').startswith('file:') and u.get('url','').endswith('.whl'),'sdk':importlib.metadata.version('maibot-plugin-sdk'),'dashboard':dashboard.version}))"], capture_output=True, timeout=20)
@@ -104,11 +148,23 @@ def run(python: Path, keep=False, load_only=False):
             names=[t.get('function',{}).get('name') for t in body.get('tools',[])]
             messages=body.get('messages',[])
             has_tool_result=any(m.get('role')=='tool' and TOOL_RESULT in str(m.get('content','')) for m in messages)
-            calls.append({'tools':names,'toolResult':has_tool_result,'stream':body.get('stream',False),'model':body.get('model'),
+            lookup_loaded='qpet_lookup' in names
+            for candidate in messages:
+                if candidate.get('role') != 'tool': continue
+                try: result=json.loads(candidate.get('content',''))
+                except (TypeError,ValueError): continue
+                if isinstance(result,dict) and result.get('status')=='loaded' and 'qpet_lookup' in result.get('matched_tool_names',[]):
+                    lookup_loaded=True
+            calls.append({'tools':names,'toolResult':has_tool_result,'lookupLoaded':lookup_loaded,'stream':body.get('stream',False),'model':body.get('model'),
                           'persona':any('蓝发鲸尾' in str(m.get('content','')) for m in messages if m.get('role')=='system')})
             functions=[]
-            if 'qpet_lookup' in names and not has_tool_result:
+            # The real pinned Host defers plugin tools. Its built-in tool_search
+            # loads their schema into tool-result context, not the top-level tools
+            # array. Follow that public discovery path before invoking the tool.
+            if lookup_loaded and not has_tool_result:
                 functions=[{'id':'qpet_lookup_smoke','type':'function','function':{'name':'qpet_lookup','arguments':json.dumps({'query':'Q-PET integration check'})}}]
+            elif not has_tool_result and 'tool_search' in names:
+                functions=[{'id':'qpet_discovery_smoke','type':'function','function':{'name':'tool_search','arguments':json.dumps({'query':'qpet_lookup','limit':1})}}]
             elif 'reply' in names:
                 functions=[{'id':'qpet_reply_smoke','type':'function','function':{'name':'reply','arguments':json.dumps({'msg_id':MESSAGE_ID,'chat_anlyze':'The owner requested an integration check, and the configured Agent tool returned the successful fixture result.','reply_style':'简短表达','after_reply':'wait'},ensure_ascii=False)}}]
             reason='tool_calls' if functions else 'stop'
@@ -183,19 +239,37 @@ def run(python: Path, keep=False, load_only=False):
         if not tool_requests or not any(c['toolResult'] for c in calls): raise RuntimeError('Real MaiBot did not resume its Planner after the Q-PET/AstrBot tool result.')
         if not any(c['persona'] for c in calls): raise RuntimeError('Shared Q-PET persona did not reach the actual MaiBot prompt.')
         return {'ok':True,'runtime':'MaiBot 1.4.8 local wheel','sdk':'2.23.0','realHostGatewayAccepted':True,'scopedToolCallbacks':len(tool_requests),
+            'deferredToolDiscovery':any(c['lookupLoaded'] and 'qpet_lookup' not in c['tools'] for c in calls),
             'modelRequests':len(calls),'fullModelId':MODEL,'sharedPersona':True,'actualDuplexGatewayReply':True,'qqStarted':False,'realProviderCalled':False,
             **({'privateInstance':str(directory)} if keep else {})}
     except Exception:
-        keep=True; print('Runtime smoke failed; private diagnostics retained at '+str(directory),file=sys.stderr); raise
+        keep=True
+        if log: log.flush()
+        print(json.dumps({'smokeDiagnostics':{'exceptionFrames':diagnostic_excerpt(directory,private,model_key),
+            'lastModelRequests':calls[-8:],'boundScopes':len(bindings),'toolCallbacks':len(tool_requests),'deliveries':len(deliveries),
+            'fixtureErrors':sorted(set(errors))}},ensure_ascii=False),file=sys.stderr)
+        print('Runtime smoke failed; private diagnostics retained at '+str(directory),file=sys.stderr)
+        raise
     finally:
         if process and process.poll() is None:
-            if os.name!='nt': os.killpg(process.pid,signal.SIGTERM)
-            else: process.terminate()
-            try: process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                if os.name!='nt': os.killpg(process.pid,signal.SIGKILL)
-                else: process.kill()
-                process.wait(timeout=5)
+            try:
+                # Use the actual Host control protocol first, allowing the worker
+                # and SDK runner to close their databases and listeners.
+                subprocess.run([str(python),'-m','src.cli.tool','host','shutdown','--directory',str(instance)],
+                    cwd=instance,env=env,capture_output=True,timeout=15,check=False)
+                process.wait(timeout=10)
+            except (OSError,subprocess.TimeoutExpired):
+                if process.poll() is None:
+                    if os.name!='nt': os.killpg(process.pid,signal.SIGTERM)
+                    else:
+                        # Only this smoke's owned process tree is eligible. Never
+                        # match a global Python/MaiBot process name.
+                        subprocess.run(['taskkill','/PID',str(process.pid),'/T','/F'],capture_output=True,timeout=15,check=False)
+                    try: process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        if os.name!='nt': os.killpg(process.pid,signal.SIGKILL)
+                        else: process.kill()
+                        process.wait(timeout=5)
         if log: log.close()
         if server: server.shutdown(); server.server_close()
         if not keep: shutil.rmtree(directory)
