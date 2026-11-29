@@ -43,21 +43,14 @@ test('resolution-adaptive avatar size ranges',()=>{
     assert.ok(heightOf(result.maxWidth)<=display.height/4);
   }
 });
-test('high-DPI displays keep the same physical range as their resolution',()=>{
-  // 2560 × 1600 at 150%: Electron reports 1707 × 1067 DIP. Physical range stays 217–369; DIP range is that divided by 1.5.
+test('ranges follow the display resolution in DIP regardless of Windows scaling',()=>{
+  // 2560 × 1600 at 150%: Electron reports 1707 × 1067 DIP. Range is 145–245 DIP = 217.5–367.5 physical px.
   const dip={x:0,y:0,width:1707,height:1067},r=limits(dip,1.5);
-  // The quarter-height cap (266 DIP) binds before the target max, so 245 DIP (=368 physical px) is the ceiling.
   assert.deepEqual([r.minWidth,r.maxWidth],[145,245]);
-  assert.ok(r.minWidth*1.5>=217&&r.minWidth*1.5<=218);
-  assert.ok(r.maxWidth*1.5>=367);
-  // 4K at 200% reports 1920 × 1080 DIP: range must follow 4K, not 1080p.
-  const uhd=limits({x:0,y:0,width:1920,height:1080},2);
-  assert.deepEqual([uhd.minWidth,uhd.maxWidth],[147,249]);
-  assert.ok(uhd.minWidth*2>=293&&uhd.maxWidth*2>=498);
+  assert.ok(r.minWidth*1.5>=217&&r.maxWidth*1.5>=367);
+  assert.deepEqual(limits(dip),r,'scaleFactor no longer changes the DIP range');
   // Quarter-screen cap still binds in DIP.
   assert.ok(heightOf(r.maxWidth)<=dip.height/4);
-  // Without a factor the earlier behaviour is unchanged.
-  assert.deepEqual([limits(primary).minWidth,limits(primary).maxWidth],[146,249]);
 });
 test('all card corners stay on-screen independently of a small avatar at every display edge',()=>{
   for(const display of [primary,left,{x:1920,y:180,width:1360,height:768}]){

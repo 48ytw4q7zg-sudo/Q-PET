@@ -8,14 +8,12 @@ const BASE_HEIGHT = 1600;
 const BASE_MIN_WIDTH = 217;
 const BASE_MAX_WIDTH = 1000;
 
-// 按当前显示器的物理分辨率缩放目标范围，使 217～369 在任何 DPI 下对应相同的物理尺寸。
-// displayBounds 为 Electron DIP 坐标；scaleFactor 为该显示器的 Windows 缩放（1.5 即 150%）。
-function limits(displayBounds, scaleFactor = 1) {
-  const factor = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
-  const physicalWidth = displayBounds.width * factor, physicalHeight = displayBounds.height * factor;
-  const scale = Math.min(physicalWidth / BASE_WIDTH, physicalHeight / BASE_HEIGHT);
-  const targetMin = Math.round(Math.round(BASE_MIN_WIDTH * scale) / factor);
-  const targetMax = Math.round(Math.round(BASE_MAX_WIDTH * scale) / factor);
+// 按当前显示器的分辨率缩放目标范围。目标以 DIP 表示：2560 × 1600 下为 217～369 DIP，
+// 物理像素随 Windows 缩放变化（150% 时即 325.5～553.5）。四分之一上限仍以 DIP 计算。
+function limits(displayBounds) {
+  const scale = Math.min(displayBounds.width / BASE_WIDTH, displayBounds.height / BASE_HEIGHT);
+  const targetMin = Math.round(BASE_MIN_WIDTH * scale);
+  const targetMax = Math.round(BASE_MAX_WIDTH * scale);
   const screenMax = Math.max(1, Math.floor(Math.min(displayBounds.width / 4, Math.floor(displayBounds.height / 4) * 12 / 13)));
   const maxWidth = Math.min(targetMax, screenMax);
   const minWidth = Math.min(targetMin, maxWidth);

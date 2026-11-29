@@ -210,10 +210,12 @@ let windowState={width:240,pinned:true},pointer=null;
 function showMenu(open){petMenu.hidden=!open;avatar.setAttribute('aria-expanded',String(open));
   document.body.classList.toggle('menu-open',open);if(open)$('textBtn').focus({preventScroll:true});}
 function hostState(s){if(!s)return;windowState=s;setPinnedUI(s.pinned,false);const slider=$('petWidth');
-  // 滑块按物理像素显示，使 217～369 在任何 Windows 缩放下一致；发送给主进程时换算回 DIP。
-  const f=Number.isFinite(s.scaleFactor)&&s.scaleFactor>0?s.scaleFactor:1,px=v=>Math.round(v*f);
-  slider.min=px(s.minWidth);slider.max=px(s.maxWidth);slider.value=px(s.width);$('widthLabel').textContent=px(s.width)+' / '+px(s.maxWidth);
-  slider.title='角色大小按物理像素显示（当前显示器缩放 '+Math.round(f*100)+'%）；角色宽度和高度均不超过屏幕的四分之一';
+  // 滑块显示 1～100 档，线性映射到当前显示器的 DIP 范围；主进程仍以 DIP 计算。
+  const level=(s.width-s.minWidth)/(s.maxWidth-s.minWidth)*99+1;
+  slider.min=1;slider.max=100;slider.step=1;slider.value=Math.round(level);
+  const f=Number.isFinite(s.scaleFactor)&&s.scaleFactor>0?s.scaleFactor:1;
+  $('widthLabel').textContent=slider.value+' 档 · '+Math.round(s.width*f)+' 像素';
+  slider.title='角色大小 1～100 档；当前显示器范围 '+s.minWidth+'～'+s.maxWidth+' 逻辑像素（'+Math.round(s.minWidth*f)+'～'+Math.round(s.maxWidth*f)+' 物理像素）；宽度和高度均不超过屏幕的四分之一';
   const style=document.documentElement.style;
   for(const [key,v] of Object.entries({avatarX:s.avatarLeft,avatarY:s.avatarTop,avatarW:s.width,avatarH:Math.round(s.width*13/12),cardX:s.cardLeft,cardY:s.cardTop,cardW:s.cardWidth})){
     if(Number.isFinite(v))style.setProperty('--'+key,v+'px');}
@@ -239,7 +241,7 @@ for(const [el,mode] of [[avatar,'move'],[$('resizeGrip'),'resize']]){
 avatar.addEventListener('contextmenu',e=>{e.preventDefault();showMenu(true);});
 avatar.addEventListener('keydown',e=>{if(['Enter',' ','ContextMenu'].includes(e.key)){e.preventDefault();showMenu(true);}});
 avatar.addEventListener('wheel',e=>{e.preventDefault();hostApi().setSize?.(Math.round(windowState.width*(e.deltaY<0?1.08:1/1.08)));},{passive:false});
-$('petWidth').addEventListener('input',e=>{const f=Number.isFinite(windowState?.scaleFactor)&&windowState.scaleFactor>0?windowState.scaleFactor:1;hostApi().setSize?.(Math.round(Number(e.target.value)/f));});
+$('petWidth').addEventListener('input',e=>{const s=windowState;if(!s||!(s.maxWidth>s.minWidth))return;hostApi().setSize?.(Math.round(s.minWidth+(Number(e.target.value)-1)/99*(s.maxWidth-s.minWidth)));});
 $('menuPin').addEventListener('click',()=>setPinnedUI(!state.pinned));
 $('menuSettings').addEventListener('click',()=>{showMenu(false);hostApi().openSettings?.();});
 $('menuPat').addEventListener('click',async()=>{showMenu(false);const r=await postJson('/api/action',{action:'pat'});if(r.ok)applySnapshot(r.data);});

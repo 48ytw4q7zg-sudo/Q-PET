@@ -50,14 +50,14 @@ async function verify(win){
   const display=screen.getDisplayMatching(win.getBounds()),area=display.bounds,{minWidth,maxWidth}=geometry.limits(area,display.scaleFactor);
   assert.equal(state.minWidth,minWidth);assert.equal(state.maxWidth,maxWidth);assert.equal(state.scaleFactor,display.scaleFactor);
   const f=display.scaleFactor,slider=await js("(()=>{const s=document.querySelector('#petWidth');return {min:Number(s.min),max:Number(s.max),value:Number(s.value),label:document.querySelector('#widthLabel').textContent}})()");
-  assert.equal(slider.min,Math.round(minWidth*f));assert.equal(slider.max,Math.round(maxWidth*f));
+  assert.deepEqual([slider.min,slider.max],[1,100]);
   const live=await js("window.qPetDesktop.getWindowState()");await wait(100);
-  assert.equal(slider.value,Math.round(live.width*f));assert.equal(slider.label,Math.round(live.width*f)+' / '+Math.round(maxWidth*f));
-  // Slider input carries physical pixels; the renderer converts to DIP before sending to the main process.
-  await js("(()=>{const s=document.querySelector('#petWidth');s.value=s.min;s.dispatchEvent(new Event('input',{bubbles:true}));})()");await wait(250);
-  assert.equal((await measure()).avatar.w,minWidth);assert.equal(await js("document.querySelector('#widthLabel').textContent"),Math.round(minWidth*f)+' / '+Math.round(maxWidth*f));
-  await js("(()=>{const s=document.querySelector('#petWidth');s.value=s.max;s.dispatchEvent(new Event('input',{bubbles:true}));})()");await wait(250);
-  assert.equal((await measure()).avatar.w,maxWidth);
+  assert.equal(slider.value,Math.round((live.width-minWidth)/(maxWidth-minWidth)*99+1));assert.equal(slider.label,slider.value+' 档 · '+Math.round(live.width*f)+' 像素');
+  // Slider level 1 → minWidth, level 100 → maxWidth (DIP).
+  await js("(()=>{const s=document.querySelector('#petWidth');s.value=1;s.dispatchEvent(new Event('input',{bubbles:true}));})()");await wait(250);
+  assert.equal((await measure()).avatar.w,minWidth);assert.equal(await js("document.querySelector('#widthLabel').textContent"),'1 档 · '+Math.round(minWidth*f)+' 像素');
+  await js("(()=>{const s=document.querySelector('#petWidth');s.value=100;s.dispatchEvent(new Event('input',{bubbles:true}));})()");await wait(250);
+  assert.equal((await measure()).avatar.w,maxWidth);assert.equal(await js("document.querySelector('#widthLabel').textContent"),'100 档 · '+Math.round(maxWidth*f)+' 像素');
   const bounded=Math.max(minWidth,Math.min(maxWidth,320));
   assert.equal((await measure()).avatar.w,bounded);
   await js("window.qPetDesktop.setSize(3840)");await wait(120);
