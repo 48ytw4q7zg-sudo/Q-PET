@@ -140,7 +140,7 @@ internal sealed class QqBridge : IAsyncDisposable
             var ct=lifetime.Token;
             // Receive must keep draining action ACKs even while model calls are outstanding.
             var inbox=Channel.CreateBounded<Incoming>(new BoundedChannelOptions(256){SingleReader=true,SingleWriter=true,FullMode=BoundedChannelFullMode.DropOldest});
-            Task? consumer=null;bool connected=false;
+            Task? consumer=null;bool connected=false,handshakeTimedOut=false;
             try{
                 if(!retrying||lastGateway!=cfg.Gateway)status="正在连接";
                 lastGateway=cfg.Gateway;
@@ -153,7 +153,9 @@ internal sealed class QqBridge : IAsyncDisposable
                 ws.Options.CollectHttpResponseDetails=true;
                 ws.Options.KeepAliveInterval=TimeSpan.FromSeconds(20);
                 ws.Options.KeepAliveTimeout=TimeSpan.FromSeconds(10);
-                using(var handshake=CancellationTokenSource.CreateLinkedTokenSource(ct)){handshake.CancelAfter(5000);await ws.ConnectAsync(new Uri(cfg.Gateway),http,handshake.Token);}
+                using(var handshake=CancellationTokenSource.CreateLinkedTokenSource(ct)){handshake.CancelAfter(5000);
+                    try{await ws.ConnectAsync(new Uri(cfg.Gateway),http,handshake.Token);}
+                    catch when(handshake.IsCancellationRequested&&!ct.IsCancellationRequested){handshakeTimedOut=true;throw;}}
                 connected=true;retrying=false;protocolReady=false;accountHealthy=true;
                 socket=ws;status="WebSocket 已握手，等待 OneBot v11 事件确认";
                 lock(gate){pending.Clear();accepting=true;}
@@ -185,8 +187,9 @@ internal sealed class QqBridge : IAsyncDisposable
                 else if(!retrying){status="网关连接已结束；等待重连";retrying=true;}
             }catch(OperationCanceledException)when(ct.IsCancellationRequested){
                 status=stop.IsCancellationRequested?"QQ 网关已停止":settings().QqEnabled?"正在重新连接":"已关闭";retrying=false;
-            }catch(Exception e) when(e is WebSocketException or HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ArgumentException){
-                status=ConnectionFailure(e,ws.HttpStatusCode,connected);retrying=true;
+            }catch(Exception e) when(e is WebSocketException or HttpRequestException or IOException or InvalidDataException or OperationCanceledException or InvalidOperationException or ArgumentException){
+                // A handshake that hit our own five-second limit is a timeout even if the platform surfaces it as a socket error.
+                status=!connected&&handshakeTimedOut?"网关握手超时，请检查正向 WebSocket 服务与端口；等待重连":ConnectionFailure(e,ws.HttpStatusCode,connected);retrying=true;
             }
             finally{
                 protocolReady=false;socket=null;current=null;
