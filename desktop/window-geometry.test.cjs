@@ -20,7 +20,7 @@ test('opening the drawer and receiving tasks do not move or resize the saved cha
 test('scaling preserves the centre and clamps only the supported width',()=>{
   const a={x:700,y:300,width:240,pinned:true},b=resize(a,160,primary);
   assert.equal(a.x+a.width/2,b.x+b.width/2);assert.equal(b.width,160);
-  assert.equal(resize(a,1,primary).width,64);assert.equal(resize(a,5000,primary).width,249);assert.equal(resize(a,NaN,primary),a);
+  assert.equal(resize(a,1,primary).width,limits(primary).minWidth);assert.equal(resize(a,5000,primary).width,249);assert.equal(resize(a,NaN,primary),a);
 });
 test('fourth-screen cap applies to slider endpoints and legacy saved sizes on portrait, landscape and mixed-DPI work areas',()=>{
   for(const area of [primary,{x:-1200,y:0,width:960,height:1600},{x:1920,y:-400,width:1536,height:824},{x:0,y:0,width:320,height:240}]){
@@ -30,6 +30,17 @@ test('fourth-screen cap applies to slider endpoints and legacy saved sizes on po
       assert.ok(pet.width<=area.width/4&&heightOf(pet.width)<=area.height/4);
     }
     assert.ok(maxWidth<=area.width/4&&heightOf(maxWidth)<=area.height/4);assert.ok(minWidth<=maxWidth);
+  }
+});
+test('resolution-adaptive avatar size ranges',()=>{
+  const cases=[
+    {width:1920,height:1080,min:146,max:249},{width:2560,height:1600,min:217,max:369},
+    {width:2560,height:1440,min:195,max:332},{width:3840,height:2160,min:293,max:498},{width:5120,height:2880,min:391,max:664}];
+  for(const item of cases){
+    const display={x:0,y:0,width:item.width,height:item.height},result=limits(display);
+    assert.equal(result.minWidth,item.min);assert.equal(result.maxWidth,item.max);
+    assert.ok(result.minWidth<=result.maxWidth);assert.ok(result.maxWidth<=display.width/4);
+    assert.ok(heightOf(result.maxWidth)<=display.height/4);
   }
 });
 test('all card corners stay on-screen independently of a small avatar at every display edge',()=>{

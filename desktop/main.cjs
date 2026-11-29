@@ -39,15 +39,17 @@ async function start(){
   const stateFile=path.join(local,'desktop-window.json');
   const displays=()=>screen.getAllDisplays().map(d=>d.bounds);
   const workAreas=()=>screen.getAllDisplays().map(d=>d.workArea);
+  const displayBounds=()=>screen.getAllDisplays().map(d=>d.bounds);
   let saved;
   try{saved=JSON.parse(fs.readFileSync(stateFile,'utf8'));}catch(error){if(error.code!=='ENOENT' && !(error instanceof SyntaxError))throw error;}
-  let avatar=geometry.restore(saved,screen.getPrimaryDisplay().workArea,displays(),workAreas());
+  const primaryDisplay=screen.getPrimaryDisplay();
+  let avatar=geometry.restore(saved,primaryDisplay.workArea,displays(),workAreas(),displayBounds(),primaryDisplay.bounds);
   let expanded=false,drawerMode='chat',taskCount=0,pointer=null,persistTimer;
   const displayFor=a=>screen.getDisplayMatching({x:a.x,y:a.y,width:a.width,height:geometry.heightOf(a.width)});
-  const fitAvatar=a=>({...a,width:geometry.widthOf(a.width,displayFor(a).workArea)});
+  const fitAvatar=a=>({...a,width:geometry.widthOf(a.width,displayFor(a).bounds)});
   avatar=fitAvatar(avatar);
   const measure=()=>geometry.layout(avatar,displayFor(avatar).bounds,expanded,taskCount);
-  const snapshot=()=>{const {bounds,...layout}=measure();return {...layout,...geometry.limits(displayFor(avatar).workArea),pinned:avatar.pinned,width:avatar.width,expanded,drawerMode};};
+  const snapshot=()=>{const {bounds,...layout}=measure();return {...layout,...geometry.limits(displayFor(avatar).bounds),pinned:avatar.pinned,width:avatar.width,expanded,drawerMode};};
   const persist=()=>{clearTimeout(persistTimer);const temp=stateFile+'.'+process.pid+'.tmp';fs.writeFileSync(temp,JSON.stringify(avatar));fs.renameSync(temp,stateFile);};
   const changed=()=>{const bounds=measure().bounds,current=win.getBounds();if(Object.keys(bounds).some(k=>current[k]!==bounds[k]))win.setBounds(bounds);
     win.webContents.send('qpet:window-state',snapshot());};
@@ -58,7 +60,7 @@ async function start(){
     webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,nodeIntegration:false,contextIsolation:true,webSecurity:true,backgroundThrottling:true}});
   applyPin();win.on('show',applyPin);win.on('restore',applyPin);
   const restoreBounds=()=>{avatar=geometry.reachable(fitAvatar(geometry.reachable(avatar,displays())),displays());changed();persist();};
-  screen.on('display-removed',restoreBounds);screen.on('display-metrics-changed',restoreBounds);
+  screen.on('display-added',restoreBounds);screen.on('display-removed',restoreBounds);screen.on('display-metrics-changed',restoreBounds);
   app.on('before-quit',persist);
   session.defaultSession.setPermissionRequestHandler((_wc,_type,done)=>done(false));
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
@@ -97,12 +99,13 @@ async function start(){
   const setPin=value=>{avatar={...avatar,pinned:value};applyPin();changed();persist();updateTray();};
   ipcMain.on('qpet:pinned',(e,v)=>{if(originOk(e)&&typeof v==='boolean')setPin(v);});
   ipcMain.on('qpet:task-count',(e,v)=>{if(originOk(e)&&Number.isInteger(v)&&v>=0&&v<=3&&v!==taskCount){taskCount=v;changed();}});
-  ipcMain.on('qpet:size',(e,v)=>{if(!originOk(e)||!Number.isFinite(v))return;avatar=geometry.reachable(geometry.resize(avatar,v,displayFor(avatar).workArea),displays());changed();
+  ipcMain.on('qpet:size',(e,v)=>{if(!originOk(e)||!Number.isFinite(v))return;avatar=geometry.reachable(geometry.resize(avatar,v,displayFor(avatar).bounds),displays());changed();
     clearTimeout(persistTimer);persistTimer=setTimeout(persist,180);});
   ipcMain.on('qpet:pointer-start',(e,mode)=>{if(originOk(e)&&['move','resize'].includes(mode))pointer={mode,start:screen.getCursorScreenPoint(),avatar};});
   const updatePointer=()=>{if(!pointer)return;const p=screen.getCursorScreenPoint(),dx=p.x-pointer.start.x,dy=p.y-pointer.start.y;
     const a=pointer.avatar;if(pointer.mode==='move')avatar=fitAvatar({...a,x:a.x+dx,y:a.y+dy});
-    else avatar={...a,width:geometry.widthOf(a.width+(Math.abs(dx)>Math.abs(dy)*12/13?dx:dy*12/13),displayFor(a).workArea)};
+    else {const display=displayFor(a),delta=Math.abs(dx)>Math.abs(dy)*12/13?dx:dy*12/13;
+    avatar={...a,width:geometry.widthOf(a.width+delta,display.bounds)};}
     changed();};
   ipcMain.on('qpet:pointer-update',e=>{if(originOk(e))updatePointer();});
   ipcMain.on('qpet:pointer-end',e=>{if(!originOk(e)||!pointer)return;pointer=null;avatar=geometry.reachable(fitAvatar(avatar),displays());changed();persist();});
@@ -111,7 +114,8 @@ async function start(){
   tray=new Tray(icon);tray.setToolTip('Q-PET');
   const updateTray=()=>tray.setContextMenu(Menu.buildFromTemplate([{label:'显示桌宠',click:()=>win.showInactive()},
     {label:'保持置顶',type:'checkbox',checked:avatar.pinned,click:i=>setPin(i.checked)},{label:'伙伴、记忆与启动设置',click:()=>void showSettings().catch(()=>{})},
-    {label:'恢复默认大小与位置',click:()=>{avatar=geometry.restore({pinned:avatar.pinned},screen.getPrimaryDisplay().workArea,displays());changed();persist();win.showInactive();}},
+    {label:'恢复默认大小与位置',click:()=>{const primaryDisplay=screen.getPrimaryDisplay();
+    avatar=geometry.restore({pinned:avatar.pinned},primaryDisplay.workArea,displays(),workAreas(),displayBounds(),primaryDisplay.bounds);changed();persist();win.showInactive();}},
     {label:'隐藏',click:()=>win.hide()},{type:'separator'},{label:'退出桌宠',click:()=>app.quit()}]));
   updateTray();
   tray.on('click',()=>win.showInactive());

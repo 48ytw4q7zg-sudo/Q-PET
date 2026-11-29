@@ -1,6 +1,7 @@
 'use strict';
 const {app,screen,BrowserWindow}=require('electron');
 const path=require('node:path'),fs=require('node:fs'),assert=require('node:assert/strict');
+const geometry=require('./desktop/window-geometry.cjs');
 const base=process.env.QPET_UI_TEST_OUTPUT, wait=ms=>new Promise(r=>setTimeout(r,ms));
 function write(name,value){fs.writeFileSync(path.join(base,name),typeof value==='string'?value:JSON.stringify(value,null,2));}
 async function canvasFallback(){
@@ -33,7 +34,8 @@ async function verify(win){
   const first=await measure(),native=win.getContentBounds();
   assert.equal(first.cards.length,3);assert.ok(first.w>=420);assert.ok(first.w===native.width&&first.h===native.height);
   assert.ok(first.cards.every(c=>c.box.x>=0&&c.box.right<=first.w&&c.box.y>=0&&c.box.bottom<=first.h));
-  assert.equal(first.avatar.w,120);assert.ok(first.cards.some(c=>c.marquee));assert.ok(first.menuHidden);
+  const initialState=await js("window.qPetDesktop.getWindowState()");
+  assert.equal(first.avatar.w,initialState.width);assert.ok(first.avatar.w>=initialState.minWidth);assert.ok(first.cards.some(c=>c.marquee));assert.ok(first.menuHidden);
   const ticker=()=>js("getComputedStyle(document.querySelector('.task-activity.moving .ticker-text')).transform");
   const png=await win.webContents.capturePage();fs.writeFileSync(path.join(base,'tasks-demo.png'),png.toPNG());
   const before=await ticker();await wait(5200);const after=await ticker();assert.notEqual(before,after);
@@ -45,16 +47,17 @@ async function verify(win){
   await js("document.querySelector('#closeTasks').click()");await wait(120);
   const oldBounds=win.getBounds(),state=await js("window.qPetDesktop.getWindowState()");
   await js("window.qPetDesktop.setSize(320)");await wait(250);
-  const area=screen.getDisplayMatching(win.getBounds()).workArea,maximum=Math.floor(Math.min(area.width/4,Math.floor(area.height/4)*12/13));
-  assert.equal(state.maxWidth,maximum);const bounded=Math.min(maximum,320);
+  const area=screen.getDisplayMatching(win.getBounds()).bounds,{minWidth,maxWidth}=geometry.limits(area);
+  assert.equal(state.minWidth,minWidth);assert.equal(state.maxWidth,maxWidth);
+  const bounded=Math.max(minWidth,Math.min(maxWidth,320));
   assert.equal((await measure()).avatar.w,bounded);
   await js("window.qPetDesktop.setSize(3840)");await wait(120);
-  const largest=(await measure()).avatar;assert.equal(largest.w,maximum);assert.ok(largest.w<=area.width/4&&largest.h<=area.height/4);
+  const largest=(await measure()).avatar;assert.equal(largest.w,maxWidth);assert.ok(largest.w<=area.width/4&&largest.h<=area.height/4);
   const realCursor=screen.getCursorScreenPoint.bind(screen);let point={x:500,y:450};screen.getCursorScreenPoint=()=>point;
   await js("window.qPetDesktop.startPointer('move')");await wait(50);point={x:344,y:400};
   await js("window.qPetDesktop.updatePointer();window.qPetDesktop.endPointer()");await wait(180);screen.getCursorScreenPoint=realCursor;
   const moved=win.getBounds(),saved=JSON.parse(fs.readFileSync(path.join(process.env.LOCALAPPDATA,'Q-PET','desktop-window.json'),'utf8'));
-  assert.ok(moved.x!==oldBounds.x||moved.y!==oldBounds.y);assert.equal(saved.width,maximum);assert.equal(saved.pinned,true);assert.ok(win.isAlwaysOnTop());
+  assert.ok(moved.x!==oldBounds.x||moved.y!==oldBounds.y);assert.equal(saved.width,maxWidth);assert.equal(saved.pinned,true);assert.ok(win.isAlwaysOnTop());
   const bulk=Array.from({length:54},(_,i)=>JSON.stringify({sessionId:'bulk-'+i,agent:'studio',title:'队列任务 '+i,phase:'working',timestamp:new Date().toISOString()}));
   fs.writeFileSync(path.join(process.env.Q_PET_ACTIVITY_DIR,'bulk.jsonl'),bulk.join('\n')+'\n');
   const panel=new BrowserWindow({show:false,webPreferences:{sandbox:true,nodeIntegration:false,contextIsolation:true,backgroundThrottling:false}});

@@ -1,18 +1,33 @@
 'use strict';
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const heightOf = width => Math.round(width * 13 / 12);
-function limits(workArea){
-  const maxWidth=Math.max(1,Math.floor(Math.min(workArea.width/4,Math.floor(workArea.height/4)*12/13)));
-  return {minWidth:Math.min(64,maxWidth),maxWidth};
+
+// 2560 × 1600 为角色大小的基准分辨率
+const BASE_WIDTH = 2560;
+const BASE_HEIGHT = 1600;
+const BASE_MIN_WIDTH = 217;
+const BASE_MAX_WIDTH = 1000;
+
+// 按当前显示器完整分辨率缩放目标范围，并保留屏幕四分之一的安全上限。
+function limits(displayBounds) {
+  const scale = Math.min(displayBounds.width / BASE_WIDTH, displayBounds.height / BASE_HEIGHT);
+  const targetMin = Math.round(BASE_MIN_WIDTH * scale);
+  const targetMax = Math.round(BASE_MAX_WIDTH * scale);
+  const screenMax = Math.max(1, Math.floor(Math.min(displayBounds.width / 4, Math.floor(displayBounds.height / 4) * 12 / 13)));
+  const maxWidth = Math.min(targetMax, screenMax);
+  const minWidth = Math.min(targetMin, maxWidth);
+  return {minWidth, maxWidth};
 }
-function widthOf(width,workArea){
-  const {minWidth,maxWidth}=limits(workArea);return clamp(Math.round(width),minWidth,maxWidth);
+function widthOf(width, displayBounds) {
+  const {minWidth, maxWidth} = limits(displayBounds);
+  return clamp(Math.round(width), minWidth, maxWidth);
 }
 
-function restore(saved, primary, displays,workAreas=displays) {
-  const raw=Number.isFinite(saved?.width)?saved.width:240;
-  const area=workAreas.find(d=>Number.isFinite(saved?.x)&&Number.isFinite(saved?.y)&&saved.x>=d.x&&saved.x<d.x+d.width&&saved.y>=d.y&&saved.y<d.y+d.height)||primary;
-  const width = widthOf(raw,area);
+function restore(saved, primary, displays, workAreas = displays, displayBounds = displays, primaryBounds = primary) {
+  const raw = Number.isFinite(saved?.width) ? saved.width : 240;
+  const areaIndex = workAreas.findIndex(d => Number.isFinite(saved?.x) && Number.isFinite(saved?.y) && saved.x >= d.x && saved.x < d.x + d.width && saved.y >= d.y && saved.y < d.y + d.height);
+  const bounds = areaIndex >= 0 ? displayBounds[areaIndex] : primaryBounds;
+  const width = widthOf(raw, bounds);
   const x = Number.isFinite(saved?.x) ? Math.round(saved.x) : primary.x + primary.width - width - 16;
   const y = Number.isFinite(saved?.y) ? Math.round(saved.y) : primary.y + primary.height - heightOf(width) - 16;
   const avatar = {x,y,width,pinned:saved?.pinned !== false};
@@ -42,9 +57,9 @@ function reachable(avatar, displays) {
   return targetDisplay&&placed.width<=targetDisplay.width&&height<=targetDisplay.height?{...placed,
     x:clamp(placed.x,targetDisplay.x,targetDisplay.x+targetDisplay.width-placed.width),y:clamp(placed.y,targetDisplay.y,targetDisplay.y+targetDisplay.height-height)}:placed;
 }
-function resize(avatar, requested, workArea) {
+function resize(avatar, requested, displayBounds) {
   if (!Number.isFinite(requested)) return avatar;
-  const width=widthOf(requested,workArea);
+  const width = widthOf(requested, displayBounds);
   return {...avatar,width,x:Math.round(avatar.x+(avatar.width-width)/2),y:Math.round(avatar.y+(heightOf(avatar.width)-heightOf(width))/2)};
 }
 function layout(avatar, display, expanded, taskCount) {

@@ -211,7 +211,7 @@ function showMenu(open){petMenu.hidden=!open;avatar.setAttribute('aria-expanded'
   document.body.classList.toggle('menu-open',open);if(open)$('textBtn').focus({preventScroll:true});}
 function hostState(s){if(!s)return;windowState=s;setPinnedUI(s.pinned,false);const slider=$('petWidth');
   slider.min=s.minWidth;slider.max=s.maxWidth;slider.value=s.width;$('widthLabel').textContent=s.width+' / '+s.maxWidth;
-  slider.title='当前屏幕的上限为 '+s.maxWidth+' 逻辑像素，角色宽和高各不超过可用屏幕的四分之一';
+  slider.title='当前显示器角色大小范围：'+s.minWidth+'～'+s.maxWidth+'；角色宽度和高度均不超过屏幕的四分之一';
   const style=document.documentElement.style;
   for(const [key,v] of Object.entries({avatarX:s.avatarLeft,avatarY:s.avatarTop,avatarW:s.width,avatarH:Math.round(s.width*13/12),cardX:s.cardLeft,cardY:s.cardTop,cardW:s.cardWidth})){
     if(Number.isFinite(v))style.setProperty('--'+key,v+'px');}
