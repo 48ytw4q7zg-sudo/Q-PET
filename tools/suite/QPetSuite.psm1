@@ -146,6 +146,9 @@ function Get-QPetSuiteDownload {
 
 function Expand-QPetSuiteZip {
     param([string]$Archive, [string]$Destination)
+    # Windows PowerShell 5.1 does not resolve ZipArchive/ZipArchiveMode from
+    # FileSystem's assembly reference until Compression is explicitly loaded.
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $base = [IO.Path]::GetFullPath($Destination).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     [void][IO.Directory]::CreateDirectory($base)

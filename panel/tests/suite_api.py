@@ -33,8 +33,19 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
            "Q_PET_SESSIONS_DIR": str(Path(temporary) / "sessions")}
 
     def cli(command):
-        return subprocess.run([args.dotnet, dll, command], env=env, capture_output=True,
-                              text=True, encoding="utf-8", timeout=30, check=True).stdout.strip()
+        # On Unix the long-lived --serve child inherits --url's standard handles.
+        # PIPE + communicate() would wait for that child's EOF even after --url
+        # has exited. Files let us wait for the CLI process alone on both OSes.
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+            result = subprocess.run([args.dotnet, dll, command], env=env,
+                                    stdout=output, stderr=errors, timeout=30)
+            output.seek(0)
+            errors.seek(0)
+            stdout = output.read().decode("utf-8")
+            stderr = errors.read().decode("utf-8")
+            if result.returncode:
+                raise subprocess.CalledProcessError(result.returncode, result.args, stdout, stderr)
+            return stdout.strip()
 
     try:
         origin = cli("--url").rstrip("/")

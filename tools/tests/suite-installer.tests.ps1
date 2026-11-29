@@ -45,8 +45,23 @@ try {
     Assert-Throws { Get-QPetSuiteDownload $cacheRoot 'https://github.com/fixture/fixture.zip' 'fixture.zip' 'bad-hash' } 'Missing checksums must fail before downloading.'
     Assert-Throws { Get-QPetSuiteDownload $cacheRoot 'https://github.com/fixture/fixture.zip' '../escape.zip' $hash } 'Download paths must be confined to the cache.'
 
-    # ZIP extraction must reject traversal on both POSIX and Windows path spellings.
+    # .NET Framework in Windows PowerShell 5.1 requires both assemblies. Exercise
+    # a valid ZIP first so a loader/API error cannot make every rejection test pass.
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $validArchive = Join-Path $testRoot 'normal.zip'
+    $zip = [IO.Compression.ZipFile]::Open($validArchive, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        [void]$zip.CreateEntry('nested/')
+        $entry = $zip.CreateEntry('nested/fixture.txt')
+        $writer = [IO.StreamWriter]::new($entry.Open())
+        try { $writer.Write('verified normal archive') } finally { $writer.Dispose() }
+    } finally { $zip.Dispose() }
+    $validTarget = Join-Path $testRoot 'normal archive output'
+    Expand-QPetSuiteZip $validArchive $validTarget
+    Assert-That ([IO.File]::ReadAllText((Join-Path $validTarget 'nested\fixture.txt')) -ceq 'verified normal archive') 'Normal ZIP files must extract successfully.'
+
+    # ZIP extraction must reject traversal on both POSIX and Windows path spellings.
     foreach ($name in @('../outside.txt', 'folder/../../outside.txt', 'C:/outside.txt')) {
         $archive = Join-Path $testRoot ([guid]::NewGuid().ToString('N') + '.zip')
         $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
