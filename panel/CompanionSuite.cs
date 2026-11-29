@@ -76,26 +76,31 @@ internal sealed class CompanionSuite(string dataDirectory)
         var qq = value?["qq"] as JsonObject;
         var model = value?["model"] as JsonObject;
         var ports = value?["ports"] as JsonObject;
+        var cooperation = value?["cooperation"] as JsonObject;
         string Text(JsonObject? obj, string key, string fallback = "") =>
             obj?[key] is JsonValue field && field.TryGetValue<string>(out var text) ? text : fallback;
         bool Flag(JsonObject? obj, string key) => obj?[key] is JsonValue field && field.TryGetValue<bool>(out var flag) && flag;
         int Number(JsonObject? obj, string key, int fallback) =>
             obj?[key] is JsonValue field && field.TryGetValue<int>(out var number) ? number : fallback;
-        string[] Groups(string key) => (qq?[key] as JsonArray)?.OfType<JsonValue>()
+        string[] Groups(JsonObject? obj, string key) => (obj?[key] as JsonArray)?.OfType<JsonValue>()
             .Select(v => v.TryGetValue<string>(out var text) ? text : "")
             .Where(v => v.Length > 0).ToArray() ?? [];
         return new
         {
             schemaVersion = 1,
             qq = new { enabled = Flag(qq, "enabled"), botQQ = Text(qq, "botQQ"), ownerQQ = Text(qq, "ownerQQ"),
-                qpetGroups = Groups("qpetGroups"), astrbotGroups = Groups("astrbotGroups"), maibotGroups = Groups("maibotGroups"),
+                qpetGroups = Groups(qq, "qpetGroups"), astrbotGroups = Groups(qq, "astrbotGroups"), maibotGroups = Groups(qq, "maibotGroups"),
                 qqPath = Text(qq, "qqPath") },
+            cooperation = new { enabled = Flag(cooperation, "enabled"), botQQ = Text(cooperation, "botQQ"),
+                ownerQQ = Text(cooperation, "ownerQQ"), groups = Groups(cooperation, "groups"),
+                astrbotAgentUrl = Text(cooperation, "astrbotAgentUrl"), hasBridgeToken = Text(cooperation, "bridgeToken").Length > 0 },
             model = new { enabled = Flag(model, "enabled"), baseUrl = Text(model, "baseUrl", "http://127.0.0.1:8317/v1"),
                 id = Text(model, "id", ""), maxTokens = Number(model, "maxTokens", 4096),
                 apiKeyConfigured = Text(model, "apiKey").Length > 0 },
             ports = new { llbotWeb = Number(ports, "llbotWeb", 3080), onebot = Number(ports, "onebot", 6700),
                 astrbotWeb = Number(ports, "astrbotWeb", 6185), astrbotWs = Number(ports, "astrbotWs", 6199),
-                maibotWeb = Number(ports, "maibotWeb", 8001) },
+                maibotWeb = Number(ports, "maibotWeb", 8001), qpetBridge = Number(ports, "qpetBridge", 17670),
+                maiBridge = Number(ports, "maiBridge", 17671) },
             onebotTokenConfigured = Text(value, "onebotToken").Length > 0
         };
     }

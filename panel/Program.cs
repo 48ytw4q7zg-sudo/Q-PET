@@ -7,6 +7,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using QPet.Social;
+using QPet.Integration;
 
 namespace QPet;
 
@@ -14,7 +15,7 @@ internal sealed record ProviderChoice(string Key);
 internal sealed record ModelChoice(string Model);
 internal static class Program
 {
-    private static readonly string DataDirectory = Path.GetFullPath(Environment.GetEnvironmentVariable("Q_PET_DATA_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Q-PET"));
+    private static readonly string DataDirectory = AppPaths.Data;
     private static readonly string AppDirectory = AppContext.BaseDirectory;
     private static readonly string BuildIdentity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(AppDirectory.ToUpperInvariant()))) + " ";
     private static readonly string PipeName = "QPet.Codex." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(DataDirectory.ToUpperInvariant())))[..20];
@@ -159,9 +160,10 @@ internal static class Program
             if (context.Connection.RemoteIpAddress is not { } remote || !IPAddress.IsLoopback(remote) || req.Host.Value != address)
             { context.Response.StatusCode = 403; return; }
             var origin = req.Headers.Origin.ToString(); var site = req.Headers["Sec-Fetch-Site"].ToString();
+            var internalBridge = req.Path.StartsWithSegments("/bridge/v1") && req.Headers["X-Q-Pet-Bridge"] == "companion";
             bool page = req.Path == "/" && req.Method == "GET";
-            if ((origin.Length > 0 && origin != "http://" + address) || (!page && site is "cross-site" or "same-site") ||
-               (req.Method == "POST" && (origin != "http://" + address || req.Headers["X-Q-Pet"] != "panel" || !req.HasJsonContentType())))
+            if (!internalBridge && ((origin.Length > 0 && origin != "http://" + address) || (!page && site is "cross-site" or "same-site") ||
+               (req.Method == "POST" && (origin != "http://" + address || req.Headers["X-Q-Pet"] != "panel" || !req.HasJsonContentType()))))
             { context.Response.StatusCode = 403; return; }
             Interlocked.Exchange(ref lastRequest, Stopwatch.GetTimestamp());
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
@@ -230,6 +232,7 @@ internal static class Program
         app.MapPost("/api/providers/clear",()=>Results.Json(service.Social.ClearProviders(),Json));
         app.MapPost("/api/providers/select",(ProviderChoice p)=>Results.Json(service.Social.SelectProvider(p.Key),Json));
         app.MapPost("/api/providers/test",async(ModelChoice m,CancellationToken ct)=>Results.Json(await service.Social.TestProviderAsync(m.Model,ct),Json));
+        new CooperationHost(new CompanionOrchestrator()).Map(app);
         app.MapGet("/api/startup",()=>Results.Json(LoginStartup.State(),Json));
         app.MapPost("/api/startup",async(HttpRequest req,CancellationToken ct)=>{
             using var doc=await JsonDocument.ParseAsync(req.Body,cancellationToken:ct);

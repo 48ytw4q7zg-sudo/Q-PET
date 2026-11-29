@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Root, [switch]$Plan, [switch]$SkipQPet, [switch]$NoStart)
+param([string]$Root, [string]$QPetHome, [ValidateSet('Vendor','Release')][string]$SourceMode = 'Release', [switch]$Plan, [switch]$SkipQPet, [switch]$NoStart)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Import-Module (Join-Path $PSScriptRoot 'suite\QPetSuite.psm1') -Force -DisableNameChecking
@@ -224,12 +224,12 @@ try {
     Write-QPetSuiteJson (Join-Path $Root 'state\install.json') $installation
     [Environment]::SetEnvironmentVariable('Q_PET_SUITE_ROOT', $Root, 'User')
     $env:Q_PET_SUITE_ROOT = $Root
-    $qpetData = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET'
+    $qpetData = if ([string]::IsNullOrWhiteSpace($QPetHome)) { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET' } else { [IO.Path]::GetFullPath($QPetHome) }
     Write-QPetSuiteJson (Join-Path $qpetData 'suite-location.json') @{ root = $Root }
     if (!$SkipQPet) {
         $qpetInstaller = Join-Path $PSScriptRoot 'Install-Codex.ps1'
         if (!(Test-Path -LiteralPath $qpetInstaller -PathType Leaf)) { throw 'Q-PET source is missing. Run the installer from a complete Q-PET checkout, or use -SkipQPet for component-only repair.' }
-        & $qpetInstaller -Standalone -Desktop -Agent proxy
+        & $qpetInstaller -Standalone -Desktop -Agent proxy -QPetHome $qpetData
     }
     Write-Host ''
     Write-Host 'The suite is installed. Open Q-PET > Integrated components to configure its QQ scopes and model.'

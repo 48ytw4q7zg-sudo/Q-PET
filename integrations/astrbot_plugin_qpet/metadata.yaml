@@ -1,0 +1,4 @@
+name: qpet_tools
+author: Q-PET contributors
+desc: Restricted Q-PET state and action tools for cooperative Agent runs
+version: 1.0.0

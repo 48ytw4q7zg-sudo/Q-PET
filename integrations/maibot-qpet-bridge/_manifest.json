@@ -1,0 +1,14 @@
+{
+  "manifest_version": 2,
+  "id": "qpet.cooperation-bridge",
+  "version": "1.0.0",
+  "name": "Q-PET 协作桥",
+  "description": "把 Q-PET 统一收发的 QQ 消息送入 MaiBot MessageGateway，并把生成结果交回 Q-PET。",
+  "author": {"name": "Q-PET contributors"},
+  "license": "GPL-3.0-or-later",
+  "plugin_type": "adapter",
+  "host_application": {"min_version": "1.4.0", "max_version": "1.4.99"},
+  "sdk": {"min_version": "2.23.0", "max_version": "2.99.99"},
+  "dependencies": [],
+  "capabilities": ["gateway.route_message", "gateway.update_state", "tool"]
+}

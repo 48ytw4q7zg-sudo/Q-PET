@@ -1,11 +1,11 @@
-﻿[CmdletBinding()]
-param([string]$CubismCore,[switch]$Desktop,[switch]$Standalone,[switch]$StartOnLogin,
+[CmdletBinding()]
+param([string]$CubismCore,[switch]$Desktop,[switch]$Standalone,[switch]$StartOnLogin,[string]$QPetHome,
       [ValidateSet('proxy','pi','codex')][string]$Agent)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
 $codex = if(!$Standalone){(Get-Command codex.cmd -ErrorAction Stop).Source}
-$data = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET'
+$data = if ([string]::IsNullOrWhiteSpace($QPetHome)) { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET' } else { [IO.Path]::GetFullPath($QPetHome) }
 $hadSocialSettings=Test-Path -LiteralPath (Join-Path $data 'social\settings.json')
 $restartDesktop=$null
 $desk=Join-Path $data 'desktop'

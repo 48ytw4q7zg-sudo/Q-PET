@@ -1,4 +1,9 @@
 # Windows 一体化安装：Q-PET + LLBot + AstrBot + MaiBot
+## 协作模式与统一目录
+
+本分支的 `Install-QPetSuite.cmd` 显式传入 `-Root "%~dp0.runtime\suite"`、`-QPetHome "%~dp0.runtime\qpet"` 和 `-SourceMode Vendor`。日常运行入口为 `Start-QPetSuite.cmd`，它设置相同的 `Q_PET_HOME`，把 Q-PET 本体、组件实例和主要数据集中到仓库内的 `.runtime`。Windows 登录启动由「统一组件」页管理 `Q-PET Suite.lnk`；单独 Q-PET 启动项在该模式下会被 retirement 逻辑清理，避免两个入口同时控制自启动。
+
+协作模式在 `deploy/suite.example.json` 的 `cooperation` 段配置，包含机器人 QQ、主人 QQ、协作群、桥接令牌和 AstrBot OpenAPI 凭据。实际启用前必须先在 AstrBot 设置中生成 OpenAPI Key 和专用配置，并在 MaiBot 安装 `integrations/maibot-qpet-bridge`、在 AstrBot 安装 `integrations/astrbot_plugin_qpet`。协作模式下禁用 AstrBot 的 `6199` 反向直连和 MaiBot OneBot 适配器的QQ 直连，QQ 最终发送只由 Q-PET 执行。文本与工具调用链路可以用 `tools/Test-QPetCooperation.ps1` 做本机接口验收；真实 QQ 登录与收发仍需在本人账号下完成。
 
 本指南从一台尚未准备开发环境的 **Windows x64** 电脑开始。软件准备、上游插件安装和基础配置由本仓库统一处理。你只需下载这一个仓库；首次还要完成自己的 QQ 客户端安装、LLBot 认证、QQ 登录和模型服务配置。本文不把历史电脑上的进程号、目录或登录状态当作新电脑已经具备的条件。
 

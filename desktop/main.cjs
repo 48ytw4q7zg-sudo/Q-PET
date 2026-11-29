@@ -6,7 +6,7 @@ const geometry=require('./window-geometry.cjs');
 const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
 const exec=promisify(execFile);
-const local=path.resolve(process.env.LOCALAPPDATA,'Q-PET');
+const local=path.resolve(process.env.Q_PET_HOME || path.join(process.env.LOCALAPPDATA||'', 'Q-PET'));
 app.setName('Q-PET');app.setPath('userData',path.join(local,'desktop-profile'));
 app.commandLine.appendSwitch('lang','zh-CN');
 app.setAppUserModelId('QPet.Local.Companion');

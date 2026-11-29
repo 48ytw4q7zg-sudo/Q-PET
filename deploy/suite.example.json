@@ -22,7 +22,20 @@
     "onebot": 6700,
     "astrbotWeb": 6185,
     "astrbotWs": 6199,
-    "maibotWeb": 8001
+    "maibotWeb": 8001,
+    "qpetBridge": 17670,
+    "maiBridge": 17671
   },
-  "onebotToken": ""
+  "onebotToken": "",
+  "cooperation": {
+    "enabled": false,
+    "botQQ": "",
+    "ownerQQ": "",
+    "groups": [],
+    "bridgeToken": "",
+    "astrbotAgentUrl": "http://127.0.0.1:6185/",
+    "astrbotApiKey": "",
+    "astrbotKeyId": "",
+    "astrbotConfigId": ""
+  }
 }

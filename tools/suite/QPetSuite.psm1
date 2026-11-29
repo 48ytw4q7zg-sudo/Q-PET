@@ -600,7 +600,7 @@ function Stop-QPetSuiteManaged {
 }
 
 function Open-QPetSuiteDesktop {
-    $base = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET'
+    $base = if ([string]::IsNullOrWhiteSpace($env:Q_PET_HOME)) { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET' } else { [IO.Path]::GetFullPath($env:Q_PET_HOME) }
     $desk = Join-Path $base 'desktop'
     $electron = Join-Path $desk 'node_modules\electron\dist\electron.exe'
     if ((Test-Path -LiteralPath $electron -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $desk 'runtime.json'))) {

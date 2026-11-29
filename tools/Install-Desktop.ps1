@@ -1,9 +1,9 @@
 [CmdletBinding()]
-param([string]$Assembly,[switch]$Launch)
+param([string]$Assembly,[switch]$Launch,[string]$QPetHome)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $assets=Join-Path $repo 'desktop'
-$base=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET'
+$base=if ([string]::IsNullOrWhiteSpace($QPetHome)) { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET' } else { [IO.Path]::GetFullPath($QPetHome) }
 $desk=Join-Path $base 'desktop'
 $runtime=Join-Path $desk 'runtime.json'
 if(!$Assembly){

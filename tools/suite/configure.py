@@ -35,9 +35,10 @@ MAI_MODEL = "qpet-suite-model"
 DENY_ALL = "qpet-suite:deny-all"
 MAX_JSON_BYTES = 128 * 1024
 MAX_CONFIG_BYTES = 8 * 1024 * 1024
+COOPERATION_PORTS = {"qpetBridge": 17670, "maiBridge": 17671}
 DEFAULT_PORTS = {
     "llbotWeb": 3080, "onebot": 6700, "astrbotWeb": 6185,
-    "astrbotWs": 6199, "maibotWeb": 8001,
+    "astrbotWs": 6199, "maibotWeb": 8001, "qpetBridge": 17670, "maiBridge": 17671,
 }
 
 
@@ -59,6 +60,7 @@ def default_config() -> dict[str, Any]:
             "allowEmptyApiKey": False,
         },
         "ports": dict(DEFAULT_PORTS),
+        "cooperation": {"enabled": False, "botQQ": "", "ownerQQ": "", "groups": [], "bridgeToken": secrets.token_hex(32), "astrbotAgentUrl": "http://127.0.0.1:6185/", "astrbotApiKey": "", "astrbotKeyId": "", "astrbotConfigId": ""},
         "onebotToken": secrets.token_hex(32),
     }
 
@@ -92,11 +94,11 @@ def merge_input(original: dict, patch: dict) -> dict:
         raise ConfigError("输入必须是 JSON 对象。")
     patch = copy.deepcopy(patch)
     allowed = {
-        "schemaVersion", "qq", "model", "ports", "onebotToken",
+        "schemaVersion", "qq", "model", "ports", "onebotToken", "cooperation",
     }
     if set(patch) - allowed:
         raise ConfigError("统一配置包含不支持的顶层字段。")
-    for section in ("qq", "model", "ports"):
+    for section in ("qq", "model", "ports", "cooperation"):
         if section in patch and not isinstance(patch[section], dict):
             raise ConfigError("qq、model、ports 必须是 JSON 对象。")
     if patch.get("onebotToken") in (None, ""):
@@ -117,9 +119,32 @@ def is_account(value: Any) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[0-9]{1,20}", value)) and value != "0"
 
 
+def validate_cooperation(config: dict) -> None:
+    value = config["cooperation"]
+    if not isinstance(value, dict):
+        raise ConfigError("cooperation 必须是 JSON 对象。")
+    expected = {"enabled", "botQQ", "ownerQQ", "groups", "bridgeToken",
+                "astrbotAgentUrl", "astrbotApiKey", "astrbotKeyId", "astrbotConfigId"}
+    if set(value) != expected:
+        raise ConfigError("协作配置字段不完整或包含不支持的字段。")
+    if type(value["enabled"]) is not bool:
+        raise ConfigError("协作模式开关必须是布尔值。")
+    for key in ("botQQ", "ownerQQ"):
+        if not isinstance(value[key], str) or value[key] and not is_account(value[key]):
+            raise ConfigError("协作 QQ 号格式不正确。")
+    if not isinstance(value["groups"], list) or any(not isinstance(item, str) or not is_account(item) for item in value["groups"]):
+        raise ConfigError("协作群列表格式不正确。")
+    if value["enabled"]:
+        if not value["botQQ"] or not value["ownerQQ"]:
+            raise ConfigError("启用协作模式需要机器人 QQ 和主人 QQ。")
+        if not value["bridgeToken"] or not value["astrbotApiKey"] or not value["astrbotKeyId"]:
+            raise ConfigError("启用协作模式需要桥接令牌和 AstrBot API 凭据。")
+        if not isinstance(value["astrbotAgentUrl"], str) or not value["astrbotAgentUrl"].startswith("http://127.0.0.1:"):
+            raise ConfigError("AstrBot Agent 地址必须是本机 HTTP 地址。")
+
 def validate_input(config: dict) -> dict:
     result = copy.deepcopy(config)
-    if set(result) != {"schemaVersion", "qq", "model", "ports", "onebotToken"}:
+    if set(result) != {"schemaVersion", "qq", "model", "ports", "onebotToken", "cooperation"}:
         raise ConfigError("统一配置字段不完整或包含不支持的字段。")
     if type(result["schemaVersion"]) is not int or result["schemaVersion"] != SCHEMA_VERSION:
         raise ConfigError("统一配置版本不受支持。")
@@ -156,6 +181,7 @@ def validate_input(config: dict) -> dict:
         raise ConfigError("QQ 程序路径格式不正确。")
     if path and (not PureWindowsPath(path).is_absolute() or PureWindowsPath(path).suffix.lower() != ".exe"):
         raise ConfigError("QQ 程序路径须为空（自动检测）或完整的 Windows EXE 路径。")
+    validate_cooperation(result)
     if set(ports) != set(DEFAULT_PORTS) or any(type(p) is not int or not 1024 <= p <= 65535 for p in ports.values()):
         raise ConfigError("五个组件端口须完整填写，范围为 1024 至 65535。")
     if len(set(ports.values())) != len(ports):
@@ -563,6 +589,8 @@ def public_state(config: dict, configured: bool) -> dict:
         "qqEnabled": config["qq"]["enabled"], "modelEnabled": config["model"]["enabled"],
         "ports": dict(config["ports"]),
         "groupCounts": {name: len(config["qq"][name + "Groups"]) for name in ("qpet", "astrbot", "maibot")},
+        "cooperationEnabled": config["cooperation"]["enabled"],
+        "cooperationGroups": len(config["cooperation"]["groups"]),
         "hasOwnerQQ": bool(config["qq"]["ownerQQ"]),
         "hasApiKey": bool(config["model"]["apiKey"]),
         "hasOnebotToken": bool(config["onebotToken"]),

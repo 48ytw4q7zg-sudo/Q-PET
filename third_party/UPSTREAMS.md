@@ -2,7 +2,7 @@
 
 Q-PET 统一部署套件由 Q-PET 的安装、配置、启动和诊断代码，以及独立运行的上游组件组成。感谢 LuckyLilliaDev、AstrBotDevs、Mai-with-u 及各项目的贡献者。
 
-用户从 Q-PET 的一个安装入口开始；安装器自动取得锁定版本的官方发行包、核对哈希并部署到本机。这个仓库保存集成代码、固定来源和许可证文本。QQ 账号、LLBot 授权、模型服务凭据及运行数据由用户在本机配置。
+用户从 Q-PET 的一个安装入口开始；本分支把锁定提交的源码快照保存在 `vendor/llbot-core`、`vendor/llbot-ntqq`、`vendor/llbot-onebot11`、`vendor/astrbot`、`vendor/maibot` 与 `vendor/maibot-onebot`。NTQQ 快照排除了 `native/production`，该原生包仍按锁定发布资源在安装时下载校验并补入构建副本。仓库同时保存集成代码、协作桥、固定来源和许可证文本。QQ 账号、LLBot 授权、模型服务凭据及运行数据由用户在本机配置。
 
 ## 锁定清单
 
@@ -30,7 +30,7 @@ Q-PET 统一部署套件由 Q-PET 的安装、配置、启动和诊断代码，�
 - MaiBot：[edf42446f123149c57fc79765dd5a8b004b8524c](https://github.com/Mai-with-u/MaiBot/tree/edf42446f123149c57fc79765dd5a8b004b8524c)
 - MaiBot OneBot 适配器：[bc3e98d1bae330d8e6ef633ad4bf14b3d727b883](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/tree/bc3e98d1bae330d8e6ef633ad4bf14b3d727b883)
 
-清单还保存 AstrBot、MaiBot 的同版本 PyPI 源码发行包 URL 和 SHA-256，便于核对已安装包的对应源码。版本号以发行标签或 PyPI 元数据为依据；某些上游 package.json 的版本号可能滞后于发行标签。
+本地源码均来自上表对应完整提交，未修改上游业务代码；Q-PET 新增的改动只位于 `panel/Integration`、`integrations`、`contracts`、`personas` 与安装/测试脚本。清单还保存 AstrBot、MaiBot 的同版本 PyPI 源码发行包 URL 和 SHA-256，便于核对已安装包的对应源码。版本号以发行标签或 PyPI 元数据为依据；某些上游 package.json 的版本号可能滞后于发行标签。
 
 ## 本仓库保留的许可材料
 

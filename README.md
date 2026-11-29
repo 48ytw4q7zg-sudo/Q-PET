@@ -2,7 +2,7 @@
 
 **一个仓库、一个安装入口，在 Q-PET 中配置和管理 Q-PET + LLBot + AstrBot + MaiBot。** Q-PET 保留蓝发小鲸鱼桌宠、任务卡、动作、托盘与本机记忆；LLBot 登录 QQ 并提供消息通道；AstrBot 提供可扩展的对话与插件；MaiBot 提供独立的群聊参与与人格配置。
 
-下载本仓库后运行 **`Install-QPetSuite.cmd`**，安装器会取得锁定的上游发行包，准备隔离的运行环境，安装配套插件，再构建桌宠。日常运行 **`Start-QPetSuite.cmd`**；在 Q-PET 的 **统一组件** 页集中填写模型接口、机器人 QQ、主人 QQ 和每个引擎的群范围，保存配置、查看状态、启动或停止组件。完整操作见 [Windows 安装与迁移指南](INSTALL-WINDOWS.md)。
+下载本仓库后运行 **`Install-QPetSuite.cmd`**，安装器从仓库内 `vendor/` 的固定版本源码准备隔离运行环境，构建上游组件，再构建桌宠。`tools/Build-QPetSources.ps1 -Plan` 可离线查看源码导入清单。日常运行 **`Start-QPetSuite.cmd`**；在 Q-PET 的 **统一组件** 页集中填写模型接口、机器人 QQ、主人 QQ 和每个引擎的群范围，保存配置、查看状态、启动或停止组件。完整操作见 [Windows 安装与迁移指南](INSTALL-WINDOWS.md)。
 
 首次 QQ 登录与 **LLBot Auth Token** 仍需使用者自己完成；LLBot 的 NTQQ 插件原生和直连模式均检查 Auth Token。没有可用 Token 时，QQ 链路尚不能验收，桌宠与其他本机界面可以先配置。腾讯 QQ 客户端、模型服务账号和授权材料不随仓库提供。[上游版本、来源与许可边界](third_party/UPSTREAMS.md)
 
@@ -10,7 +10,7 @@ Q-PET 会把 Codex、pi、Claude 正在做的事显示在角色旁。任务卡�
 
 ![Q-PET 在工作、等待、验收和受阻时的四种表现](previews/states.gif)
 
-**平台与交付**　Windows x64，当前用户级安装。仓库包含 Q-PET 源码、图集、动作源图、模型、安装器、统一控制界面、配置生成器、上游版本锁与测试；安装器从上游取得组件，程序和个人配置保存在本机。仓库公开可见，原角色素材的公开再分发与商用授权仍未核实，公开可见性不构成素材重新授权。[下载主分支源码](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [全部上游与素材署名](CREDITS.md) · [QQ、记忆与模型配置](SOCIAL.md)
+**平台与交付**　Windows x64，当前用户级安装。仓库包含 Q-PET 源码、六份固定上游源码、图集、动作源图、模型、安装器、统一控制界面、协作桥、配置生成器、版本锁与测试；主要程序和数据默认放在仓库下的 `.runtime`，可通过 `Q_PET_HOME` 与 `-QPetHome` 指定。`.runtime`、`deploy/local` 和所有凭据均不进入 Git。仓库公开可见，原角色素材的公开再分发与商用授权仍未核实，公开可见性不构成素材重新授权。[下载主分支源码](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [全部上游与素材署名](CREDITS.md) · [QQ、记忆与模型配置](SOCIAL.md)
 
 ![三种智能体同时工作时的桌面分身。示例任务来自本地测试数据。](previews/tasks.png)
 
@@ -25,6 +25,7 @@ Q-PET 会把 Codex、pi、Claude 正在做的事显示在角色旁。任务卡�
 | [AstrBot](https://github.com/AstrBotDevs/AstrBot) | 4.29.4 | 指定群的对话、工具与插件；保留原生管理页 |
 | [MaiBot](https://github.com/Mai-with-u/MaiBot) | 1.4.8 | 指定群的自然参与；自动安装 [官方 OneBot 插件](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter) 1.3.3 |
 
+本分支新增 **协作模式**：Q-PET 统一接收和发送 QQ 消息，MaiBot 负责角色回复与是否接话，AstrBot 负责工具和 Agent 执行。调用链为 `QQ → LLBot → Q-PET → MaiBot → Q-PET → AstrBot → MaiBot → Q-PET → LLBot → QQ`，避免同一条消息由三个引擎分别回复。内部桥接协议见 [contracts/cooperation-v1.schema.json](contracts/cooperation-v1.schema.json)，安装状态与真实收发仍需按 [Windows 安装指南](INSTALL-WINDOWS.md) 逐项验收。
 ```mermaid
 flowchart TD
     qq["QQ 账号"] <--> ll["LLBot：一份登录"]

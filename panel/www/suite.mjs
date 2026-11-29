@@ -94,6 +94,7 @@ export function initSuite() {
 
   const form = mount.querySelector('#suite-form');
   const status = mount.querySelector('#suite-status');
+  const cooperation = mount.querySelector('#suite-cooperation');
   const cards = mount.querySelector('#suite-cards');
   const elements = form.elements;
   let snapshot = null;
