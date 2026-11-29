@@ -157,11 +157,23 @@
       <fieldset>
         <legend>QQ 网关</legend>
         <div class="row">
-          <span class="note">网关地址形如 ws://127.0.0.1:port，仅连接本机。</span>
+          <span class="note">先启动并登录 QQ 的 OneBot v11 正向 WebSocket 服务器。这里填写网络配置中的 ws://127.0.0.1:端口 地址，不是网页地址；仅连接本机。</span>
         </div>
         <div class="row">
           <label for="social-gateway">网关地址</label>
-          <input type="text" id="social-gateway" placeholder="ws://127.0.0.1:2536" spellcheck="false">
+          <input type="text" id="social-gateway" placeholder="ws://127.0.0.1:6700/" spellcheck="false">
+        </div>
+        <div class="row">
+          <label for="social-qq-token">访问令牌</label>
+          <input type="password" id="social-qq-token" minlength="1" maxlength="2048" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-describedby="social-qq-token-hint social-qq-token-status" placeholder="填写 OneBot 网络配置中的 token" disabled>
+          <button type="button" id="social-qq-token-save" disabled>保存令牌</button>
+          <button type="button" id="social-qq-token-clear" disabled>清除已存令牌</button>
+          <span class="hint" id="social-qq-token-hint">这是 OneBot 网络配置的 token，不是 WebUI 登录密码。若服务器未设置令牌可留空；令牌单独保存，保存或清除后会重连，不会发送 QQ 消息。</span>
+          <span class="hint" id="social-qq-token-status" role="status">正在读取令牌配置状态…</span>
+        </div>
+        <div class="row">
+          <button type="button" id="social-qq-reconnect">立即重连</button>
+          <span class="hint" id="social-qq-reconnect-note" role="status">使用已保存的网关设置；修改网关地址后请先保存设置。</span>
         </div>
         <div class="row">
           <label for="social-groups">群白名单</label>
@@ -222,6 +234,11 @@
           <button type="button" id="cc-test">测试所选模型回答</button>
           <span class="hint" id="cc-answer" role="status"></span>
           <span class="hint" id="social-model-note" role="status"></span>
+        </div>
+        <div class="row">
+          <label for="social-model-output-tokens">生成预算（token）</label>
+          <input type="number" id="social-model-output-tokens" min="256" max="32768" step="1" value="4096" inputmode="numeric" aria-describedby="social-model-output-tokens-note" required>
+          <span class="hint" id="social-model-output-tokens-note">包含推理与最终回复；默认 4096，若提示输出上限可适当提高。修改后先保存设置，再测试模型。</span>
         </div>
         <div class="row">
           <label class="check"><input type="checkbox" id="social-proactive-enabled"> 启用主动发言</label>

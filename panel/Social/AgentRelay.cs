@@ -7,23 +7,26 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 namespace QPet.Social;
 
 // A one-turn local model endpoint. The external agent receives only a temporary loopback credential.
-// Responses clients and Messages clients share the user's actual Anthropic Messages provider.
+// Responses clients and Messages clients share the user's selected model and provider protocol.
 internal sealed class AgentRelay : IAsyncDisposable
 {
     private readonly WebApplication app;
     private readonly string model;
     private readonly string input;
     private readonly Func<string,CancellationToken,Task<ProviderReply>> generate;
-    private readonly CancellationToken lifetime;
-    private int claimed;
-    internal string Stage {get;private set;}="尚未收到 Agent 模型请求";
+    private readonly CancellationTokenSource lifetime;
+    private readonly object gate=new();
+    private Task<ProviderReply?>? generation;
+    private volatile string stage="尚未收到 Agent 模型请求";
+    internal string Stage=>stage;
     internal bool Answered {get;private set;}
     internal string Ticket {get;}=Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
     internal string Url {get;private set;}="";
 
     private AgentRelay(string model,string input,Func<string,CancellationToken,Task<ProviderReply>> generate,CancellationToken lifetime)
     {
-        this.model=model;this.input=input;this.generate=generate;this.lifetime=lifetime;
+        this.model=model;this.input=input;this.generate=generate;
+        this.lifetime=CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         var builder=WebApplication.CreateSlimBuilder(new WebApplicationOptions{Args=[]});
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(o=>{o.AddServerHeader=false;o.Limits.MaxRequestBodySize=512*1024;o.Listen(IPAddress.Loopback,0);});
@@ -51,7 +54,7 @@ internal sealed class AgentRelay : IAsyncDisposable
         if(turns.ValueKind!=JsonValueKind.Array)yield break;
         foreach(var t in turns.EnumerateArray())
         {
-            if(t.ValueKind!=JsonValueKind.Object||!t.TryGetProperty("role",out var role)||role.GetString()!="user"||
+            if(t.ValueKind!=JsonValueKind.Object||!t.TryGetProperty("role",out var role)||role.ValueKind!=JsonValueKind.String||role.GetString()!="user"||
                 !t.TryGetProperty("content",out var content))continue;
             if(content.ValueKind==JsonValueKind.String){yield return content.GetString()!;continue;}
             if(content.ValueKind!=JsonValueKind.Array)continue;
@@ -61,34 +64,68 @@ internal sealed class AgentRelay : IAsyncDisposable
         }
     }
 
+    private void Rejected(string reason)
+    {
+        // Unrelated or malformed requests must not replace a real inference result or failure.
+        lock(gate)if(generation is null)stage=reason;
+    }
+
+    private async Task<ProviderReply?> GenerateOnceAsync()
+    {
+        try
+        {
+            // A disconnected HTTP attempt may be retried by the agent. Only the turn owns inference cancellation.
+            var reply=await generate(input,lifetime.Token);
+            if(string.IsNullOrWhiteSpace(reply.Text)){stage="本机代理返回空回复";return null;}
+            stage="本机代理已返回回复";
+            return reply;
+        }
+        catch(HttpRequestException e)
+        {stage=ProviderFailureException.HttpMessage(e.StatusCode);}
+        catch(OperationCanceledException){stage="本机代理请求已取消或超时";}
+        catch(Exception e)when(e is InvalidDataException or JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        {stage="本机代理返回无效响应";}
+        catch(ProviderFailureException e){stage=e.Message;}
+        catch(IOException){stage="本机代理连接中断";}
+        return null;
+    }
+
     private async Task HandleAsync(HttpContext c,bool pi)
     {
         var req=c.Request;
-        Stage="Agent 鉴权或来源校验未通过";
         if(req.Host.Value!=$"127.0.0.1:{c.Connection.LocalPort}"||req.Headers.ContainsKey("Origin")||
             (req.Headers["x-api-key"]!=Ticket&&req.Headers.Authorization!="Bearer "+Ticket))
-        {c.Response.StatusCode=403;return;}
-        using var stop=CancellationTokenSource.CreateLinkedTokenSource(lifetime,c.RequestAborted);
+        {Rejected("Agent 鉴权或来源校验未通过");c.Response.StatusCode=403;return;}
+        using var stop=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token,c.RequestAborted);
         var ct=stop.Token;
         try
         {
             using var doc=await JsonDocument.ParseAsync(req.Body,cancellationToken:ct);
             var body=doc.RootElement;
-            Stage="Agent 模型或输入与本轮不符";
-            if(body.ValueKind!=JsonValueKind.Object||!body.TryGetProperty("model",out var m)||m.GetString()!=model||
-                !UserText(body,pi?"messages":"input").Any(text=>text.Trim()==input))
-            {c.Response.StatusCode=400;return;}
-            if(Interlocked.CompareExchange(ref claimed,1,0)!=0){c.Response.StatusCode=409;return;}
-            Stage="本机代理尚未完成回复";
+            if(body.ValueKind!=JsonValueKind.Object)
+            {Rejected("Agent 请求格式无效");c.Response.StatusCode=400;return;}
+            if(!body.TryGetProperty("model",out var m)||m.ValueKind!=JsonValueKind.String||m.GetString()!=model)
+            {Rejected("Agent 请求模型与本轮所选模型不符");c.Response.StatusCode=400;return;}
+            if(!UserText(body,pi?"messages":"input").Any(text=>text.Trim()==input))
+            {Rejected("Agent 输入与本轮聊天范围不符");c.Response.StatusCode=400;return;}
+            Task<ProviderReply?> pending;
+            lock(gate)
+            {
+                if(generation is null){stage="本机代理尚未完成回复";generation=GenerateOnceAsync();}
+                pending=generation;
+            }
             // Only the exact scoped input is forwarded; a provider can return text, never an executable tool item.
-            var reply=await generate(input,ct);
-            if(string.IsNullOrWhiteSpace(reply.Text)){c.Response.StatusCode=502;return;}
+            // Valid retries share this same result, including failures, and never spend another model request.
+            var reply=await pending.WaitAsync(ct);
+            if(reply is null){c.Response.StatusCode=502;return;}
             bool streaming=body.TryGetProperty("stream",out var stream)&&stream.ValueKind==JsonValueKind.True;
             if(pi)await MessagesAsync(c.Response,reply,streaming,ct);
             else await ResponsesAsync(c.Response,reply,streaming,ct);
-            Answered=true;Stage="本机代理已回复";
+            Answered=true;stage="本机代理已回复";
         }
-        catch(Exception e) when(e is IOException or HttpRequestException or JsonException or InvalidOperationException or OperationCanceledException)
+        catch(JsonException)
+        {Rejected("Agent 请求 JSON 格式无效");if(!c.Response.HasStarted)c.Response.StatusCode=400;}
+        catch(Exception e) when(e is IOException or HttpRequestException or InvalidOperationException or OperationCanceledException)
         {if(!c.Response.HasStarted)c.Response.StatusCode=502;}
     }
 
@@ -130,5 +167,9 @@ internal sealed class AgentRelay : IAsyncDisposable
         await Event(response,"response.output_item.done",new{type="response.output_item.done",sequence_number=5,output_index=0,item},ct);
         await Event(response,"response.completed",new{type="response.completed",sequence_number=6,response=completed},ct);
     }
-    public async ValueTask DisposeAsync(){await app.StopAsync();await app.DisposeAsync();}
+    public async ValueTask DisposeAsync()
+    {
+        try{await lifetime.CancelAsync();await app.StopAsync();await app.DisposeAsync();}
+        finally{lifetime.Dispose();}
+    }
 }

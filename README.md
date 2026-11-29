@@ -1,6 +1,6 @@
 # Q-PET · Windows 小鲸鱼桌宠
 
-Q-PET 是 Windows 上的蓝发小鲸鱼桌宠。在你切换窗口时，她会把 Codex、pi、Claude 正在做的事显示在角色旁。任务卡滚动显示最新命令，点击可看完整任务和状态。角色可以在屏幕上拖动，宽和高最多到当前屏幕的四分之一。八组互动使用 4K 姿势和带位移的中间帧。她也能在获授权的 QQ 群里判断什么时候接话、发贴图，或在冷场时接续本群的旧话题。
+Q-PET 是 Windows 上的蓝发小鲸鱼桌宠。在你切换窗口时，她会把 Codex、pi、Claude 正在做的事显示在角色旁。任务卡滚动显示最新命令，点击可看完整任务和状态。角色可以在屏幕上拖动，大小滑块为 1～200 档，按屏幕分辨率换算物理尺寸；角色周围的透明区域可以点击穿透。八组互动使用 4K 姿势和带位移的中间帧。她也能在获授权的 QQ 群里判断什么时候接话、发贴图，或在冷场时接续本群的旧话题。
 
 ![Q-PET 在工作、等待、验收和受阻时的四种表现](previews/states.gif)
 
@@ -46,7 +46,7 @@ npm --version
 .\tools\Install-Standalone.ps1 -Agent pi -StartOnLogin
 ```
 
-安装完成会打开桌面分身。左击角色头部或右击角色，选择 **设置**，也可从托盘打开 **伙伴、记忆与启动设置**。在「连接与记忆」可看到当前 Agent、回复模型和登录启动项。省略 `-StartOnLogin` 可按需从开始菜单打开，已有的启动偏好也可在界面单独关闭。
+安装完成会打开桌面分身。左击角色头部或右击角色，可直接勾选或取消 **开机自启动**。也可以进入 **设置 → 连接与记忆**，或从托盘打开 **伙伴、记忆与启动设置**，查看当前 Agent、回复模型和登录启动项。省略 `-StartOnLogin` 可按需从开始菜单打开，已有的启动偏好也可在界面单独关闭。开关显示 Windows 的实际状态；如果任务管理器禁用了启动项，菜单会显示原因，需在 Windows 的「启动应用」中重新启用。
 
 ### B. 同时安装 Codex 面板和桌面分身
 
@@ -70,7 +70,23 @@ npm --version
 
 ### D. 桌宠操作与画质
 
-桌宠首次启动默认置顶，记住最后一次选择、位置和大小。按住角色可拖到屏幕任意位置或相邻显示器。滚轮缩放，角色菜单里也有大小滑块和拖动手柄。上限按角色宽、高各不超过所在显示器可用宽、高的四分之一计算。旧版保存过的超大尺寸在下次打开时自动收回。左击头部或右击角色可打开菜单，按 Esc 收起。系统托盘可以找回隐藏或移出视野的角色。Windows 安全桌面、锁屏和独占全屏由系统管理。
+桌宠首次启动默认置顶，记住最后一次选择、位置和大小档位。按住角色可拖到屏幕任意位置或相邻显示器。滚轮缩放，角色菜单里也有 **1～200 档**大小滑块和拖动手柄。以 **2560×1600** 为基准，第 1 档角色绘制宽度为 **329 物理像素**，第 200 档为 **1246.5 物理像素**，中间档位线性变化。角色高度始终是宽度的 **13/12**，不再限制为屏幕的四分之一。
+
+其他分辨率采用 `min(屏幕物理宽度/2560, 屏幕物理高度/1600)` 等比例换算：
+
+| 屏幕分辨率 | 第 1 档宽度（物理像素） | 第 200 档宽度（物理像素） |
+| --- | ---: | ---: |
+| 1280×720 | 148.05 | 560.925 |
+| 1920×1080 | 222.075 | 841.3875 |
+| 2560×1440 | 296.1 | 1121.85 |
+| **2560×1600** | **329** | **1246.5** |
+| 3840×2160 | 444.15 | 1682.775 |
+
+同一分辨率下，改变 Windows 的 100%、125%、150% 或 200% 缩放后，桌宠根据已保存的档位重新换算逻辑尺寸；重启及反复保存不会累积缩放误差。旧版只有逻辑宽度的存档会在首次打开时转换为档位。角色保留小数逻辑尺寸，仅透明原生窗口外框向外取整。上述表格是精确分辨率的目标值；Electron 的整数逻辑屏幕尺寸及像素栅格仍有舍入差异，本次 100%～200% 缩放测试中的误差不到 1 个物理像素。跨屏时以角色左上角确定所在显示器，避免屏幕交界处来回跳变。
+
+鼠标命中范围跟随当前角色的可见轮廓，透明边缘、角色内部空洞和任务卡周围的空白可以穿透到后面的应用。菜单、任务卡、对话面板和气泡保留点击能力。按住角色或缩放滑块拖动时，会持续捕获鼠标，直到松开。左击头部或右击角色可打开菜单，按 Esc 收起。
+
+角色菜单中的 **最小化到托盘** 会隐藏桌宠并保留后台运行；设置窗口的最小化按钮也会收进托盘。点击或双击右下角 Q-PET 托盘图标可恢复桌宠，以及刚才最小化的设置窗口。重新打开开始菜单中的 Q-PET 也会恢复已有实例。完全结束时选择托盘菜单 **退出桌宠**。Windows 安全桌面、锁屏和独占全屏由系统管理。
 
 桌面分身与 Codex 内的本地面板共用 105 个高清姿势。73 帧来自原生角色与 16 向视线，32 帧来自八组互动。每个姿势有 384×416、960×1040、1920×2080 和 3840×4160 四档。素材由本机 PyTorch 和 Real-ESRGAN AnimeVideo V3 对已有角色超分，透明边缘与脚底位置保留。渲染器按角色的物理像素取最近的一档。Codex 自带浮宠继续使用宿主规定的 192×208 单格。超分方法、精确权重散列和预制结果均在仓库内。[超分构建脚本](tools/build-hd-poses.py) · [全部姿势清单](art/hd/poses.json)
 
@@ -102,7 +118,7 @@ npm --version
 ### 本项目自己完成的部分
 
 - **角色资源。** 以用户提供的 `deepseek-chibi` 为基础，对照 `deepseek-standard` 的角色设定，补绘视线和动作并修正鲸尾。Q-PET 的角色网格、纹理编排、动作与表情随库提供。原生透明图集为 1536 × 2288，9 行状态动画共 57 格，另外 16 格用于视线。互动图集为 8 组 × 4 帧。[八组动作预览](previews/actions.png)
-- **Agent 接入。** pi、Codex CLI 与内置代理共用角色和近期卡。外部 Agent 按需启动，在临时工作目录中完成一轮。Q-PET 将该轮的限定上下文送给绑定的 Anthropic Messages 服务，并把文字回复转换为角色动作。长期记忆由 Q-PET 管理。
+- **Agent 接入。** pi、Codex CLI 与内置代理共用角色和近期卡。外部 Agent 按需启动，在临时工作目录中完成一轮。Q-PET 将该轮的限定上下文送给用户选定的模型及接口，支持 Anthropic Messages、OpenAI Responses 和 Chat Completions，并把最终文字回复转换为角色动作。长期记忆由 Q-PET 管理。
 - **独立安装与升级。** Codex 面板、开始菜单和 Windows 登录入口都定位到本机安装。升级时会核对实际提供服务的构建，继续使用已有养成、记忆及设置。
 
 ## 四、日常功能与数据
@@ -128,6 +144,24 @@ dotnet publish .\panel\QPet.Panel.csproj -c Release -o .\panel\bin\verify
 python .\panel\tests\desktop_window.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\window-test
 ```
 
+### 复验尺寸、点击范围和托盘
+
+无需启动模型或改动真实用户设置的 Node 测试：
+
+```powershell
+node --test .\desktop\window-geometry.test.cjs .\desktop\main.test.cjs .\panel\tests\hit-test.mjs
+```
+
+其中几何测试覆盖多分辨率和 100%～200% 缩放，主进程测试在模拟 Electron 系统边界下执行实际窗口代码，透明度测试覆盖缓存命中及 WebGL 状态恢复。主进程模拟测试不替代 Windows 原生验收。上面的 `desktop_window.py` 还会验证真实窗口最小化、第二次启动恢复、设置窗口收进托盘及小数尺寸存档。
+
+启动项 API 与快捷方式的隔离验证使用临时目录，不写入真实开机启动项：
+
+```powershell
+python .\panel\tests\startup.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\startup-test --require-installed
+```
+
+已安装 Playwright 和 Chromium 的开发环境可运行 `panel/tests/desktop-renderer.py --chromium <浏览器可执行文件路径>`，检查真实桌面页面的菜单、启动开关、滑块及鼠标捕获。`panel/tests/hit-test-browser.cjs` 使用 Node Playwright，设置 `QPET_BROWSER` 后可单独检查真实 WebGL、Canvas2D 和 PIXI 的透明度采样。
+
 ### 本机实测
 
 在 RTX 3050 Ti Laptop GPU 上，真实 Electron 的 3840×4160 Live2D 画布连续换动作平均为 **54.2 FPS**。三次快速点播各绘制了 **37 个连续姿势采样**。几何验证覆盖全部 **10,920 种有方向的姿势切换**。另提供经 FFmpeg 复核的 4K／60 FPS 样片。消息卡、模型接口和 QQ 分别有独立的验收记录。[测试条件与数据](process/verification.json)
@@ -136,11 +170,19 @@ python .\panel\tests\desktop_window.py .\panel\bin\verify\QPet.Panel.dll --scrat
 
 在「连接与记忆」填入本机 OneBot 网关、群白名单或本人 QQ。可选择安静、适中、活跃三种参与度，设置每群主动接话间隔，以及是否回应拍一拍、按要求发角色贴图。指定允许主动开口的群后，她只用本群的近期兴趣续聊。本人私聊、其他群和只存档的全量卡分别保存。[设置与模拟验收](SOCIAL.md)
 
+QQ 网关需要单独启动并登录账号。例如使用 NapCat 时，在网络配置中新建并启用 **WebSocket 服务器（正向 WS）**，监听 `127.0.0.1`，端口设为 `6700`，Q-PET 填 `ws://127.0.0.1:6700/`。这是 WebSocket 连接地址；浏览器地址栏出现 `ERR_UNKNOWN_URL_SCHEME` 不能用来判断网关是否在线。NapCat 的管理网页使用启动日志里的 `http://.../webui/` 地址，常见端口为 6099。
+
+有鉴权时，把 **OneBot 网络配置的访问令牌** 填入 Q-PET 的令牌输入框并保存；它与 WebUI 登录密码不同。Q-PET 用 Windows 凭据管理器保存，页面不会回显令牌。已有的 `Q_PET_ONEBOT_TOKEN` 环境变量仍可作为未保存令牌时的后备。填好账号或群白名单后保存设置，点 **立即重连** 查看具体原因。界面会区分端口拒绝连接、鉴权失败、错误路径、握手超时、未收到 OneBot 事件和 QQ 账号离线。[OneBot 正向 WS 规范](https://github.com/botuniverse/onebot-11/blob/master/communication/ws.md) · [NapCat 官方配置说明](https://github.com/NapNeko/NapCatDocs/blob/main/src/config/basic.md)
+
 ### 模型、凭据与目录
 
 进入 **连接与记忆 → 一键导入 CC Switch 配置 → 使用所选接口**。三个来源的配置一次列出。选定接口后，可直接用原有模型，也可点 **获取模型列表**。选中模型后点 **测试所选模型回答**，启用实时模型并保存，可在对话中使用。首次导入优先采用已有 pi 配置中的 **glm-5.4**。只有你点测试或实际交谈时才请求回答。
 
 换电脑后，从新电脑的 CC Switch 导入即可。接口凭据在本机后端按所选配置读取。真实对话会把本轮和当前范围内的活动记忆发给所选服务。测试按钮使用固定算术题和空记忆。[连接、授权群与记忆说明](SOCIAL.md)
+
+模型 ID 按选择原样传递，不因使用 pi 而改回默认模型。**生成预算** 默认 4096 token，可设 256～32768；包含模型思考和最终输出，导入模型若声明更小的 `maxTokens`，实际请求还会遵守该上限。修改预算或 Agent 后先保存，再测试。最终角色回复仍限制为短句，不会因为预算增加而自动变成长文。
+
+已修复 pi 重试把上游失败误报为「Agent 模型或输入与本轮不符」的问题：同一轮的合法重试和并发请求复用同一结果，实际模型最多调用一次。HTTP 错误、输出预算耗尽、纯思考但没有最终文字，会保留各自原因；不会自动换模型或接口。Step 官方也说明 Responses 的输出预算包含推理与最终输出，预算不足时可能只有推理项。[Step 官方输出预算说明](https://platform.stepfun.com/docs/zh/api-reference/responses/responses-create)
 
 | 位置 | 内容 |
 | --- | --- |
@@ -153,6 +195,8 @@ python .\panel\tests\desktop_window.py .\panel\bin\verify\QPet.Panel.dll --scrat
 
 ## 五、验证与排查
 
+**本次修复检查，2026-11-29。** 使用 Linux 上隔离安装的 .NET SDK 10.0.404 构建，0 警告、0 错误；`CoreChecks` 的 131 项断言通过，包含模型实际 HTTP 转发、预算、同轮重试、三种响应协议及真实本机 WebSocket 连接诊断。尺寸、主进程与透明度的 32 项 Node 测试通过，CC Switch 导入测试通过。所有模型和 QQ 服务均为隔离模拟服务，没有访问真实模型或 QQ。Windows 凭据管理器的原生存取、实际 pi/Codex 子进程、托盘、自启动及实体 DPI 交互仍需 Windows 验收；完整面板启动的 Python 集成测试受本次环境的命名管道限制，未完成。以下 2026-11-28 记录对应此前版本，不能代替本次修改的原生验收。
+
 **本机验收记录，2026-11-28。** 在 Windows 启动文件夹中实际打开已登记的快捷方式，可以从服务和分身均已退出的状态冷启动 Live2D。真实 pi 和真实 Codex CLI 分别连接过隔离的模拟模型，在没有聊天窗口请求的一整分钟后，主动气泡由选定的 Agent 返回。真实 QQ 账号收发留待配置网关后验证。语音识别使用录音样本验证。实体麦克风和整机重新登录未纳入本轮实测。
 
 | 检查 | 已覆盖 |
@@ -162,6 +206,8 @@ python .\panel\tests\desktop_window.py .\panel\bin\verify\QPet.Panel.dll --scrat
 | Live2D | 使用本机官方 Core 检查 33 个姿势、相邻姿势插值和六个独立的动作参数 |
 
 - **模型选项为空。** 在「连接与记忆」先导入 CC Switch，再选可用接口并点「获取模型列表」。需原客户端登录的条目会显示原因。
+- **切换模型后失败。** 先保存 Agent 和生成预算，再测试所选模型。HTTP 401/403 请检查所选接口的凭据；400/404 请核对模型 ID 与接口协议；提示生成预算上限时可提高预算，但不会超过模型声明的最大值。目录里出现某个模型，并不保证该代理的所有接口都支持它。
+- **QQ 网关离线。** 先确认独立网关已运行并登录，启用的是正向 WebSocket 服务器，端口和访问令牌与 Q-PET 一致。使用同时支持事件与 API 的 `/` 路径；不要填写管理网页、`/api` 或 `/event`。Q-PET 的立即重连只重建连接，不会发送测试 QQ 消息。
 - **只看到精灵图。** 核对本机 Core 授权文件、渲染方式和此窗口的 WebGL 支持。只使用原生浮宠时，宿主直接播放图集。
 - **没有 QQ 回复、语音或账单数值。** 在「连接与记忆」查看网关状态和授权群。在「设置」检查语音总开关、安静时段及账单代理。模型地址与账单地址分别配置。
 
@@ -175,6 +221,7 @@ dotnet run --project .\panel\tests\CoreChecks\CoreChecks.csproj
 dotnet publish .\panel\QPet.Panel.csproj -c Release --no-self-contained -o .\panel\bin\verify
 python .\panel\tests\verify.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\test-data
 python .\panel\tests\social.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\test-data
+python .\panel\tests\qq_connection.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\qq-connection-test
 python .\panel\tests\agents.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\test-data --agent pi --resident --startup --standalone-path
 python .\panel\tests\agents.py .\panel\bin\verify\QPet.Panel.dll --scratch .\panel\bin\test-data --agent codex --resident
 python .\tools\build-model-art.py

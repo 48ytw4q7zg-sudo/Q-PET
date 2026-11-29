@@ -37,7 +37,11 @@ class Model(BaseHTTPRequestHandler):
         calls.append((self.path,self.headers.get("Authorization")=="Bearer "+key,self.headers.get("x-api-key")==key,body.get("model")))
         reply=json.dumps({"watch":True,"speak":True,"lines":[{"text":"7"}],"endRound":True})
         if self.path.endswith("/messages"):data={"content":[{"type":"text","text":reply}]}
-        elif self.path.endswith("/responses"):data={"output":[{"content":[{"type":"output_text","text":reply}]}]}
+        elif self.path.endswith("/responses"):data={
+            "id":"resp_fixture","object":"response","status":"completed","model":body["model"],
+            "error":None,"incomplete_details":None,
+            "output":[{"id":"msg_fixture","type":"message","role":"assistant","status":"completed",
+                       "content":[{"type":"output_text","text":reply,"annotations":[]}]}]}
         else:data={"choices":[{"message":{"content":reply}}]}
         self.emit(200,data)
 with tempfile.TemporaryDirectory(dir=opt.scratch) as tmp:

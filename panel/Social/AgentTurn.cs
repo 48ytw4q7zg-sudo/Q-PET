@@ -61,7 +61,7 @@ internal static class AgentTurn
     internal static object Available()=>new{proxy=true,pi=PiBinary().Command is not null,codex=CodexBinary().Command is not null};
 
     internal static async Task<string> RunAsync(string root,string backend,string model,string system,string input,
-        Func<string,CancellationToken,Task<ProviderReply>> generate,CancellationToken ct)
+        Func<string,CancellationToken,Task<ProviderReply>> generate,CancellationToken ct,int maxTokens=4096)
     {
         if(!LocalModel.UsableId(model))throw new ArgumentException("本机 Agent 无法使用这个模型 ID。");
         var (command,script,pic)=backend switch{
@@ -85,7 +85,7 @@ internal static class AgentTurn
             start.Environment["Q_PET_TURN_TOKEN"]=relay.Ticket;
             var promptFile=Path.Combine(dir,"persona.txt");
             await File.WriteAllTextAsync(promptFile,system,ct);
-            if(backend=="pi")PreparePi(start,script!,pic,dir,model,promptFile,relay.Url);
+            if(backend=="pi")PreparePi(start,script!,pic,dir,model,promptFile,relay.Url,maxTokens);
             else {if(script is not null)Args(start,script);PrepareCodex(start,dir,model,promptFile,relay.Url);}
             string reply;
             try{reply=await ExecuteAsync(start,input,backend,ct);}
@@ -101,11 +101,11 @@ internal static class AgentTurn
     }
     private static void Args(ProcessStartInfo start,params string[] args){foreach(var arg in args)start.ArgumentList.Add(arg);}
 
-    private static void PreparePi(ProcessStartInfo start,string script,bool pic,string dir,string model,string prompt,string baseUrl)
+    private static void PreparePi(ProcessStartInfo start,string script,bool pic,string dir,string model,string prompt,string baseUrl,int maxTokens)
     {
         var agent=Directory.CreateDirectory(Path.Combine(dir,"pi")).FullName;
         var entry=new{name="Q-PET",baseUrl,api="anthropic-messages",apiKey="$Q_PET_TURN_TOKEN",
-            models=new[]{new{id=model,name=model,reasoning=false,input=new[]{"text"},contextWindow=65536,maxTokens=640,
+            models=new[]{new{id=model,name=model,reasoning=false,input=new[]{"text"},contextWindow=65536,maxTokens=Math.Clamp(maxTokens,1,32768),
                 cost=new{input=0,output=0,cacheRead=0,cacheWrite=0}}}};
         File.WriteAllText(Path.Combine(agent,"models.json"),JsonSerializer.Serialize(new{providers=new Dictionary<string,object>{{"qpet-local",entry}}}));
         start.Environment["PI_CODING_AGENT_DIR"]=agent;

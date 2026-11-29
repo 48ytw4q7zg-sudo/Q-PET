@@ -208,23 +208,89 @@ function cancelVoice() {
 const petMenu=$('petMenu'), avatar=$('stage');
 let windowState={width:240,pinned:true},pointer=null;
 function showMenu(open){petMenu.hidden=!open;avatar.setAttribute('aria-expanded',String(open));
-  document.body.classList.toggle('menu-open',open);if(open)$('textBtn').focus({preventScroll:true});}
+  document.body.classList.toggle('menu-open',open);if(open){$('textBtn').focus({preventScroll:true});void refreshStartup();}
+  updateHitTest();}
 function hostState(s){if(!s)return;windowState=s;setPinnedUI(s.pinned,false);const slider=$('petWidth');
-  // 滑块显示 1～200 档，线性映射到当前显示器的 DIP 范围；主进程仍以 DIP 计算。
-  const level=(s.width-s.minWidth)/(s.maxWidth-s.minWidth)*199+1;
+  // Persist a resolution-independent level; only the native window boundary uses integer DIP.
+  const level=Number.isFinite(s.sizeLevel)?s.sizeLevel:(s.width-s.minWidth)/(s.maxWidth-s.minWidth)*199+1;
   slider.min=1;slider.max=200;slider.step=1;slider.value=Math.round(level);
   const f=Number.isFinite(s.scaleFactor)&&s.scaleFactor>0?s.scaleFactor:1;
-  $('widthLabel').textContent=slider.value+' 档 · '+Math.round(s.width*f)+' 像素';
-  slider.title='角色大小 1～200 档；当前显示器范围 '+s.minWidth+'～'+s.maxWidth+' 逻辑像素（'+Math.round(s.minWidth*f)+'～'+Math.round(s.maxWidth*f)+' 物理像素）；宽度和高度均不超过屏幕的四分之一';
+  const pixels=value=>Number(value.toFixed(1));
+  $('widthLabel').textContent=slider.value+' 档 · '+pixels(s.width*f)+' 像素';
+  slider.title='角色大小 1～200 档；当前显示器宽度 '+pixels(s.minWidth*f)+'～'+pixels(s.maxWidth*f)+' 物理像素，同一分辨率不随 Windows 缩放改变';
   const style=document.documentElement.style;
-  for(const [key,v] of Object.entries({avatarX:s.avatarLeft,avatarY:s.avatarTop,avatarW:s.width,avatarH:Math.round(s.width*13/12),cardX:s.cardLeft,cardY:s.cardTop,cardW:s.cardWidth})){
+  for(const [key,v] of Object.entries({avatarX:s.avatarLeft,avatarY:s.avatarTop,avatarW:s.width,avatarH:s.height??s.width*13/12,cardX:s.cardLeft,cardY:s.cardTop,cardW:s.cardWidth})){
     if(Number.isFinite(v))style.setProperty('--'+key,v+'px');}
   if(s.expanded!==state.expanded||s.expanded&&state.drawerMode!==s.drawerMode)setExpandedUI(s.expanded,s.drawerMode||'chat',false);
+  updateHitTest();
 }
+// Native click-through is based on visible controls or the current character alpha,
+// never on the transparent stage rectangle. Keep all captures until button release.
+let cursorPoint={x:-1,y:-1,sequence:0},lastHit=null;
+const capturedPointers=new Set();
+function interactiveAt(x,y){
+  if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=innerWidth||y>=innerHeight)return false;
+  const element=document.elementFromPoint(x,y);
+  if(element?.closest('#petMenu:not([hidden]), .task-card, #drawer[data-open="true"], #taskDrawer:not([hidden]), #miniBubble:not([hidden])'))return true;
+  return !state.expanded&&stage.hitTest?.(x,y)===true;
+}
+function updateHitTest(force=false){
+  const interactive=!!pointer||capturedPointers.size>0||interactiveAt(cursorPoint.x,cursorPoint.y);
+  if(!force&&interactive===lastHit)return;
+  lastHit=interactive;hostApi().setHitTest?.({interactive,sequence:cursorPoint.sequence});
+}
+hostApi().onCursor?.(point=>{
+  if(!point||!Number.isFinite(point.x)||!Number.isFinite(point.y)||!Number.isSafeInteger(point.sequence))return;
+  cursorPoint=point;updateHitTest(true);
+});
+document.addEventListener('pointermove',event=>{
+  cursorPoint={...cursorPoint,x:event.clientX,y:event.clientY};updateHitTest();
+},{passive:true});
+document.addEventListener('pointerdown',event=>{
+  if(!interactiveAt(event.clientX,event.clientY))return;
+  capturedPointers.add(event.pointerId);hostApi().setInputCapture?.(true);updateHitTest();
+},true);
+function releaseCapture(event){
+  capturedPointers.delete(event.pointerId);
+  if(!capturedPointers.size)hostApi().setInputCapture?.(false);
+  updateHitTest();
+}
+for(const name of ['pointerup','pointercancel','lostpointercapture'])document.addEventListener(name,releaseCapture,true);
+let startupState=null,startupBusy=false;
+function renderStartup(value,message){
+  if(value&&typeof value.available==='boolean'&&typeof value.enabled==='boolean')startupState=value;
+  $('startupEnabled').checked=startupState?.enabled===true;
+  $('startupEnabled').disabled=startupBusy||startupState?.available!==true;
+  setLine('startupStatus',message||startupState?.status||'暂时无法读取启动设置，请重新打开菜单重试。');
+}
+async function refreshStartup(){
+  if(startupBusy)return;
+  startupBusy=true;renderStartup(null);
+  try{
+    const response=await fetch('/api/startup',{cache:'no-store'});
+    if(!response.ok)throw new Error('无法读取启动设置，请重新打开菜单重试。');
+    const value=await response.json();
+    if(typeof value.available!=='boolean'||typeof value.enabled!=='boolean')throw new Error('启动设置返回无效，请更新本机服务。');
+    renderStartup(value);
+  }catch(error){renderStartup(null,error.message);}
+  finally{startupBusy=false;renderStartup(null,$('startupStatus').textContent);}
+}
+$('startupEnabled').addEventListener('change',async event=>{
+  if(startupBusy)return;const enabled=event.target.checked;startupBusy=true;
+  renderStartup(null,enabled?'正在开启…':'正在关闭…');
+  try{
+    const result=await postJson('/api/startup',{enabled});
+    if(!result.ok)throw new Error(result.data?.error||'启动设置未保存，请重试。');
+    if(typeof result.data?.available!=='boolean'||typeof result.data?.enabled!=='boolean')throw new Error('启动设置返回无效，请更新本机服务。');
+    // Windows may keep its Startup Apps entry disabled; show the confirmed state and reason.
+    renderStartup(result.data);
+  }catch(error){renderStartup(null,error.message);}
+  finally{startupBusy=false;renderStartup(null,$('startupStatus').textContent);}
+});
 const taskCards=bindTaskCards($('taskCards'),$('allTasks'),$('menuTasks'),()=>setExpandedUI(true,'tasks'),n=>hostApi().setTaskCount?.(n));
 $('closeTasks').addEventListener('click',()=>setExpandedUI(false));
 function gestureStart(e,mode){
-  if(e.button!==0||pointer)return;const rect=avatar.getBoundingClientRect();pointer={id:e.pointerId,x:e.screenX,y:e.screenY,mode,moved:false,
+  if(e.button!==0||pointer||mode==='move'&&!stage.hitTest?.(e.clientX,e.clientY))return;const rect=avatar.getBoundingClientRect();pointer={id:e.pointerId,x:e.screenX,y:e.screenY,mode,moved:false,
     head:(e.clientY-rect.top)/rect.height<=.48&&(e.clientX-rect.left)/rect.width>.12&&(e.clientX-rect.left)/rect.width<.88};
   e.currentTarget.setPointerCapture(e.pointerId);hostApi().startPointer?.(mode);
 }
@@ -238,14 +304,15 @@ for(const [el,mode] of [[avatar,'move'],[$('resizeGrip'),'resize']]){
   el.addEventListener('pointerdown',e=>gestureStart(e,mode));el.addEventListener('pointermove',gestureMove);
   for(const end of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(end,gestureEnd);
 }
-avatar.addEventListener('contextmenu',e=>{e.preventDefault();showMenu(true);});
+avatar.addEventListener('contextmenu',e=>{e.preventDefault();if(stage.hitTest?.(e.clientX,e.clientY))showMenu(true);});
 avatar.addEventListener('keydown',e=>{if(['Enter',' ','ContextMenu'].includes(e.key)){e.preventDefault();showMenu(true);}});
-avatar.addEventListener('wheel',e=>{e.preventDefault();hostApi().setSize?.(Math.round(windowState.width*(e.deltaY<0?1.08:1/1.08)));},{passive:false});
-$('petWidth').addEventListener('input',e=>{const s=windowState;if(!s||!(s.maxWidth>s.minWidth))return;hostApi().setSize?.(Math.round(s.minWidth+(Number(e.target.value)-1)/199*(s.maxWidth-s.minWidth)));});
+avatar.addEventListener('wheel',e=>{if(!stage.hitTest?.(e.clientX,e.clientY))return;e.preventDefault();hostApi().setSize?.(windowState.width*(e.deltaY<0?1.08:1/1.08));},{passive:false});
+$('petWidth').addEventListener('input',e=>hostApi().setSizeLevel?.(Number(e.target.value)));
 $('menuPin').addEventListener('click',()=>setPinnedUI(!state.pinned));
 $('menuSettings').addEventListener('click',()=>{showMenu(false);hostApi().openSettings?.();});
 $('menuPat').addEventListener('click',async()=>{showMenu(false);const r=await postJson('/api/action',{action:'pat'});if(r.ok)applySnapshot(r.data);});
-window.addEventListener('blur',()=>showMenu(false));document.addEventListener('pointerdown',e=>{if(!petMenu.contains(e.target)&&!avatar.contains(e.target))showMenu(false);});
+window.addEventListener('blur',()=>{pointer=null;capturedPointers.clear();hostApi().endPointer?.();hostApi().setInputCapture?.(false);showMenu(false);});
+document.addEventListener('pointerdown',e=>{if(!petMenu.contains(e.target)&&!avatar.contains(e.target))showMenu(false);});
 $('miniReply').addEventListener('click', () => { setExpandedUI(true); $('utterance').focus(); });
 $('miniOpen').addEventListener('click', () => { setExpandedUI(true); $('utterance').focus(); });
 $('miniClose').addEventListener('click', () => { $('miniBubble').hidden = true; });
@@ -260,7 +327,7 @@ $('settingsBtn').addEventListener('click', () => {
     else setLine('voiceState', '当前运行环境没有提供设置窗口。');
   } catch (e) { console.warn(e); }
 });
-$('hideBtn').addEventListener('click', () => { try { if (typeof hostApi().hide === 'function') hostApi().hide(); } catch (e) { console.warn(e); } });
+$('hideBtn').addEventListener('click', () => {showMenu(false);try { hostApi().hide?.(); } catch (e) { console.warn(e); } });
 $('micBtn').addEventListener('click', () => startRecording());
 $('micDockBtn').addEventListener('click', () => { setExpandedUI(true); startRecording(); });
 $('cancelBtn').addEventListener('click', () => cancelVoice());

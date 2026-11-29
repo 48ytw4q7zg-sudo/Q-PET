@@ -193,16 +193,27 @@ internal static class Program
             return Results.Json(await service.TalkAsync(value.GetString()!,ct),Json);
         });
         app.MapGet("/api/social/state",(HttpRequest req)=>Results.Json(service.Social.State(req.Query["scope"].FirstOrDefault()??SocialEngine.Owner),Json));
+        app.MapGet("/api/social/qq/token",()=>Results.Json(service.Social.QqToken(),Json));
+        app.MapPost("/api/social/qq/token",async(HttpRequest req,CancellationToken ct)=>{
+            using var doc=await JsonDocument.ParseAsync(req.Body,cancellationToken:ct);
+            try{return Results.Json(service.Social.SetQqToken(doc.RootElement),Json);}
+            catch(QqCredentialException e){return Results.Json(new{error=e.Message},statusCode:422);}
+        });
+        app.MapPost("/api/social/qq/reconnect",()=>Results.Json(service.Social.ReconnectQq(),Json));
         app.MapGet("/api/providers",()=>Results.Json(service.Social.Providers(),Json));
         app.MapPost("/api/providers/import",async(CancellationToken ct)=>Results.Json(await service.Social.ImportProvidersAsync(ct),Json));
         app.MapPost("/api/providers/clear",()=>Results.Json(service.Social.ClearProviders(),Json));
         app.MapPost("/api/providers/select",(ProviderChoice p)=>Results.Json(service.Social.SelectProvider(p.Key),Json));
         app.MapPost("/api/providers/test",async(ModelChoice m,CancellationToken ct)=>Results.Json(await service.Social.TestProviderAsync(m.Model,ct),Json));
+        app.MapGet("/api/startup",()=>Results.Json(LoginStartup.State(),Json));
         app.MapPost("/api/startup",async(HttpRequest req,CancellationToken ct)=>{
             using var doc=await JsonDocument.ParseAsync(req.Body,cancellationToken:ct);
             if(doc.RootElement.ValueKind!=JsonValueKind.Object || !doc.RootElement.TryGetProperty("enabled",out var value) ||
                 value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))throw new ArgumentException("请选择启用或关闭登录启动。");
-            return Results.Json(LoginStartup.Set(value.GetBoolean()),Json);
+            try{return Results.Json(LoginStartup.Set(value.GetBoolean()),Json);}
+            catch(Exception e) when(e is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException or System.Security.SecurityException){
+                return Results.Json(new{error="无法更改当前用户的开机自启动项，请检查启动文件夹权限或 Windows Script Host 后重试。"},statusCode:422);
+            }
         });
         app.MapPost("/api/social/models/refresh",async(CancellationToken ct)=>{
             try{
@@ -242,6 +253,7 @@ internal static class Program
             ["hd-stage.mjs"] = "text/javascript",
             ["motion-mesh.mjs"] = "text/javascript",["warp-canvas.mjs"]="text/javascript",
             ["task-cards.mjs"] = "text/javascript",
+            ["hit-test.mjs"] = "text/javascript",
             ["provider-ui.mjs"] = "text/javascript",
             ["assets/spritesheet.webp"] = "image/webp",
             ["assets/gestures.webp"] = "image/webp",

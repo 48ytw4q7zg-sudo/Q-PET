@@ -14,6 +14,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 MODEL = "glm-5.4"
+MODELS = (MODEL, "step-5-preview", "hy4flash-free", "fixture/step-5-preview:high")
+OUTPUT_TOKEN_BUDGET = 4096
 DECISION = "鲸尾测试成功"
 PROACTIVE = "你说的鲸尾后来呢"
 parser = argparse.ArgumentParser(description=__doc__)
@@ -63,7 +65,7 @@ class FixtureProvider(BaseHTTPRequestHandler):
         proactive = context["purpose"] == "proactive"
         plan = dict(watch=True, speak=True, lines=[dict(text=PROACTIVE if proactive else DECISION, replyTo=None)],
                     endRound=True, nextCue="下回再说", gesture="inspect")
-        payload = json.dumps({"type": "message", "role": "assistant", "model": MODEL, "content": [
+        payload = json.dumps({"type": "message", "role": "assistant", "model": request["model"], "content": [
             {"type": "text", "text": json.dumps(plan, ensure_ascii=False)}], "stop_reason": "end_turn"}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -87,7 +89,8 @@ def exercise(backend):
         provider.unsolicited = threading.Event()
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         config = dict(name="fixture", baseUrl=f"http://127.0.0.1:{provider.server_port}", api="anthropic-messages",
-                      credentialRef=dict(source="env", id="Q_PET_MODEL_KEY"), defaultModel=MODEL, models=[dict(id=MODEL)])
+                      credentialRef=dict(source="env", id="Q_PET_MODEL_KEY"), defaultModel=MODEL,
+                      models=[dict(id=model) for model in MODELS])
         (social / "model-provider.json").write_text(json.dumps(config), encoding="utf-8")
         env = {**os.environ, "Q_PET_DATA_DIR": str(profile), "Q_PET_SESSIONS_DIR": str(root / "sessions"),
                "Q_PET_MODEL_KEY": provider.key}
@@ -117,7 +120,8 @@ def exercise(backend):
             address = urlsplit(cli("--url"))
             origin = f"http://127.0.0.1:{address.port}"
             s = api("/api/social/state")[1]
-            check(s["agent"]["available"][backend] and s["model"]["models"] == [MODEL], backend+" executable and isolated model")
+            check(s["agent"]["available"][backend] and set(s["model"]["models"]) == set(MODELS),
+                  backend+" executable and isolated model catalog")
             if args.startup:
                 link=profile/"startup-shortcuts"/"Q-PET Desktop.lnk"
                 check(api("/api/startup",{"enabled":"yes"})[0]==400 and not link.exists(),"invalid startup request has no effect")
@@ -127,17 +131,20 @@ def exercise(backend):
                 check(not api("/api/startup",{"enabled":False})[1]["enabled"] and not link.exists(),
                       "turning off login removes only the isolated shortcut")
             code, _ = api("/api/social/settings", dict(agentBackend=backend, modelEnabled=True, modelId=MODEL,
-                channel="desktop", proactiveEnabled=False, idleMinutes=1, cooldownMinutes=60, **{"from": "00:00", "until": "00:00"}))
+                modelOutputTokens=OUTPUT_TOKEN_BUDGET, channel="desktop", proactiveEnabled=False,
+                idleMinutes=1, cooldownMinutes=60, **{"from": "00:00", "until": "00:00"}))
             check(code == 200 and not provider.calls, backend+" selection starts no inference")
             marker = "whale-"+secrets.token_hex(4)
             # A stated preference creates a card; the explicit question derives an intention from that same event.
-            _, talk = api("/api/talk", {"text": "我喜欢蓝鲸，我想弄明白鲸尾"+marker})
+            initial_text = "我喜欢蓝鲸，我想弄明白鲸尾"+marker
+            _, talk = api("/api/talk", {"text": initial_text})
             state = api("/api/social/state")[1]
             check(talk["conversationLines"][0]["text"] == DECISION and state["agent"]["lastRoute"] == backend,
                   backend+" real subprocess returns a structured reply")
             req, ctx = provider.calls[-1]
-            check(len(provider.calls) == 1 and req["model"] == MODEL and marker in ctx["message"]["text"]
-                  and not req.get("tools") and req["max_tokens"] == 384, backend+" scoped, tool-free, bounded model request")
+            check(len(provider.calls) == 1 and req["model"] == MODEL and ctx["message"]["text"] == initial_text
+                  and not req.get("tools") and req["max_tokens"] == OUTPUT_TOKEN_BUDGET,
+                  backend+" scoped, tool-free, bounded model request")
             api("/api/talk", {"text": "还记得吗"})
             check(marker in json.dumps(provider.calls[-1][1]["activeCard"], ensure_ascii=False), backend+" receives its scoped active memory")
             check(not list((social/"agent-turns").glob("*")), backend+" ephemeral runtime directory released")
@@ -155,10 +162,32 @@ def exercise(backend):
                 check(bubble and bubble["text"] == PROACTIVE and provider.calls[-1][1]["purpose"] == "proactive" and
                       marker in provider.calls[-1][1]["message"]["text"] and len(provider.calls) == 3,
                       backend+" proactive bubble comes from the real agent and the original intention")
-            api("/api/social/settings", {"modelEnabled": False, "proactiveEnabled": False})
+            # Reuse the same service and profile: three extra turns per backend
+            # cover model switching without repeating the idle/startup checks.
+            # The last ID is literal, not a provider selector or thinking suffix.
+            for model_id, budget in [(MODELS[1], OUTPUT_TOKEN_BUDGET), (MODELS[2], OUTPUT_TOKEN_BUDGET), (MODELS[3], 1024)]:
+                before = len(provider.calls)
+                code, _ = api("/api/social/settings", {"modelId": model_id, "modelOutputTokens": budget, "proactiveEnabled": False})
+                selected = api("/api/social/state")[1]
+                check(code == 200 and selected["settings"]["modelId"] == model_id
+                      and selected["settings"]["modelOutputTokens"] == budget and len(provider.calls) == before,
+                      backend+" switches model and output budget without inference: "+model_id)
+                text = '请核对本轮输入：蓝鲸 🐋 "'+model_id+'"；轮次 '+secrets.token_hex(4)
+                code, talk = api("/api/talk", {"text": text})
+                selected = api("/api/social/state")[1]
+                check(code == 200 and talk.get("conversationLines") and talk["conversationLines"][0]["text"] == DECISION
+                      and selected["agent"]["lastRoute"] == backend and len(provider.calls) == before+1,
+                      backend+" real subprocess answers once using "+model_id)
+                req, ctx = provider.calls[-1]
+                check(req["model"] == model_id and ctx["message"]["text"] == text and not req.get("tools")
+                      and req["max_tokens"] == budget,
+                      backend+" forwards exact selected model, input and output budget for "+model_id)
+            api("/api/social/settings", {"modelEnabled": False, "proactiveEnabled": False, "modelOutputTokens": OUTPUT_TOKEN_BUDGET})
             before = len(provider.calls)
             api("/api/talk", {"text": "你好"})
-            check(len(provider.calls) == before and api("/api/social/state")[1]["agent"]["lastRoute"] == "offline",
+            final_state = api("/api/social/state")[1]
+            check(len(provider.calls) == before and final_state["agent"]["lastRoute"] == "offline"
+                  and final_state["settings"]["modelOutputTokens"] == OUTPUT_TOKEN_BUDGET,
                   backend+" kill switch prevents model calls")
         finally:
             try:

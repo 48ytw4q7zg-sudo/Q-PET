@@ -35,17 +35,19 @@ internal static class LoginStartup
     internal static StartupState State()
     {
         lock(Gate){
-            if(!OperatingSystem.IsWindows()||!DesktopLauncher.Installed)return new(false,false,"安装桌面分身后可启用。");
-            if(!File.Exists(Link))return new(true,false,"Windows 登录时自动启动已关闭。");
+            if(!OperatingSystem.IsWindows())return new(false,false,"开机自启动仅支持 Windows。");
+            if(!DesktopLauncher.Installed)return new(false,false,"安装桌面分身后可启用开机自启动。");
             try{
+                if(!Path.IsPathFullyQualified(Folder))return new(false,false,"无法找到当前用户的启动文件夹。");
+                if(!File.Exists(Link))return new(true,false,"Windows 登录时自动启动已关闭。");
                 if(!Shortcut(Link,false))return new(false,false,"同名启动项属于其他程序。");
-                if(Isolated is null){
+                if(Isolated is not {Length:>0}){
                     using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder");
                     if(key?.GetValue(Name) is byte[] {Length:>0} flag && flag[0] is 3 or 7)
                         return new(true,false,"Windows 已禁用该项，可在任务管理器的「启动应用」中启用。");
                 }
                 return new(true,true,"Windows 登录后启动分身和本地服务。");
-            }catch(Exception e) when(e is COMException or IOException or UnauthorizedAccessException){
+            }catch(Exception e) when(e is COMException or IOException or UnauthorizedAccessException or System.Security.SecurityException){
                 return new(false,false,"无法读取当前用户的启动项。");
             }
         }

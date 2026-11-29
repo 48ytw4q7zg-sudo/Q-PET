@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -15,6 +17,7 @@ internal sealed class QqBridge : IAsyncDisposable
     private readonly Func<string,string,bool> wasSelf;
     private readonly Action<string,string,string> acknowledge;
     private readonly Action<Incoming,SocialPlan> finishRound;
+    private readonly Func<string?>? tokenProvider;
     private readonly CancellationTokenSource stop=new();
     private readonly SemaphoreSlim send=new(1,1);
     private readonly object gate=new();
@@ -28,15 +31,17 @@ internal sealed class QqBridge : IAsyncDisposable
     private ClientWebSocket? socket;
     private CancellationTokenSource? current;
     private volatile string status="未连接";
+    private volatile bool protocolReady;
+    private volatile bool accountHealthy=true;
     internal string Status=>status;
-    internal bool Ready=>socket?.State==WebSocketState.Open;
+    internal bool Ready=>protocolReady&&accountHealthy&&socket?.State==WebSocketState.Open;
     // The only sticker ids an agent may request; each maps to art-stickers/{id}.png. Label = "[sticker:{id}]".
     private static readonly string[] Stickers=["doze","stretch","coffee","inspect","snack","blush","cube","surprise"];
     private const int LaneCapacity=64,PokeMemory=512,PokeWindowSeconds=600;
     private static readonly Regex NameJunk=new(@"\[CQ:[^\]]*\]|[\p{C}\[\]<>]",RegexOptions.CultureInvariant);
 
-    internal QqBridge(Func<SocialSettings> settings,Func<Incoming,CancellationToken,Task<SocialPlan>> decide,Func<string,string,bool> wasSelf,Action<string,string,string> acknowledge,Action<Incoming,SocialPlan> finishRound)
-    {this.settings=settings;this.decide=decide;this.wasSelf=wasSelf;this.acknowledge=acknowledge;this.finishRound=finishRound;runner=Task.Run(RunAsync);}
+    internal QqBridge(Func<SocialSettings> settings,Func<Incoming,CancellationToken,Task<SocialPlan>> decide,Func<string,string,bool> wasSelf,Action<string,string,string> acknowledge,Action<Incoming,SocialPlan> finishRound,Func<string?>? tokenProvider=null)
+    {this.settings=settings;this.decide=decide;this.wasSelf=wasSelf;this.acknowledge=acknowledge;this.finishRound=finishRound;this.tokenProvider=tokenProvider;runner=Task.Run(RunAsync);}
 
     private sealed class Lane
     {
@@ -53,22 +58,104 @@ internal sealed class QqBridge : IAsyncDisposable
     internal static bool AccountId(string? id)=>id is {Length:>=1 and <=20}&&id.All(char.IsAsciiDigit)&&id!="0";
     private static string Id(JsonElement obj,string name)=>obj.ValueKind==JsonValueKind.Object&&obj.TryGetProperty(name,out var v)&&v.ValueKind is JsonValueKind.Number or JsonValueKind.String ? v.ToString() : "";
 
+    private sealed class GatewayConfigurationException(string message):IOException(message);
+    private string? Token()
+    {
+        string? key;
+        try{key=tokenProvider?.Invoke()??Environment.GetEnvironmentVariable("Q_PET_ONEBOT_TOKEN");}
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException or PlatformNotSupportedException or System.Security.SecurityException)
+        {throw new GatewayConfigurationException("无法读取 OneBot Token，请重新保存令牌或检查环境变量");}
+        key=key?.Trim();
+        if(string.IsNullOrEmpty(key))return null;
+        if(key.Length>2048||key.Any(c=>c<'!'||c>'~'))
+            throw new GatewayConfigurationException("OneBot Token 格式无效，请填写不含空白或换行的单行令牌");
+        return key;
+    }
+
+    private static string ConnectionFailure(Exception error,HttpStatusCode httpStatus,bool connected)
+    {
+        if(error is GatewayConfigurationException)return error.Message;
+        var code=(int)httpStatus;
+        if(!connected&&code is >=100 and <=599 && code!=101)return code switch{
+            401=>"网关鉴权失败（HTTP 401），请核对 OneBot Token；等待重连",
+            403=>"网关拒绝访问（HTTP 403），请核对 OneBot Token 和网关权限；等待重连",
+            404=>"网关路径不存在（HTTP 404），请核对正向 WebSocket 地址，通常使用 /；等待重连",
+            200=>"该端口未提供 WebSocket 握手（HTTP 200），请核对 OneBot 服务端口；等待重连",
+            _=>$"WebSocket 握手失败（HTTP {code}），请核对正向网关地址；等待重连"};
+        for(Exception? cause=error;cause is not null;cause=cause.InnerException)
+            if(cause is SocketException socketError)return socketError.SocketErrorCode switch{
+                SocketError.ConnectionRefused=>"网关端口拒绝连接，请启动并启用正向 WebSocket 服务器；等待重连",
+                SocketError.TimedOut=>"网关连接超时，请检查服务与端口；等待重连",
+                SocketError.HostUnreachable or SocketError.NetworkUnreachable=>"无法到达本机网关地址，请检查服务监听地址；等待重连",
+                _=>"网关网络连接中断；等待重连"};
+        if(error is OperationCanceledException)return connected?
+            "网关连接失去响应，可能是心跳超时或连接中断；等待重连":"网关握手超时，请检查正向 WebSocket 服务与端口；等待重连";
+        if(error is InvalidDataException)return "网关事件超过 64 KiB，已断开并等待重连";
+        if(error is ArgumentException)return "网关地址或令牌格式无效，请检查连接设置";
+        return connected?"网关连接中断；等待重连":"无法建立 WebSocket 连接，请检查正向网关地址与服务；等待重连";
+    }
+
+    private static bool OneBotEvent(JsonElement value)
+    {
+        if(value.ValueKind!=JsonValueKind.Object||!AccountId(Id(value,"self_id")))return false;
+        return Id(value,"post_type") switch{
+            "message" or "message_sent"=>Id(value,"message_type") is "private" or "group" &&
+                value.TryGetProperty("message",out var message)&&message.ValueKind is JsonValueKind.Array or JsonValueKind.String,
+            "notice"=>Id(value,"notice_type").Length>0,
+            "request"=>Id(value,"request_type") is "friend" or "group",
+            "meta_event"=>Id(value,"meta_event_type") switch{
+                "lifecycle"=>Id(value,"sub_type") is "connect" or "enable" or "disable",
+                "heartbeat"=>value.TryGetProperty("status",out var health)&&health.ValueKind==JsonValueKind.Object,
+                _=>false},
+            _=>false};
+    }
+
+    private void ObserveProtocol(JsonElement value)
+    {
+        if(!OneBotEvent(value))return;
+        bool first=!protocolReady;
+        protocolReady=true;
+        if(Id(value,"post_type")=="meta_event"&&Id(value,"meta_event_type")=="lifecycle"){
+            accountHealthy=Id(value,"sub_type")!="disable";
+            status=accountHealthy?"OneBot v11 已连接":"OneBot 网关报告已停用，等待恢复";
+        }else if(Id(value,"post_type")=="meta_event"&&Id(value,"meta_event_type")=="heartbeat"&&value.TryGetProperty("status",out var health)){
+            var offline=health.TryGetProperty("online",out var online)&&online.ValueKind==JsonValueKind.False;
+            var unhealthy=health.TryGetProperty("good",out var good)&&good.ValueKind==JsonValueKind.False;
+            accountHealthy=!offline&&!unhealthy;
+            status=offline?"OneBot 网关已接通，但 QQ 账号离线，请检查 NapCat 登录状态":
+                unhealthy?"OneBot 网关已接通，但网关报告状态异常":"OneBot v11 已连接";
+        }else if(first||Id(value,"post_type") is "message" or "message_sent"){
+            accountHealthy=true;status="OneBot v11 已连接";
+        }
+    }
+
     private async Task RunAsync()
     {
         using var http=new HttpMessageInvoker(new SocketsHttpHandler{UseProxy=false,UseCookies=false,AllowAutoRedirect=false,ConnectTimeout=TimeSpan.FromSeconds(3)});
+        bool retrying=false;string lastGateway="";
         while(!stop.IsCancellationRequested){
             var cfg=settings();
-            if(!cfg.QqEnabled){status="已关闭";await Task.Delay(600,stop.Token);continue;}
+            if(!cfg.QqEnabled){status="已关闭";retrying=false;await Task.Delay(600,stop.Token);continue;}
             using var ws=new ClientWebSocket();using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);current=lifetime;
             var ct=lifetime.Token;
             // Receive must keep draining action ACKs even while model calls are outstanding.
             var inbox=Channel.CreateBounded<Incoming>(new BoundedChannelOptions(256){SingleReader=true,SingleWriter=true,FullMode=BoundedChannelFullMode.DropOldest});
-            Task? consumer=null;
+            Task? consumer=null;bool connected=false;
             try{
-                status="正在连接";var key=Environment.GetEnvironmentVariable("Q_PET_ONEBOT_TOKEN");
-                if(!string.IsNullOrWhiteSpace(key))ws.Options.SetRequestHeader("Authorization","Bearer "+key);
+                if(!retrying||lastGateway!=cfg.Gateway)status="正在连接";
+                lastGateway=cfg.Gateway;
+                if(!ValidEndpoint(cfg.Gateway))throw new GatewayConfigurationException("网关地址须为本机 ws:// 或 wss:// 地址，且不能在地址中填写令牌");
+                var endpoint=new Uri(cfg.Gateway);
+                if(endpoint.AbsolutePath.TrimEnd('/') is "/api" or "/event")
+                    throw new GatewayConfigurationException("Q-PET 需要同时收发的正向 WebSocket 接口，请使用 /，不要使用 /api 或 /event");
+                var key=Token();
+                if(key is not null)ws.Options.SetRequestHeader("Authorization","Bearer "+key);
+                ws.Options.CollectHttpResponseDetails=true;
+                ws.Options.KeepAliveInterval=TimeSpan.FromSeconds(20);
+                ws.Options.KeepAliveTimeout=TimeSpan.FromSeconds(10);
                 using(var handshake=CancellationTokenSource.CreateLinkedTokenSource(ct)){handshake.CancelAfter(5000);await ws.ConnectAsync(new Uri(cfg.Gateway),http,handshake.Token);}
-                socket=ws;status="OneBot 已连接";
+                connected=true;retrying=false;protocolReady=false;accountHealthy=true;
+                socket=ws;status="WebSocket 已握手，等待 OneBot v11 事件确认";
                 lock(gate){pending.Clear();accepting=true;}
                 consumer=ConsumeAsync(inbox.Reader,ct);
                 var buffer=new byte[64*1024];
@@ -78,17 +165,31 @@ internal sealed class QqBridge : IAsyncDisposable
                         if(offset==buffer.Length)throw new InvalidDataException("OneBot 消息过大");
                         received=await ws.ReceiveAsync(buffer.AsMemory(offset),ct);offset+=received.Count;
                     }while(!received.EndOfMessage&&received.MessageType!=WebSocketMessageType.Close);
-                    if(received.MessageType==WebSocketMessageType.Close)break;
-                    if(received.MessageType!=WebSocketMessageType.Text)continue;
+                    if(received.MessageType==WebSocketMessageType.Close){
+                        status=ws.CloseStatus is {} close?$"网关关闭了连接（代码 {(int)close}）；等待重连":"网关关闭了连接；等待重连";
+                        retrying=true;break;
+                    }
+                    if(received.MessageType!=WebSocketMessageType.Text){if(!protocolReady)status="网关返回非文本数据，请核对 OneBot v11 正向 WebSocket 端口";continue;}
                     Incoming? input;
-                    try{using var doc=JsonDocument.Parse(buffer.AsMemory(0,offset));input=Decode(doc.RootElement,settings());}
-                    catch(JsonException){continue;}
+                    try{
+                        using var doc=JsonDocument.Parse(buffer.AsMemory(0,offset));
+                        ObserveProtocol(doc.RootElement);
+                        if(!protocolReady)status="网关返回的事件不符合 OneBot v11，请核对正向 WebSocket 端口";
+                        input=Decode(doc.RootElement,settings());
+                    }
+                    catch(JsonException){if(!protocolReady)status="网关返回无效 JSON，请核对 OneBot v11 正向 WebSocket 端口";continue;}
                     if(input is not null)inbox.Writer.TryWrite(input);
                     if(consumer.IsFaulted)await consumer;
                 }
-            }catch(Exception e) when(e is WebSocketException or HttpRequestException or IOException or InvalidDataException or OperationCanceledException or InvalidOperationException){status="网关离线，等待重连";}
+                if(ct.IsCancellationRequested){status=stop.IsCancellationRequested?"QQ 网关已停止":settings().QqEnabled?"正在重新连接":"已关闭";retrying=false;}
+                else if(!retrying){status="网关连接已结束；等待重连";retrying=true;}
+            }catch(OperationCanceledException)when(ct.IsCancellationRequested){
+                status=stop.IsCancellationRequested?"QQ 网关已停止":settings().QqEnabled?"正在重新连接":"已关闭";retrying=false;
+            }catch(Exception e) when(e is WebSocketException or HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ArgumentException){
+                status=ConnectionFailure(e,ws.HttpStatusCode,connected);retrying=true;
+            }
             finally{
-                socket=null;current=null;
+                protocolReady=false;socket=null;current=null;
                 lock(gate){
                     accepting=false;
                     foreach(var p in pending)if(pending.TryRemove(p.Key,out var wait))wait.Ack.TrySetResult(false);
@@ -213,7 +314,7 @@ internal sealed class QqBridge : IAsyncDisposable
     {
         var cfg=settings();var ws=socket;
         string target=Target(scope,cfg,out bool dm);
-        if(ws?.State!=WebSocketState.Open||!ScopeAllowed(cfg,target,dm))return false;
+        if(!Ready||ws?.State!=WebSocketState.Open||!ScopeAllowed(cfg,target,dm))return false;
         var segments=new List<object>();
         if(line.ReplyTo is {Length:>0 and <=20} id&&long.TryParse(id,out _))segments.Add(new{type="reply",data=new{id}});
         segments.Add(new{type="text",data=new{text=line.Text}});
@@ -234,7 +335,7 @@ internal sealed class QqBridge : IAsyncDisposable
         if(bytes.Length<8||bytes.Length>1024*1024||!bytes.AsSpan(0,8).SequenceEqual(new byte[]{0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A}))return false;
         var args=new Dictionary<string,object>{{dm?"user_id":"group_id",target},{"message",new object[]{new{type="image",data=new{file="base64://"+Convert.ToBase64String(bytes)}}}}};
         var ws=socket;
-        if(ws?.State!=WebSocketState.Open)return false;
+        if(!Ready||ws?.State!=WebSocketState.Open)return false;
         return await DispatchAsync(dm,args,"[sticker:"+gesture+"]",scope,ws,cfg,ct);
     }
 
@@ -251,7 +352,7 @@ internal sealed class QqBridge : IAsyncDisposable
             var pkt=JsonSerializer.SerializeToUtf8Bytes(new{action=dm?"send_private_msg":"send_group_msg",@params=args,echo});
             await send.WaitAsync(ct);try{
                 var live=settings();var original=Target(scope,cfg,out _);
-                if(!ScopeAllowed(live,original,dm)||Target(scope,live,out _)!=original||ws!=socket||ct.IsCancellationRequested)return false;
+                if(!Ready||!ScopeAllowed(live,original,dm)||Target(scope,live,out _)!=original||ws!=socket||ct.IsCancellationRequested)return false;
                 await ws.SendAsync(pkt.AsMemory(),WebSocketMessageType.Text,true,ct);
             }finally{send.Release();}
             try{return await ack.Task.WaitAsync(TimeSpan.FromSeconds(6),ct);}

@@ -42,7 +42,7 @@ internal sealed partial class LocalModel
         }catch(OperationCanceledException)when(!ct.IsCancellationRequested){throw new InvalidDataException("读取 CC Switch 配置超时，请稍后重试。");}
         finally{if(!proc.HasExited)proc.Kill(entireProcessTree:true);}
     }
-    private static string[] RowModels(SwitchRow row)=>row.Models.Select(v=>v.TryGetProperty("id",out var id)?id.GetString():null)
+    private static string[] RowModels(SwitchRow row)=>row.Models.Select(v=>v.ValueKind==JsonValueKind.Object&&v.TryGetProperty("id",out var id)&&id.ValueKind==JsonValueKind.String?id.GetString():null)
         .Where(UsableId).Cast<string>().Distinct(StringComparer.Ordinal).ToArray();
     private static Provider? AsProvider(SwitchRow? row)
     {
@@ -50,7 +50,12 @@ internal sealed partial class LocalModel
             !Uri.TryCreate(row.BaseUrl,UriKind.Absolute,out var uri)||!(LocalUri(row.BaseUrl,out _)||uri.Scheme=="https")||
             uri.UserInfo.Length!=0||uri.Query.Length!=0||uri.Fragment.Length!=0)return null;
         var models=RowModels(row);var preferred=models.Contains("glm-5.4")?"glm-5.4":models.Contains(row.DefaultModel)?row.DefaultModel:models.FirstOrDefault()??"";
-        return new(row.BaseUrl,row.Api,new("cc-switch",RowId(row),row.Fingerprint),preferred,models.Select(v=>new ModelId(v)).ToArray());
+        int? Maximum(string id){
+            var entry=row.Models.FirstOrDefault(v=>v.ValueKind==JsonValueKind.Object&&v.TryGetProperty("id",out var key)&&key.ValueKind==JsonValueKind.String&&key.GetString()==id);
+            return entry.ValueKind==JsonValueKind.Object&&entry.TryGetProperty("maxTokens",out var field)&&
+                field.ValueKind==JsonValueKind.Number&&field.TryGetInt32(out var n)&&n>0?n:null;
+        }
+        return new(row.BaseUrl,row.Api,new("cc-switch",RowId(row),row.Fingerprint),preferred,models.Select(v=>new ModelId(v,Maximum(v))).ToArray());
     }
     internal object SwitchState(){
         lock(directoryLock){var shelf=Shelf();return new{selected=shelf.Selected,entries=shelf.Entries.Select(r=>new{
