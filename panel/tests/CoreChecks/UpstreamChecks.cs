@@ -144,7 +144,8 @@ internal static class UpstreamChecks
                 {
                     @ref = phase == "notes-wrong-ref" ? "refs/notes/untrusted-report" : "refs/notes/qpet-upstream-status",
                     @object = new { type = phase == "notes-wrong-type" ? "tag" : "commit",
-                        sha = phase == "notes-wrong-sha" ? "https://untrusted.example.invalid/secret" : reportSha,
+                        sha = phase == "notes-wrong-sha" ? "https://untrusted.example.invalid/secret" :
+                            phase == "notes-sha-newline" ? reportSha + "\n" : reportSha,
                         url = "https://untrusted.example.invalid/never-follow" },
                 });
             }
@@ -243,7 +244,33 @@ internal static class UpstreamChecks
                 check(service.Get().Error.Contains("缓存") && !JsonSerializer.Serialize(service.Get(), json).Contains("untrusted.example.invalid"),
                     "persisted weekly metadata cannot inject a report identity, provenance or display link: " + forgedField);
             }
+            foreach (var malformedHash in new[] { "baseCommit", "reportCommit", "headCommit" })
+            {
+                var forgedCache = JsonNode.Parse(validCache)!;
+                var forgedWeekly = forgedCache["report"]!["weekly"]!;
+                if (malformedHash == "headCommit") forgedWeekly["sources"]![0]![malformedHash] = new string('b', 40) + "\n";
+                else forgedWeekly[malformedHash] = (malformedHash == "baseCommit" ? new string('a', 40) : reportSha) + "\n";
+                if (malformedHash == "reportCommit") forgedCache["report"]!["commit"] = reportSha + "\n";
+                var damagedBytes = forgedCache.ToJsonString(); File.WriteAllText(cacheFile, damagedBytes);
+                check(service.Get().Error.Contains("缓存") && File.ReadAllText(cacheFile) == damagedBytes,
+                    "persisted weekly hashes reject a trailing newline without rewriting the cache: " + malformedHash);
+            }
+            var weeklyIdentity = weeklyState.Report!.Weekly!;
+            check((weeklyIdentity with { ReportCommit = reportSha + "\n" }).Url.Length == 0 &&
+                (weeklyIdentity with { Week = weeklyIdentity.Week + "\n" }).Url.Length == 0 &&
+                new UpstreamMaintenance.Snapshot { Report = weeklyState.Report with { Commit = reportSha + "\n" } }.ReportUrl ==
+                    "https://github.com/" + project + "/blob/main/third_party/upstream-status.json",
+                "report links cannot embed a newline-terminated SHA or ISO week in a GitHub path");
             File.WriteAllText(cacheFile, validCache);
+            var currentClock = clock; var cachedRequests = calls.Count;
+            clock = clock.AddDays(7);
+            var expiredProjection = service.Get();
+            check(expiredProjection.Report is { Weekly: null } && expiredProjection.Error.Length == 0 &&
+                expiredProjection.Report.Commit == weeklyState.Report!.Commit && expiredProjection.MainCommit == weeklyState.MainCommit &&
+                expiredProjection.LastAttemptAt == weeklyState.LastAttemptAt && expiredProjection.LastSuccessAt == weeklyState.LastSuccessAt &&
+                calls.Count == cachedRequests && File.ReadAllText(cacheFile) == validCache,
+                "crossing the Singapore week only clears the weekly projection while retaining metadata and untouched cache bytes");
+            clock = currentClock;
             var boundary = WeeklyFixture(); boundary["generatedAt"] = "2026-11-29T16:00:00Z";
             check(UpstreamMaintenance.ParseWeekly(boundary, reportSha, clock)?.Week == "2026-W49",
                 "weekly metadata uses the same Sunday 16:00 UTC to Singapore Monday ISO-week boundary as Actions");
@@ -252,18 +279,30 @@ internal static class UpstreamChecks
             try { UpstreamMaintenance.ParseWeekly(boundary, reportSha, clock); }
             catch (InvalidDataException) { boundaryRejected = true; }
             check(boundaryRejected, "a UTC Sunday timestamp cannot claim the next Singapore week before its actual boundary");
-            foreach (var invalidWeekly in new[] { "week", "future", "repository", "duplicate", "aggregate", "model", "url" })
+            var weekBoundary = DateTimeOffset.Parse("2026-11-29T16:00:00Z");
+            foreach (var (generatedAt, checkedAt) in new[]
+                { (weekBoundary.AddTicks(-1), weekBoundary), (weekBoundary, weekBoundary.AddTicks(-1)) })
+            {
+                var staleWeekRejected = false;
+                try { UpstreamMaintenance.ParseWeekly(WeeklyFixture(at: generatedAt), reportSha, checkedAt); }
+                catch (InvalidDataException) { staleWeekRejected = true; }
+                check(staleWeekRejected, "weekly evidence must match the current Singapore week even within the five-minute clock allowance");
+            }
+            foreach (var invalidWeekly in new[] { "week", "old-week", "future", "repository", "duplicate", "aggregate", "model", "url", "base-sha-newline", "head-sha-newline" })
             {
                 weekly = WeeklyFixture("maibot-docs", "high");
                 switch (invalidWeekly)
                 {
                     case "week": weekly["week"] = "2026-W99"; break;
+                    case "old-week": weekly = WeeklyFixture("maibot-docs", "high", clock.AddDays(-7)); break;
                     case "future": weekly["generatedAt"] = "2026-12-07T03:17:00Z"; weekly["week"] = "2026-W50"; break;
                     case "repository": weekly["sources"]![7]!["repository"] = "attacker/docs"; break;
                     case "duplicate": weekly["sources"]![7]!["id"] = "llbot-docs"; break;
                     case "aggregate": weekly["potentialImpact"] = false; break;
                     case "model": weekly["modelAssisted"] = true; break;
                     case "url": weekly["url"] = "https://untrusted.example.invalid/weekly"; break;
+                    case "base-sha-newline": weekly["baseCommit"] = new string('a', 40) + "\n"; break;
+                    case "head-sha-newline": weekly["sources"]![0]!["headCommit"] = new string('b', 40) + "\n"; break;
                 }
                 clock = clock.AddMinutes(16);
                 var rejectedWeekly = await service.CheckAsync(CancellationToken.None);
@@ -287,7 +326,7 @@ internal static class UpstreamChecks
             check(legacyConfiguration.Available && legacyConfiguration.LastAttemptStatus == "ok" && legacyConfiguration.Report?.Source == "automation-status-notes",
                 "an older fixed-branch policy remains compatible while the updated reader prefers durable notes reports");
             File.WriteAllText(policyFile, notesPolicy);
-            foreach (var notesFailure in new[] { "notes-wrong-ref", "notes-wrong-type", "notes-wrong-sha", "notes-ref-denied", "notes-content-missing" })
+            foreach (var notesFailure in new[] { "notes-wrong-ref", "notes-wrong-type", "notes-wrong-sha", "notes-sha-newline", "notes-ref-denied", "notes-content-missing" })
             {
                 var lastSuccess = service.Get().LastSuccessAt;
                 clock = clock.AddMinutes(16); phase = notesFailure; before = calls.Count;
@@ -296,6 +335,8 @@ internal static class UpstreamChecks
                     !calls.Skip(before).Any(path => path.Contains("automation%2Fupstream-status") || path.EndsWith("?ref=" + mainSha)) &&
                     !JsonSerializer.Serialize(brokenNotes, json).Contains("private-notes-error"),
                     "notes failure cannot silently fall back to old reports or follow untrusted reference values: " + notesFailure);
+                if (notesFailure == "notes-sha-newline") check(!calls.Skip(before).Any(path => path.Contains("/contents/third_party/upstream-status.json")),
+                    "maintenance rejects a newline-terminated notes commit before constructing any pinned content request");
             }
 
             clock = clock.AddMinutes(16); phase = "commit-status-valid";
@@ -376,8 +417,11 @@ internal static class UpstreamChecks
         finally { await server.StopAsync(); }
     }
 
-    internal static JsonObject WeeklyFixture(string affected = "", string risk = "low")
+    internal static JsonObject WeeklyFixture(string affected = "", string risk = "low", DateTimeOffset? at = null)
     {
+        var generated = at ?? DateTimeOffset.Parse("2026-11-30T03:17:00Z");
+        var local = generated.ToOffset(TimeSpan.FromHours(8)).DateTime;
+        var week = $"{System.Globalization.ISOWeek.GetYear(local):D4}-W{System.Globalization.ISOWeek.GetWeekOfYear(local):D2}";
         var sources = new[]
         {
             ("llbot", "LLBot", "LuckyLilliaDev/LuckyLilliaBot", "component"),
@@ -391,7 +435,7 @@ internal static class UpstreamChecks
         };
         return JsonSerializer.SerializeToNode(new
         {
-            schemaVersion = 1, week = "2026-W49", generatedAt = "2026-11-30T03:17:00Z", baseCommit = new string('a', 40),
+            schemaVersion = 1, week, generatedAt = generated.ToString("O"), baseCommit = new string('a', 40),
             modelAssisted = false, potentialImpact = affected.Length > 0, risk = affected.Length > 0 ? risk : "low", complete = true,
             sources = sources.Select(item => new
             {

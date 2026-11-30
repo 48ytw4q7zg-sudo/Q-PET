@@ -109,12 +109,16 @@ public static class QPetRelocationDirectoryFixture {
         IntPtr security, uint creation, uint flags, IntPtr template);
 }
 '@
-        # Hold a real native directory handle without FILE_SHARE_DELETE. A
-        # failed rename must remain a failure, with no recursive fallback.
-        $heldDirectory = [QPetRelocationDirectoryFixture]::Open($moveSource, 0, 3, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+        # FILE_LIST_DIRECTORY (1) participates in Windows sharing checks;
+        # desiredAccess=0 only queries metadata and does not block a rename.
+        # Omit FILE_SHARE_DELETE so a real sharing violation must stay a failure.
+        $heldDirectory = [QPetRelocationDirectoryFixture]::Open($moveSource, 1, 3, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
         try {
             Check (!$heldDirectory.IsInvalid) 'Windows relocation fixture holds an actual directory sharing lock'
-            Reject { Move-QPetProgramDirectory $moveSource $moveTarget } 'an actual Windows sharing violation fails without falling back to a partial move'
+            $moveFailure = $null
+            try { Move-QPetProgramDirectory $moveSource $moveTarget }
+            catch { $moveFailure = $_.Exception.GetBaseException() }
+            Check (($moveFailure -is [IO.IOException]) -and (($moveFailure.HResult -band 0xffff) -eq 32)) 'an actual Windows sharing violation fails without falling back to a partial move'
             Check ((Test-Path -LiteralPath $gitHead) -and !(Test-Path -LiteralPath $moveTarget)) 'a held directory leaves the complete source and absent target unchanged'
         } finally { $heldDirectory.Dispose() }
     }

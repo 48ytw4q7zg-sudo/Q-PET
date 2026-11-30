@@ -98,10 +98,10 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private sealed class EvidenceMissing : IOException;
 
     private static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
-    private static string Sha(JsonNode? node) => Regex.IsMatch(Text(node), "^[a-fA-F0-9]{40}$") ? Text(node).ToLowerInvariant() : "";
+    private static string Sha(JsonNode? node) => Text(node).Length == 40 && Regex.IsMatch(Text(node), "^[a-fA-F0-9]{40}$") ? Text(node).ToLowerInvariant() : "";
     private static string Clean(string text, int limit) => new(text.Where(c =>
         (!char.IsControl(c) || c is '\n' or '\t') && char.GetUnicodeCategory(c) != UnicodeCategory.Format).Take(limit).ToArray());
-    private static bool IsSha(string text) => Regex.IsMatch(text, "^[a-f0-9]{40}$");
+    private static bool IsSha(string text) => text.Length == 40 && Regex.IsMatch(text, "^[a-f0-9]{40}$");
     private static bool IsRisk(string text) => text is "low" or "medium" or "high" or "unknown";
     private static bool IsStable(string text) => text.Length <= 80 && StableTag.IsMatch(text) && Version.TryParse(text.TrimStart('v'), out _);
     private static bool ValidText(string? text, int maximum, bool empty = false) => text is not null && text.Length <= maximum &&
@@ -376,7 +376,15 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 SkipUnavailable();
                 return;
             }
-            var report = WithOfficialWeekly(RulesReport(local, collected, Now), collected.OfficialWeekly);
+            var generatedAt = Now;
+            if (collected.OfficialWeekly is { } weekly && weekly.Week != UpstreamMaintenance.WeekOf(generatedAt))
+                collected = collected with
+                {
+                    OfficialWeekly = null,
+                    Limitations = new[] { "Q-PET 官方周报：本次未取得可核对的八来源周报，独立文档影响仍待确认。" }
+                        .Concat(collected.Limitations).Distinct(StringComparer.Ordinal).Take(36).ToArray()
+                };
+            var report = WithOfficialWeekly(RulesReport(local, collected, generatedAt), collected.OfficialWeekly);
             // A missing key, a disabled API, provider failure, exhausted budget
             // or invalid model JSON cannot remove the completed rules report.
             if (ModelReady())
@@ -846,6 +854,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private static bool ValidReport(Report report)
     {
         if (report.OfficialWeekly is { } weekly && (!UpstreamMaintenance.ValidWeekly(weekly) ||
+            weekly.Week != UpstreamMaintenance.WeekOf(report.GeneratedAt) ||
             weekly.GeneratedAt > report.GeneratedAt.AddMinutes(5) || weekly.PotentialImpact && !report.PotentialImpact ||
             UpstreamMaintenance.CombineRisk(report.Risk, weekly.Risk) != report.Risk)) return false;
         if (!Regex.IsMatch(report.Id ?? "", "^[a-f0-9]{32}$") || !ValidText(report.Summary, 1600) || !IsRisk(report.Risk) ||
@@ -863,6 +872,9 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 row.Validation is null || row.Validation.Length is < 1 or > 5 || row.Validation.Any(item => !ValidText(item, 350)) ||
                 row.EvidenceIds is null || row.EvidenceIds.Length is < 1 or > 6 || row.EvidenceIds.Any(item => !ValidText(item, 80)) ||
                 row.EvidenceIds.Distinct().Count() != row.EvidenceIds.Length || row.Evidence is null || row.Evidence.Length != row.EvidenceIds.Length) return false;
+            if (report.OfficialWeekly is { } official && official.Sources.Any(source =>
+                source.Component == row.Component && source.PotentialImpact &&
+                UpstreamMaintenance.CombineRisk(row.Risk, source.Risk) != row.Risk)) return false;
             for (var index = 0; index < row.EvidenceIds.Length; index++)
             {
                 if (!proofs.TryGetValue(row.EvidenceIds[index], out var proof) || proof.Component != row.Component ||

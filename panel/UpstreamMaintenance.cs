@@ -75,7 +75,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
     {
         public int SchemaVersion { get; init; } = 1;
         public bool ModelAssisted { get; init; }
-        public string Url => Regex.IsMatch(Week ?? "", "^[0-9]{4}-W[0-9]{2}$") && Regex.IsMatch(ReportCommit ?? "", "^[a-f0-9]{40}$")
+        public string Url => Week?.Length == 8 && Regex.IsMatch(Week, "^[0-9]{4}-W[0-9]{2}$") && IsSha(ReportCommit)
             ? $"https://github.com/{Project}/blob/{ReportCommit}/docs/upstream-reports/{Week}.md" : "";
     }
     internal sealed record ReportStatus(string AttemptStatus, DateTimeOffset? AttemptAt, DateTimeOffset? SuccessAt, string Stage, string Source, string Commit = "")
@@ -92,7 +92,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         public string Schedule { get; set; } = "17 3 * * 1";
         public string Timezone { get; set; } = "UTC";
         public string WorkflowUrl => $"https://github.com/{Project}/actions/workflows/upstream.yml";
-        public string ReportUrl => $"https://github.com/{Project}/blob/{(Regex.IsMatch(Report?.Commit ?? "", "^[a-f0-9]{40}$") ? Report!.Commit : Report?.Source == "automation-status-branch" ? StatusBranch : "main")}/{ReportPath}";
+        public string ReportUrl => $"https://github.com/{Project}/blob/{(IsSha(Report?.Commit) ? Report!.Commit : Report?.Source == "automation-status-branch" ? StatusBranch : "main")}/{ReportPath}";
         public string PullsUrl => $"https://github.com/{Project}/pulls";
         public string InstalledAt { get; set; } = "";
         public string InstalledCommit { get; set; } = "";
@@ -121,7 +121,8 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
     private static bool Flag(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
     private static bool OptionalFixed(JsonObject value, string key, string expected) =>
         !value.TryGetPropertyValue(key, out var node) || node is JsonValue item && item.TryGetValue<string>(out var text) && text == expected;
-    private static string Sha(JsonNode? node) => Regex.IsMatch(Text(node), "^[a-fA-F0-9]{40}$") ? Text(node).ToLowerInvariant() : "";
+    private static string Sha(JsonNode? node) => Text(node).Length == 40 && Regex.IsMatch(Text(node), "^[a-fA-F0-9]{40}$") ? Text(node).ToLowerInvariant() : "";
+    private static bool IsSha(string? value) => value?.Length == 40 && Regex.IsMatch(value, "^[a-f0-9]{40}$");
     private static string Version(JsonNode? node)
     {
         var text = Text(node);
@@ -210,9 +211,13 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
             var cache = file?.Deserialize<Snapshot>(Json);
             if (cache is not null && cache.Repository == Project && cache.LastAttemptAt <= Now)
             {
-                if (cache.Report?.Weekly is { } weekly && (cache.Report.Source != "automation-status-notes" ||
-                    cache.Report.Commit != weekly.ReportCommit || !ValidWeekly(weekly) || weekly.GeneratedAt > Now.AddMinutes(5)))
-                    throw new InvalidDataException();
+                if (cache.Report?.Weekly is { } weekly)
+                {
+                    if (cache.Report.Source != "automation-status-notes" || cache.Report.Commit != weekly.ReportCommit ||
+                        !ValidWeekly(weekly) || weekly.GeneratedAt > Now.AddMinutes(5))
+                        throw new InvalidDataException();
+                    if (weekly.Week != WeekOf(Now)) cache.Report = cache.Report with { Weekly = null };
+                }
                 state.LastAttemptAt = cache.LastAttemptAt; state.LastAttemptStatus = cache.LastAttemptStatus;
                 state.LastSuccessAt = cache.LastSuccessAt; state.NextCheckAt = cache.LastAttemptAt + CacheDuration;
                 state.Error = cache.Error; state.MainCommit = cache.MainCommit; state.MainCheck = cache.MainCheck;
@@ -473,7 +478,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         }
     }
 
-    private static string WeekOf(DateTimeOffset at)
+    internal static string WeekOf(DateTimeOffset at)
     {
         var local = at.ToOffset(TimeSpan.FromHours(8)).DateTime;
         return $"{ISOWeek.GetYear(local):D4}-W{ISOWeek.GetWeekOfYear(local):D2}";
@@ -487,7 +492,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         try
         {
             if (value.SchemaVersion != 1 || value.ModelAssisted || value.GeneratedAt == default || value.Week != WeekOf(value.GeneratedAt) ||
-                !Regex.IsMatch(value.BaseCommit ?? "", "^[a-f0-9]{40}$") || !Regex.IsMatch(value.ReportCommit ?? "", "^[a-f0-9]{40}$") ||
+                !IsSha(value.BaseCommit) || !IsSha(value.ReportCommit) ||
                 value.Risk is not ("low" or "medium" or "high" or "unknown") || value.Sources is null || value.Sources.Length != WeeklySources.Count)
                 return false;
             var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -496,7 +501,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
                 var id = row?.Id ?? "";
                 if (row is null || !WeeklySources.TryGetValue(id, out var source) || !ids.Add(id) ||
                     row.Name != source.Name || row.Repository != source.Repository || row.Kind != source.Kind || row.Component != source.Component ||
-                    row.HeadCommit is null || row.HeadCommit.Length > 0 && !Regex.IsMatch(row.HeadCommit, "^[a-f0-9]{40}$") ||
+                    row.HeadCommit is null || row.HeadCommit.Length > 0 && !IsSha(row.HeadCommit) ||
                     row.HeadCommit.Length == 0 && row.Complete ||
                     row.Risk is not ("low" or "medium" or "high" or "unknown") ||
                     !row.PotentialImpact && (row.Risk != "low" || !row.Complete)) return false;
@@ -524,7 +529,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         Require(Regex.IsMatch(timestamp, "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,7})?(?:Z|[+-][0-9]{2}:[0-9]{2})$") &&
             DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.None, out _));
         var generated = DateTimeOffset.Parse(timestamp, CultureInfo.InvariantCulture);
-        Require(generated <= at.AddMinutes(5));
+        Require(generated <= at.AddMinutes(5) && WeekOf(generated) == WeekOf(at));
         Require(node["sources"] is JsonArray sources && sources.Count == WeeklySources.Count);
         var rows = new List<WeeklySource>();
         foreach (var item in node["sources"]!.AsArray())

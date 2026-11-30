@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -24,6 +25,9 @@ internal static class SettingsPreservationChecks
         try { action(); return false; }
         catch (Exception e) when (e is IOException or InvalidDataException or JsonException or ArgumentException) { return true; }
     }
+    private static Task<T> SwitchCli<T>(LocalModel model, string mode, object input) =>
+        (Task<T>)typeof(LocalModel).GetMethod("Cli", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .MakeGenericMethod(typeof(T)).Invoke(model, [mode, input, CancellationToken.None])!;
 
     internal static async Task RunAsync(string root, Action<bool, string> check)
     {
@@ -276,6 +280,29 @@ internal static class SettingsPreservationChecks
         Environment.SetEnvironmentVariable("Q_PET_CC_SWITCH_DB", database);
         try
         {
+            using (var reader = new LocalModel(Path.Combine(directory, "process-protocol")))
+            {
+                // list never reads stdin. Exceed the pipe buffer so a mistaken
+                // write fails when the real importer exits, independent of timing.
+                var unused = new { fixture = new string('x', 1024 * 1024) };
+                var rows = await SwitchCli<LocalModel.SwitchRow[]>(reader, "list", unused);
+                probe(rows is [{ Name: "Imported fixture" }],
+                    "CC Switch list completes without writing unused stdin after the real importer exits");
+                var auth = await SwitchCli<JsonElement>(reader, "resolve", new
+                {
+                    app = rows[0].App, id = rows[0].Id, fingerprint = rows[0].Fingerprint,
+                    baseUrl = rows[0].BaseUrl, api = rows[0].Api
+                });
+                probe(auth.GetProperty("key").GetString() == "synthetic-switch-import-fixture",
+                    "CC Switch resolve still consumes its complete JSON request through stdin");
+                var refused = false;
+                try { await SwitchCli<JsonElement>(reader, "fixture-private-stderr", unused); }
+                catch (InvalidDataException error)
+                {
+                    refused = error.Message == "此接口配置已变化或授权不可用，请重新导入。";
+                }
+                probe(refused, "an importer that exits before reading stdin returns a fixed error without exposing stderr");
+            }
             foreach (var legacy in new[] { true, false })
             {
                 var home = Path.Combine(directory, "profile-" + legacy);

@@ -273,6 +273,48 @@ class ActualAstrBotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([reply["text"] for reply in self.native_replies], ["first sentence。second sentence。"])
         self.assertEqual(config["provider_settings"]["unsupported_streaming_strategy"], "realtime_segmenting")
 
+    async def test_native_plain_at_text_limit_is_one_complete_delivery(self):
+        event = await self.native_pipeline_event(202)
+        config = copy.deepcopy(DEFAULT_CONFIG)
+        before = copy.deepcopy(config)
+        text = "x" * 2000
+        event.set_result(MessageEventResult(chain=[Plain(text[:1000]), Plain(text[1000:])]))
+        await self.native_response_stages(event, config)
+        self.assertEqual(self.native_replies, [{"protocol": NATIVE, "eventId": f"{202:064x}", "text": text}])
+        self.assertEqual(config, before)
+
+    async def native_streaming_fragments(self, parts, identity):
+        event = await self.native_pipeline_event(identity)
+        config = copy.deepcopy(DEFAULT_CONFIG)
+        config["provider_settings"]["unsupported_streaming_strategy"] = "realtime_segmenting"
+        before = copy.deepcopy(config)
+        async def fragments():
+            for chain in parts:
+                yield MessageChain(chain)
+        event.set_result(MessageEventResult(result_content_type=ResultContentType.STREAMING_RESULT, async_stream=fragments()))
+        try:
+            await asyncio.wait_for(self.native_response_stages(event, config), timeout=10)
+        finally:
+            self.assertEqual(config, before, "Native delivery must preserve the saved streaming preference")
+
+    async def test_native_streaming_over_limit_is_rejected_before_delivery(self):
+        with self.assertRaises(ValueError):
+            await self.native_streaming_fragments(
+                [[Plain("x" * 1000 + "。")], [Plain("y" * 1000 + "。")]], 203)
+        self.assertEqual(self.native_replies, [], "A later length failure must not leave a first fragment already sent")
+
+    async def test_native_streaming_media_is_rejected_before_delivery(self):
+        with self.assertRaises(ValueError):
+            await self.native_streaming_fragments(
+                [[Plain("first sentence。")], [Image.fromURL("https://example.invalid/fixture.png")]], 204)
+        self.assertEqual(self.native_replies, [], "Reject the complete media-containing reply before sending any text")
+
+    async def test_native_streaming_cq_is_rejected_before_delivery(self):
+        with self.assertRaises(ValueError):
+            await self.native_streaming_fragments(
+                [[Plain("first sentence。")], [Plain("[CQ:at,qq=all]。")]], 205)
+        self.assertEqual(self.native_replies, [], "Reject the complete CQ-containing reply before sending any text")
+
     async def test_native_decoration_preserves_safety_and_hooks_without_accepting_media(self):
         config = copy.deepcopy(DEFAULT_CONFIG)
         config["content_safety"]["also_use_in_response"] = True

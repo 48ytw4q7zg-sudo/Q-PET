@@ -556,6 +556,121 @@ def preserve_personal(old: Path, new: Path, home: Path, backup: Path, data_home:
     return {"backupVerified": True, "personalFilesPreserved": sum(len(items) for items in inventory.values())}
 
 
+def _backup_identity(value) -> tuple:
+    return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
+
+
+def _backup_file(path: Path):
+    value = plain(path).stat()
+    if not stat.S_ISREG(value.st_mode):
+        raise LocalFailure("data_copy_failed")
+    return value
+
+
+def _backup_digest(path: Path) -> str:
+    before = _backup_file(path)
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        # Windows path stat and handle fstat can expose different ctime values.
+        # Compare ctime only within the same API; retain all other identity checks.
+        if _backup_identity(before)[:4] != _backup_identity(opened)[:4]:
+            raise LocalFailure("data_copy_failed")
+        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+        after = os.fstat(stream.fileno())
+    if (_backup_identity(opened) != _backup_identity(after)
+            or _backup_identity(before) != _backup_identity(_backup_file(path))):
+        raise LocalFailure("data_copy_failed")
+    return checksum
+
+
+def _backup_matches(path: Path, identity: dict) -> bool:
+    path = plain(path)
+    return (path.is_file() and path.stat().st_size == identity["bytes"]
+            and _backup_digest(path) == identity["sha256"])
+
+
+def _backup_tree(backup: Path, entries: dict) -> dict:
+    """Bind the exact known directory tree, including otherwise invisible empty dirs."""
+    root = plain(backup).stat()
+    if not stat.S_ISDIR(root.st_mode):
+        raise LocalFailure("data_copy_failed")
+    expected_directories = {""}
+    for name in entries:
+        expected_directories.update(parent.as_posix() for parent in Path(name).parents if parent != Path("."))
+    directories = {"": (root.st_dev, root.st_ino)}
+    members = set()
+    for directory, names, leaves in os.walk(backup, followlinks=False):
+        for name in names + leaves:
+            path = plain(Path(directory) / name)
+            value = path.stat()
+            relative = path.relative_to(backup).as_posix()
+            if stat.S_ISDIR(value.st_mode):
+                directories[relative] = (value.st_dev, value.st_ino)
+            elif stat.S_ISREG(value.st_mode):
+                members.add(relative)
+            else:
+                raise LocalFailure("data_copy_failed")
+    if members != set(entries) | {"inventory.json"} or set(directories) != expected_directories:
+        raise LocalFailure("data_copy_failed")
+    return directories
+
+
+def _backup_guard(anchor: Path, home: Path, candidate: tuple, *, ledger: bool = False) -> None:
+    _, _, backup, _, roots, evidence = candidate
+    installed(anchor, home)
+    if (read(backup.parent / "completion.json") != evidence["receipt"]
+            or generation_root(anchor, evidence["receipt"]["oldRoot"], home) != roots["suite"]):
+        raise LocalFailure("data_copy_failed")
+    for path, checksum in evidence["owners"].items():
+        if _backup_digest(path) != checksum:
+            raise LocalFailure("data_copy_failed")
+    root = plain(backup).stat()
+    if (not stat.S_ISDIR(root.st_mode)
+            or (root.st_dev, root.st_ino) != evidence["directories"][""]
+            or _backup_identity(_backup_file(backup / "inventory.json")) != evidence["ledgerIdentity"]
+            or ledger and _backup_digest(backup / "inventory.json") != evidence["receipt"]["inventorySha256"]):
+        raise LocalFailure("data_copy_failed")
+
+
+def _remove_backup(anchor: Path, home: Path, candidate: tuple, copies: dict) -> None:
+    _, _, backup, entries, _, evidence = candidate
+    _backup_guard(anchor, home, candidate, ledger=True)
+    if _backup_tree(backup, entries) != evidence["directories"]:
+        raise LocalFailure("data_copy_failed")
+    keepers = {keeper[2]: keeper for _, keeper in copies.values() if keeper is not None}
+    for keeper in keepers.values():
+        _backup_guard(anchor, home, keeper, ledger=True)
+    # Prove every member redundant before removing any, then recheck the exact
+    # member and its retained copy immediately before each nonrecursive unlink.
+    for name, identity in entries.items():
+        copy, _ = copies[name]
+        if not _backup_matches(backup / name, identity) or not _backup_matches(copy, identity):
+            raise LocalFailure("data_copy_failed")
+    for name, identity in entries.items():
+        copy, keeper = copies[name]
+        _backup_guard(anchor, home, candidate)
+        if keeper is not None:
+            _backup_guard(anchor, home, keeper)
+        if not _backup_matches(backup / name, identity) or not _backup_matches(copy, identity):
+            raise LocalFailure("data_copy_failed")
+        plain(backup / name).unlink()
+    for name in sorted((name for name in evidence["directories"] if name), key=lambda name: (-name.count("/"), name)):
+        _backup_guard(anchor, home, candidate)
+        directory = plain(backup / name)
+        value = directory.stat()
+        if not stat.S_ISDIR(value.st_mode) or (value.st_dev, value.st_ino) != evidence["directories"][name]:
+            raise LocalFailure("data_copy_failed")
+        directory.rmdir()
+    # A new unlisted child always survives. rmdir fails on nonempty directories;
+    # partial cleanup is protected and never retried with a recursive delete.
+    _backup_guard(anchor, home, candidate, ledger=True)
+    ledger = backup / "inventory.json"
+    if set(backup.iterdir()) != {ledger}:
+        raise LocalFailure("data_copy_failed")
+    plain(ledger).unlink()
+    plain(backup).rmdir()
+
+
 def retain_backups(anchor: Path, home: Path, keep: int = 3) -> dict:
     """Prune only redundant, completed backup directories; never generations.
 
@@ -611,32 +726,37 @@ def retain_backups(anchor: Path, home: Path, keep: int = 3) -> dict:
                             or not re.fullmatch(r"[a-f0-9]{64}", identity["sha256"])):
                         raise LocalFailure("data_copy_failed")
                     entries[f"{group}/{name}"] = identity
-            actual = {path.relative_to(backup).as_posix() for path in files(backup)}
-            if actual != set(entries) | {"inventory.json"}:
-                raise LocalFailure("data_copy_failed")
-            candidates.append((stamp, directory.name, backup, entries, roots))
+            installed(anchor, home)
+            owner_files = {root / "state" / name for root in (anchor, original) for name in ("install.json", "owner.json")}
+            if original != anchor:
+                owner_files.add(original / "state/local-upstream-owner.json")
+            evidence = {"receipt": receipt, "directories": _backup_tree(backup, entries),
+                "ledgerIdentity": _backup_identity(_backup_file(backup / "inventory.json")),
+                "owners": {path: _backup_digest(path) for path in owner_files}}
+            candidates.append((stamp, directory.name, backup, entries, roots, evidence))
         except (LocalFailure, UpdateError, OSError, ValueError, KeyError, TypeError):
             protected.append(backup)
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
     kept = candidates[:keep]
     removed = 0
-    for _, _, backup, entries, roots in candidates[keep:]:
+    for candidate in candidates[keep:]:
+        _, _, backup, entries, roots, _ = candidate
         redundant = True
+        copies = {}
         try:
             for name, identity in entries.items():
                 original_backup = plain(backup / name)
-                if (not original_backup.is_file() or original_backup.stat().st_size != identity["bytes"]
-                        or digest(original_backup) != identity["sha256"]):
+                if not _backup_matches(original_backup, identity):
                     redundant = False
                     break
                 group, relative = name.split("/", 1)
-                locations = [roots[group] / relative]
-                locations.extend(other[2] / name for other in kept if other[3].get(name) == identity)
+                locations = [(roots[group] / relative, None)]
+                locations.extend((other[2] / name, other) for other in kept if other[3].get(name) == identity)
                 found = False
-                for location in locations:
+                for location, keeper in locations:
                     plain(location)
-                    if (location.is_file() and location.stat().st_size == identity["bytes"]
-                            and digest(location) == identity["sha256"]):
+                    if _backup_matches(location, identity):
+                        copies[name] = (location, keeper)
                         found = True
                         break
                 if not found:
@@ -645,8 +765,7 @@ def retain_backups(anchor: Path, home: Path, keep: int = 3) -> dict:
             if redundant:
                 # This is deliberately the backup child, never its parent suite
                 # generation, logs, source checkout or current data directories.
-                plain(backup)
-                shutil.rmtree(backup)
+                _remove_backup(anchor, home, candidate, copies)
                 removed += 1
         except (LocalFailure, UpdateError, OSError, ValueError, KeyError, TypeError):
             redundant = False
@@ -654,7 +773,7 @@ def retain_backups(anchor: Path, home: Path, keep: int = 3) -> dict:
             protected.append(backup)
     known = {value[2] for value in candidates}
     retained = len(candidates) + sum(item not in known for item in protected) - removed
-    return {"backupRetention": keep, "backupsRetained": retained, "retentionProtected": retained > keep}
+    return {"backupRetention": keep, "backupsRetained": retained, "retentionProtected": bool(protected) or retained > keep}
 
 
 class WindowsRuntime:

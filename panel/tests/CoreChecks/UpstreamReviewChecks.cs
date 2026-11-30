@@ -591,7 +591,7 @@ internal static class UpstreamReviewChecks
             }
             foreach (var source in new[] { "llbot-docs", "maibot-docs" })
             {
-                weekly = UpstreamChecks.WeeklyFixture(source, "high");
+                weekly = UpstreamChecks.WeeklyFixture(source, "high", clock);
                 modelMode = "low-risk";
                 using var documentation = Service("weekly-" + source);
                 var result = await documentation.CheckAsync(CancellationToken.None);
@@ -600,7 +600,7 @@ internal static class UpstreamReviewChecks
                     result.Report.Summary.StartsWith("Q-PET 官方八来源周报", StringComparison.Ordinal) &&
                     result.Report.Components.Single(row => row.Component == (source == "llbot-docs" ? "llbot" : "maibot")).Risk == "high" &&
                     view?["report"]?["officialWeekly"]?["url"]?.GetValue<string>() ==
-                        "https://github.com/48ytw4q7zg-sudo/Q-PET/blob/" + weeklyCommit + "/docs/upstream-reports/2026-W49.md" &&
+                        "https://github.com/48ytw4q7zg-sudo/Q-PET/blob/" + weeklyCommit + "/docs/upstream-reports/" + weekly["week"]!.GetValue<string>() + ".md" &&
                     !JsonSerializer.Serialize(result).Contains("private-untrusted-weekly-prose-fixture"),
                     "an independent documentation-only weekly signal reaches local risk and unread reminders despite unchanged source and model downplaying: " + source);
                 var count = calls.Count; var paid = modelCalls;
@@ -611,14 +611,75 @@ internal static class UpstreamReviewChecks
                     restored.NextDueAt == result.NextDueAt,
                     "weekly metadata and acknowledgement survive restart without extra source or model calls: " + source);
             }
-            weekly = UpstreamChecks.WeeklyFixture(); ready = false;
+            var weekBoundary = DateTimeOffset.Parse("2026-11-29T16:00:00Z");
+            weekly = UpstreamChecks.WeeklyFixture(at: weekBoundary.AddTicks(-1));
+            var boundaryRequests = calls.Count; var boundaryPaid = modelCalls;
+            var weeklyClockRead = false;
+            DateTimeOffset CrossWeekClock()
+            {
+                if (!calls.Skip(boundaryRequests).Any(path => path.Contains("/contents/third_party/upstream-status.json?ref=")))
+                    return weekBoundary.AddTicks(-1);
+                if (!weeklyClockRead) { weeklyClockRead = true; return weekBoundary.AddTicks(-1); }
+                return weekBoundary;
+            }
+            var crossingRoot = Path.Combine(temporaryRoot, "upstream-review-week-boundary");
+            using (var crossed = new UpstreamReview(crossingRoot, () => false, Analyze, Installed,
+                new ForwardHandler(address, originalRequests, () => phase), CrossWeekClock))
+            {
+                var result = await crossed.CheckAsync(CancellationToken.None);
+                check(weeklyClockRead && result.Report is { Risk: "unknown", PotentialImpact: true, OfficialWeekly: null, ModelAssisted: false } &&
+                    result.Report.GeneratedAt == weekBoundary && result.Report.Limitations.Any(value => value.Contains("八来源")) &&
+                    result.Error.Length == 0 && modelCalls == boundaryPaid && result.NextDueAt == weekBoundary.AddTicks(-1).AddDays(7),
+                    "a weekly report expiring during collection becomes a readable eight-source evidence gap with the original seven-day claim");
+                var requested = calls.Count;
+                using var restarted = new UpstreamReview(crossingRoot, () => false, Analyze, Installed,
+                    new ForwardHandler(address, originalRequests, () => phase), () => weekBoundary);
+                var restored = await restarted.CheckAsync(CancellationToken.None);
+                check(restored.Report?.Id == result.Report!.Id && restored.Report.OfficialWeekly is null && restored.NextDueAt == result.NextDueAt &&
+                    restored.Error.Length == 0 && calls.Count == requested && modelCalls == boundaryPaid,
+                    "the cross-week rules fallback survives restart without another source request or model charge");
+            }
+            var officialState = JsonNode.Parse(File.ReadAllText(Path.Combine(temporaryRoot,
+                "upstream-review-weekly-maibot-docs", "state", "upstream-review.json")))!;
+            foreach (var corruption in new[] { "week-binding", "component-floor", "base-sha-newline", "report-sha-newline", "source-sha-newline" })
+            {
+                var name = "official-cache-" + corruption;
+                var directory = Path.Combine(temporaryRoot, "upstream-review-" + name, "state");
+                Directory.CreateDirectory(directory);
+                var damaged = officialState.DeepClone();
+                if (corruption == "week-binding") damaged["report"]!["generatedAt"] = clock.AddDays(7).ToString("O");
+                else if (corruption == "component-floor") damaged["report"]!["components"]!.AsArray()
+                    .Single(row => row!["component"]!.GetValue<string>() == "maibot")!["risk"] = "low";
+                else if (corruption == "source-sha-newline") damaged["report"]!["officialWeekly"]!["sources"]![0]!["headCommit"] = new string('b', 40) + "\n";
+                else damaged["report"]!["officialWeekly"]![corruption == "base-sha-newline" ? "baseCommit" : "reportCommit"] = weeklyCommit + "\n";
+                var file = Path.Combine(directory, "upstream-review.json");
+                var original = damaged.ToJsonString(); File.WriteAllText(file, original);
+                var paid = modelCalls; var requested = calls.Count;
+                using var refused = Service(name);
+                var result = await refused.CheckAsync(CancellationToken.None, manual: true);
+                check(result.Report is null && result.AttemptStatus == "failed" && modelCalls == paid && calls.Count == requested &&
+                    File.ReadAllText(file) == original,
+                    "persisted weekly evidence preserves exact identity, report week and affected component risk or fails closed: " + corruption);
+            }
+            weekly = UpstreamChecks.WeeklyFixture(at: clock); ready = false;
             using (var quietWeekly = Service("weekly-quiet"))
             {
                 var result = await quietWeekly.CheckAsync(CancellationToken.None);
                 check(result.Report is { PotentialImpact: false, Risk: "low", ModelAssisted: false } && !result.Unread,
                     "an eight-source no-impact weekly report does not generate a desktop warning");
             }
-            weekly = UpstreamChecks.WeeklyFixture("maibot-docs", "high");
+            weeklyCommit += "\n";
+            var beforeMalformedReference = calls.Count;
+            using (var malformedReference = Service("weekly-notes-sha-newline"))
+            {
+                var result = await malformedReference.CheckAsync(CancellationToken.None);
+                check(result.Report is { Risk: "unknown", PotentialImpact: true, OfficialWeekly: null } &&
+                    result.Report.Limitations.Any(value => value.Contains("八来源")) &&
+                    !calls.Skip(beforeMalformedReference).Any(path => path.Contains("/contents/third_party/upstream-status.json")),
+                    "review rejects a newline-terminated notes commit before constructing any content URL and records the evidence gap");
+            }
+            weeklyCommit = weeklyCommit.TrimEnd('\n');
+            weekly = UpstreamChecks.WeeklyFixture("maibot-docs", "high", clock);
             weekly["sources"]![7]!["repository"] = "attacker/docs";
             using (var forgedWeekly = Service("weekly-forged"))
             {
@@ -628,7 +689,7 @@ internal static class UpstreamReviewChecks
                     JsonSerializer.SerializeToNode(result, new JsonSerializerOptions(JsonSerializerDefaults.Web))?["report"]?["officialWeekly"] is null,
                     "an invalid official weekly projection cannot lower source uncertainty or supply arbitrary source identities");
             }
-            weekly = UpstreamChecks.WeeklyFixture("maibot-docs", "high"); weeklyContentMissing = true;
+            weekly = UpstreamChecks.WeeklyFixture("maibot-docs", "high", clock); weeklyContentMissing = true;
             using (var missingNotes = Service("weekly-content-missing"))
             {
                 var result = await missingNotes.CheckAsync(CancellationToken.None);

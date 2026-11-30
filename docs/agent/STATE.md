@@ -63,6 +63,16 @@
 - #23/#22 的完整五项 CI 均成功。#20 [46463494387](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46463494387) 已通过真实本体与组件更新/回滚，随后在 Windows 目录搬迁命令处失败；修复和新精确 head 的实际搬迁验收仍须完成，不能把前一步成功当作整项完成。 候选 SDK 的共享编译器会残留，搬迁命令也可在已有目标下嵌套目录；先用实际编译属性和真实目录复现，再限定本次 publish 禁用后台编译服务、以同父目录的原子 rename 正反移动。30 项 PowerShell 断言及安装边界通过；Windows 独占目录句柄和隐藏只读 Git 元数据回归保留在新 CI，Linux 本地没有冒充其通过。
 - #19 的 Ubuntu 实际 MaiBot job 在启动前因临时端口重复退出；后来的绿色运行使用相同 smoke blob，不能视为修复。确定性重用端口 fixture 先复现，再改为同时预留全部回环端口，配置/探测完成、真实 Host 启动边界才释放；失败和提前返回均释放。5 项专项及 60 项 suite tests 通过，原真实 Host/Planner/工具/网关验证全部保留。
 
+### 第 6 轮的最终收取与连续归档证据
+
+- `ef2f40c2019b8a1703d8ae8e21b9f042a6ef30b2` 上连续两次真实无 Key 检查 [46476321266](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46476321266) 和 [46478103070](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46478103070) 均成功。八来源规则报告归档为 `92cbb25a8e287fb0a7b0f6f6995d99d670f7d0ef` 和 `ae5461acafb76fafd642e4490de31b1bdcd917f8`；后者父提交恰为前者，证明历史可连续继承。两次通知均读回 `unchanged issue 25`，没有重复开 issue；检查模式未执行候选导入、构建或合并。[最新固定周报](https://github.com/48ytw4q7zg-sudo/Q-PET/blob/ae5461acafb76fafd642e4490de31b1bdcd917f8/docs/upstream-reports/2026-W49.md) 保留高风险及资料截断，不把未知写成无影响。
+- 并行 PR #26/#27 再次按固定 head 审查，结论见 `docs/ops/pr-reconciliation.md`。限定吸收真实 CC Switch `list` 子进程不读 stdin 引起的 broken pipe 修复，保留 `resolve` 完整输入、超时及固定错误。实际 Python/SQLite 复现先失败，修复后设置专项 86 assertions 通过。
+- 补当前 Singapore ISO 周、收集期间跨周、已保存的逐组件风险，以及恰好 40 位 SHA 的身份校验；尾随换行、旧周缓存、跨周收集均有先失败的回归。最终完整 CoreChecks **746 assertions**、周报专项 **113 assertions** 通过，构建 **0 warnings / 0 errors**；原七天 claim、离线静默、旧状态兼容和 512 KiB 上限保持。
+- 实际 AstrBot `RespondStage` 增加 2000 字符边界、累计超限、后续 Image/CQ 片段发送前拒绝回归，原 11 项仍保留，实际固定 SDK **15 项全部通过**。本次未改 vendor 或绕过真实响应管线。
+- `ef2f40c…` 的 Windows 通用检查暴露目录锁 fixture 只申请元数据访问、实际不阻止 rename。改为真实 `FILE_LIST_DIRECTORY` 句柄且不共享删除，要求 IOException 的 Win32 错误 32；没有改生产搬迁逻辑或放宽断言。Linux PowerShell **30 项通过**；Windows 的完整 **33 项**必须在下一精确 head 的 CI 重新取得，不能提前认定通过。
+- 备份回收先以真实目录复现检查后新增文件、已知成员/保留副本/owner 变化、未知空目录被递归删除。改为只逐项删除仍被清单和冗余副本证明的成员，目录仅在为空时移除；未知内容及部分清理保留并报告保护状态，不删除代际、源码或外置数据目录。新增 **10 项**回归及原 `test_local_update*.py` **42 项（2 项 Windows 限定跳过）**通过；默认保留 3 份、独有旧数据与失败回滚继续有效。
+- `deploy/release-request.json` 与当前 main 无差异，且没有创建发行 tag；最终代码合并不会借本轮发布意图文件请求新的整包。GUI 新鲜 renderer 启动、实际画面/登录重启、真实 QQ 登录与付费模型仍不在已完成证据中。新精确 head 的完整五项 CI 和 main 实际状态继续以最终 PR 收尾记录为准。
+
 ## 确认的缺口 / 阻塞
 
 - 设置保留、规则报告与周归档的修复已分别落地，完整发布状态以对应 PR/CI 为准。
