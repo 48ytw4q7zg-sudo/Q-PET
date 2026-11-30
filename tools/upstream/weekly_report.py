@@ -732,6 +732,7 @@ def _find_issue(api, marker):
                 raise EvidenceError("More than one bot issue has the same weekly identity; no issue was changed.")
             if matches and (not isinstance(matches[0].get("user"), dict)
                             or matches[0]["user"].get("login") != "github-actions[bot]"
+                            or type(matches[0]["user"].get("id")) is not int
                             or matches[0].get("user", {}).get("id") != 41898282
                             or matches[0].get("user", {}).get("type") != "Bot"):
                 raise EvidenceError("A weekly issue marker has an unverified author; no issue was changed.")

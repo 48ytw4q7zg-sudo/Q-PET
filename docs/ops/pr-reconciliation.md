@@ -45,3 +45,33 @@ The completed #24 run `46464186292` passed both actual MaiBot jobs and the Windo
 - Windows: the test-only GitHub API used text-mode Git stdin/stdout, normalizing CRLF and trailing whitespace. Production's immutable blob hash check correctly refused the corrupted response. Raw binary fixture transport now preserves CRLF, missing final newlines, UTF-8, whitespace and binary bytes; the 15 focused archive/report tests passed. The production hash check was not weakened.
 
 Final local candidate checks: 760 CoreChecks assertions, 234 upstream tests (232 passed and two Windows-only skips), 65 frontend/desktop tests, and 13 actual AstrBot runtime tests. Exact final remote CI remains the merge gate.
+
+## Concurrent integration refresh after publication
+
+[PR #26](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/26) initially published tree
+`cb40d7b3fb7e44e8495e6146be59fa3e85387b86` at `eed1be9c87ca64260de0c58f868fa66b5f047eac`.
+Independent source review found no blocker in the selected implementation.
+Its [suite run 46472639967](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46472639967)
+passed both actual MaiBot jobs and both operating-system checks, including the
+real HTTP gates and Windows lifecycle tests; the full Windows source installation
+was still running at this checkpoint. A subsequent candidate needs fresh CI.
+
+PR #24 concurrently advanced to `efd2339ffd5abaf96ff05d8ab68bc69a09c85637`.
+Its merge changes were reviewed separately from constituent histories already
+retained here. The useful missing delta is narrowly scoped: reapply the recorded
+MaiBot default-key redaction to both upstream merge inputs, refuse nonempty
+defaults during source planning/builds, and ship the required helper with the
+installed controller. Exact integer bot IDs are also required in weekly issue
+identity checks; a new float-ID regression failed before the guard was added.
+
+The public settings projection was already retained. This candidate keeps the
+stronger existing private-field separation, home/data-directory binding,
+bodyless CC Switch list call, exact Git-byte fixtures, native streaming guard,
+and independently verified preview/program transaction. It does not replace
+these with the competing updater/CI implementation or restore recorded
+credential-like upstream fixture values. The concurrent head is retained as
+history after these useful changes were ported and independently reviewed.
+The narrow redaction port passed 8 redaction, 6 source-build and 28 source-merge
+tests, plus the PowerShell installed-controller boundary checks. The actual
+tracked provider source and its value-free redaction record also passed the
+production checker. No removed credential value is stored in that record.

@@ -60,6 +60,8 @@ Strict byte-reproducible builds remain unproven: not all runtime patch identitie
 
 The parallel #24 run exposed two real integration failures before this publication: a body sent to the bodyless CC Switch list process raced its exit on Linux, and a simulated GitHub blob transport normalized Windows newline bytes. The production caller now sends input only for resolve; the byte-level fixture is corrected while immutable blob validation is unchanged. Both regressions failed before their fixes and passed afterwards.
 
+Published PR #26 at `eed1be9` (tree `cb40d7b`); independent source review cleared that tree. Its diagnostic run `46472639967` passed both real MaiBot jobs and both OS checks, including the previously environment-blocked HTTP gates. Windows CoreChecks passed 763 assertions. Before merge, concurrent #24 head `efd2339` added a useful persistent source-redaction/build safeguard; its history and useful changes are now retained with installer dependency copying and strict integer issue-author identity. The redaction port passed 8 redaction, 6 source-build and 28 merge tests plus PowerShell installer boundaries, and an independent review. The float-author regression failed before its guard and passed afterwards. The stronger reviewed transaction, attestor, private-field and native-streaming implementations remain. A fresh full CI run is required for the resulting head.
+
 Pending gates are recorded as pending. No default-branch force push, branch deletion, root-license change or new offline release has occurred. The integration operation and normal-revert recovery plan are recorded before remote writes in the continuation audit.
 
 ## Decisions
@@ -72,7 +74,7 @@ Pending gates are recorded as pending. No default-branch force push, branch dele
 
 ## Blockers / limitations
 
-- .NET SDK 10.0.404 is available locally. The combined repaired tree passed 696 CoreChecks assertions before the last concurrent-head safeguards. Windows lifecycle/source installation remains a real GitHub Actions gate.
+- .NET SDK 10.0.404 is available locally. The published candidate passed 760 local CoreChecks and 763 on Windows CI; real HTTP gates passed on both remote operating systems. The latest reconciled head still requires its own full five-job suite, including complete Windows source installation and installed program switching.
 - Github App administration endpoint is unavailable; authenticated browser UI is available for settings.
 - Actual user QQ login, paid API behavior and native Windows desktop interaction require the user's own account environment; CI uses controlled providers and real component processes.
 

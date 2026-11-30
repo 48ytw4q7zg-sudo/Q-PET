@@ -409,7 +409,7 @@ function Copy-QPetSuiteController {
     $controller = Join-Path $Root 'control'
     $files = @('tools/Install-QPetSuite.ps1', 'tools/Start-QPetSuite.ps1', 'tools/Stop-QPetSuite.ps1',
         'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'deploy/components.lock.json', 'deploy/suite.example.json',
-        'deploy/upstream-policy.json', 'tools/Update-QPetSuite.ps1', 'tools/release_request.py')
+        'deploy/upstream-policy.json', 'tools/Update-QPetSuite.ps1', 'tools/release_request.py', 'tools/source_redactions.py')
     # Keep deploy/local, deploy/suite.json, caches and runtime data out of the
     # installed controller even when they exist in the developer checkout.
     foreach ($path in @(Get-ChildItem -LiteralPath (Join-Path $Repository 'tools/suite') -File -Force)) {
