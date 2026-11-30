@@ -82,7 +82,10 @@ try{Invoke-ReleasePython -Arguments @((Join-Path $root 'tools/suite/release_pack
 catch{Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue;throw}
 $manifestJson|Set-Content -LiteralPath $manifestPath -Encoding UTF8
 $notes|Set-Content -LiteralPath $notesPath -Encoding UTF8
-$hash=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha256=[Security.Cryptography.SHA256]::Create()
+$stream=[IO.File]::OpenRead($archive)
+try{$hash=[BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}
+finally{$stream.Dispose();$sha256.Dispose()}
 "$hash  $(Split-Path -Leaf $archive)"|Set-Content -LiteralPath $checksumPath -Encoding ASCII
 Write-Host ''
 Write-Host 'Q-PET Suite source installer package created and verified.' -ForegroundColor Green
