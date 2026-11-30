@@ -22,7 +22,9 @@ function Invoke-ReleasePython {
 $commit=(& git -C $root rev-parse --verify 'HEAD^{commit}').Trim()
 if($LASTEXITCODE -ne 0){throw 'Unable to resolve source commit.'}
 Invoke-ReleasePython -Arguments @((Join-Path $root 'tools/file-checksums.py'))
-$branch=(& git -C $root branch --show-current).Trim()
+$branch=& git -C $root branch --show-current
+if($LASTEXITCODE -ne 0){throw 'Unable to inspect source branch.'}
+if($null -eq $branch){$branch=''}else{$branch=$branch.Trim()}
 if([string]::IsNullOrWhiteSpace($Version)){$Version='q-pet-suite-'+(Get-Date -Format 'yyyy.MM.dd')+'-'+$commit.Substring(0,7)}
 if($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'){throw 'Invalid version string.'}
 if([string]::IsNullOrWhiteSpace($OutputDirectory)){if($env:RUNNER_TEMP){$OutputDirectory=Join-Path $env:RUNNER_TEMP 'qpet-release'}else{$OutputDirectory=Join-Path (Split-Path -Parent $root) 'Q-PET-release'}}

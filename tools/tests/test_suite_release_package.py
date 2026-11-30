@@ -151,6 +151,20 @@ class PackageScriptTests(unittest.TestCase):
         self.assertIn("clean working tree", result.stdout + result.stderr)
         self.assertFalse((self.parent / "artifacts").exists())
 
+    def test_detached_ci_checkout_keeps_exact_commit_without_a_branch_name(self):
+        commit = self.git("rev-parse", "HEAD")
+        self.git("checkout", "--detach", "--quiet", commit)
+        self.assertEqual(self.git("branch", "--show-current"), "")
+        result = self.package()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        output = self.parent / "artifacts"
+        manifest, = output.glob("*.manifest.json")
+        metadata = json.loads(manifest.read_text("utf-8-sig"))
+        self.assertEqual(metadata["commit"], commit)
+        self.assertEqual(metadata["branch"], "")
+        archive, = output.glob("*.zip")
+        PACKAGE.verify(archive, commit, VERSION)
+
 
 if __name__ == "__main__":
     unittest.main()
