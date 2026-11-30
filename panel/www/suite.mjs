@@ -94,14 +94,18 @@ export function upstreamMainLink(value) {
 }
 
 export function upstreamReviewDescription(value) {
-  if (!value?.available) return '安装完整源码套件后，可使用已保存的模型 API 分析上游变更。';
-  if (!value.enabled) return '每周模型分析已暂停；已有报告仍可查看。';
-  if (!value.modelReady) return '等待启用并保存可用的模型 API。尚未发起付费请求。';
-  if (value.running) return '正在收集官方版本、代码和文档证据，并使用已保存的模型 API 分析集成影响…';
+  if (!value?.available) return '安装完整源码套件后，可每周检查上游变更并生成规则报告。';
+  if (!value.enabled) return '每周检查已暂停；已有报告仍可查看。';
+  if (value.running) return `正在收集官方版本、代码和文档证据，生成规则报告${value.modelReady ? '；已保存的模型 API 可补充摘要' : '；本次不调用模型 API'}…`;
   if (['failed', 'interrupted'].includes(value.attemptStatus)) return `${value.attemptStatus === 'interrupted' ? '上次分析中断' : '最近分析失败'}：${value.error || '未取得完整的新报告'}。已有报告保留，不能代表本次检查成功。`;
+  if (value.attemptStatus === 'skipped') return '本次因离线或取证超时静默略过；保留旧报告和下次检查时间，没有调用模型 API。';
   if (value.error) return `${value.error}${value.report ? ' 下方仍显示上次报告。' : ''}`;
-  if (value.report) return value.report.potentialImpact ? '发现可能影响一体化集成的变更，请查看影响、风险与验证建议。' : '本次报告未识别出明显集成影响；仍应查看证据范围与限制。';
-  return '每 7 天检查一次；到期时在 Q-PET 运行且模型 API 已启用的条件下执行。';
+  if (value.report) return `${value.report.modelAssisted ? '规则判定与模型摘要：' : '规则报告：'}${value.report.potentialImpact ? '发现可能影响一体化集成的变更，请查看影响、风险与验证建议。' : '本次关注范围未识别出明显集成影响；仍应查看证据范围与限制。'}`;
+  return value.modelReady ? '每 7 天检查一次；到期时收集公开证据，模型只补充摘要，风险由固定规则判定。' : '每 7 天生成规则报告；尚未发起模型请求，无 API Key 也可检查。';
+}
+
+export function canStartReview(review, update) {
+  return review?.available === true && !review.running && !update?.running && !update?.recoveryRequired;
 }
 
 export function upstreamReportDescription(report) {
@@ -247,9 +251,9 @@ export function initSuite() {
       <div class="suite-version-scroll"><table class="suite-version-table"><thead><tr><th>组件</th><th>本机已安装</th><th>安装锁版本</th><th>上游最新稳定版</th><th>仓库检查候选</th></tr></thead><tbody id="suite-upstream-components"></tbody></table></div>
       <p id="suite-upstream-prs" class="suite-private-note"></p>
       <section class="suite-maintenance-section" aria-labelledby="suite-review-title">
-        <h3 id="suite-review-title">每周模型变更报告</h3>
-        <p class="suite-private-note">使用已保存的模型 API，每 7 天分析 LLBot、AstrBot、MaiBot 的发布、默认分支代码与文档。发送的是公开变更证据，使用供应商的正常 API 额度。电脑关闭或模型停用时不执行，下次运行时补查。</p>
-        <div class="suite-toolbar"><button type="button" data-suite-action="review-run">立即分析变更</button><button type="button" data-suite-action="review-toggle">暂停每周分析</button><button type="button" data-suite-action="review-ack">标记已读</button></div>
+        <h3 id="suite-review-title">每周上游变更报告</h3>
+        <p class="suite-private-note">每 7 天检查 LLBot、AstrBot、MaiBot 的公开发布、默认分支代码与文档。无 API Key 或模型不可用时生成规则报告；启用模型后只发送有界公开证据补充摘要，使用供应商正常额度。风险由规则判定，实际兼容性仍需测试。电脑关闭时等待下次运行；离线静默略过。</p>
+        <div class="suite-toolbar"><button type="button" data-suite-action="review-run">立即检查变更</button><button type="button" data-suite-action="review-toggle">暂停每周检查</button><button type="button" data-suite-action="review-ack">标记已读</button></div>
         <p id="suite-review-status" class="suite-status" role="status" aria-live="polite"></p>
         <p id="suite-review-schedule" class="suite-private-note"></p>
         <div id="suite-review-report"></div>
@@ -373,7 +377,7 @@ export function initSuite() {
     label.textContent = upstreamReviewDescription(value);
     label.dataset.error = String(['failed', 'interrupted'].includes(value.attemptStatus));
     mount.querySelector('#suite-review-schedule').textContent = `最近尝试：${timeLabel(value.lastAttemptAt)} · 最近成功：${timeLabel(value.lastSuccessAt)} · 下次到期：${timeLabel(value.nextDueAt)}`;
-    mount.querySelector('[data-suite-action="review-toggle"]').textContent = value.enabled ? '暂停每周分析' : '启用每周分析';
+    mount.querySelector('[data-suite-action="review-toggle"]').textContent = value.enabled ? '暂停每周检查' : '启用每周检查';
     mount.querySelector('#suite-maintenance-notice').hidden = value.unread !== true;
     const tab = document.getElementById('tab-suite');
     if (tab) tab.textContent = value.unread ? '统一组件 · 更新提醒' : '统一组件';
@@ -385,7 +389,7 @@ export function initSuite() {
     box.replaceChildren();
     if (report) {
       const intro = document.createElement('p'); intro.className = 'suite-review-summary';
-      intro.textContent = `${report.summary || '报告未提供摘要。'}（${timeLabel(report.generatedAt)}；${report.modelAssisted ? '模型辅助分析' : '来源记录'}）`;
+      intro.textContent = `${report.summary || '报告未提供摘要。'}（${timeLabel(report.generatedAt)}；${report.modelAssisted ? '规则判定，模型补充摘要' : '规则报告，未调用模型'}）`;
       box.append(intro);
       const risks = { low: '低', medium: '中', high: '高', unknown: '待确认' };
       for (const component of Array.isArray(report.components) ? report.components : []) {
@@ -545,7 +549,7 @@ export function initSuite() {
       const refresh = command === 'refresh';
       if (command === 'review-show') { button.disabled = false; continue; }
       const blocked = command === 'upstreams-check' ? maintenance?.available !== true
-        : command === 'review-run' ? !review?.available || !review?.modelReady || review?.running || update?.running || update?.recoveryRequired
+        : command === 'review-run' ? !canStartReview(review, update)
         : command === 'review-toggle' ? !review?.available || review?.running || update?.running || update?.recoveryRequired
         : command === 'review-ack' ? !review?.unread || update?.running || update?.recoveryRequired
         : command === 'update-start' ? !update?.available || update?.running || review?.running || repair

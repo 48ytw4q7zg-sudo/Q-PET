@@ -19,8 +19,8 @@
 ### 第 2 轮：个人设置、套件扩展、规则报告（进行中）
 
 - B2 同 schema 扩展配置修复完成：先复现未知字段拒绝升级及未来 schema 被 patch 降级，再分离磁盘兼容与递归 API 白名单；配置测试 42 通过，本机事务 35 项中 33 通过、2 项 Linux 平台跳过。公开状态不泄露私有扩展；原 require_preserved 继续生效。[PR #15](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/15)，head 26ff120f6476b3abce10d762bc691b032f08a82b，CI进行中。
-- B1 真实 PetStore/SocialEngine/Live2D/记忆往返先复现 31 项失败，修复后 51 assertions 通过；包含实际 PanelService 状态/设置/动作序列化的私有扩展隔离、API白名单、未来schema拒写。
-- D5 无模型规则报告已独立复现失败，修复中。
+- B1 真实 PetStore/SocialEngine/Live2D/记忆往返先复现 31 项失败，修复后 51 assertions 通过；包含实际 PanelService 状态/设置/动作序列化的私有扩展隔离、API白名单、未来schema拒写。[PR #17](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/17)，head a207be7c572005af3f8f48ab9b5fef5de37de7f4，CI进行中。
+- D5 无模型规则报告先复现失败，修复后独立 76 assertions 通过；完整 CoreChecks 在最终3个追加断言前为 592 assertions 通过。UI无Key状态先红后绿，Node 62 项全通过。已接入规则优先、模型失败降级、v1状态兼容和不打断聊天的桌宠提醒。
 
 ## 确认的缺口 / 阻塞
 
