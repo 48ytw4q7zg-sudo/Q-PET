@@ -91,6 +91,7 @@ const QQLogin: React.FC<QQLoginProps> = ({ protocol, loginMethod, loginMethods, 
   const [showAccountList, setShowAccountList] = useState(false);
   const [loginLoading, setLoginLoading] = useState(false);
   const [qrExpired, setQrExpired] = useState(false);
+  const [qrLoading, setQrLoading] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedAccount, setSelectedAccount] = useState<Account | null>(null);
 
@@ -104,6 +105,7 @@ const QQLogin: React.FC<QQLoginProps> = ({ protocol, loginMethod, loginMethods, 
   const [showManualNewDevice, setShowManualNewDevice] = useState(false);
 
   const qrCanvasRef = useRef<HTMLCanvasElement>(null);
+  const qrRequestInFlightRef = useRef(false);
   const qrRefreshIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const qrRetryTimerRef = useRef<NodeJS.Timeout | null>(null);
   const listRequestRef = useRef<AbortController | null>(null);
@@ -124,11 +126,17 @@ const QQLogin: React.FC<QQLoginProps> = ({ protocol, loginMethod, loginMethods, 
     img.src = base64Data;
   }, []);
 
-  const generateQrCode = useCallback(async () => {
-    if (!canQr || !qrCanvasRef.current) return;
+  const generateQrCode = useCallback(async (forceRefresh = false): Promise<boolean> => {
+    if (!canQr || !qrCanvasRef.current || qrRequestInFlightRef.current) return false;
+    qrRequestInFlightRef.current = true;
+    setQrLoading(true);
+    if (qrRetryTimerRef.current) {
+      clearTimeout(qrRetryTimerRef.current);
+      qrRetryTimerRef.current = null;
+    }
 
     try {
-      const data = await ctx.api<QRCodeData>('/api/login-qrcode');
+      const data = await ctx.api<QRCodeData>(forceRefresh ? '/api/login-qrcode?refresh=1' : '/api/login-qrcode');
       if (qrRetryTimerRef.current) {
         clearTimeout(qrRetryTimerRef.current);
         qrRetryTimerRef.current = null;
@@ -140,16 +148,23 @@ const QQLogin: React.FC<QQLoginProps> = ({ protocol, loginMethod, loginMethods, 
       qrRefreshIntervalRef.current = setTimeout(() => setQrExpired(true), expireTime);
 
       setQrExpired(false);
+      return true;
     } catch {
       // 刚录入 token 或切换协议重挂载时 client 可能还在初始化, 静默重试
-      if (qrRetryTimerRef.current) clearTimeout(qrRetryTimerRef.current);
-      qrRetryTimerRef.current = setTimeout(() => generateQrCodeRef.current?.(), 1200);
+      if (!forceRefresh) {
+        qrRetryTimerRef.current = setTimeout(() => generateQrCodeRef.current?.(), 1200);
+      }
+      return false;
+    } finally {
+      qrRequestInFlightRef.current = false;
+      setQrLoading(false);
     }
   }, [canQr, displayQrCode, ctx]);
 
   const refreshQrCode = useCallback(async () => {
-    await generateQrCode();
-    showToast('二维码已刷新', 'success');
+    if (qrRequestInFlightRef.current) return;
+    const refreshed = await generateQrCode(true);
+    showToast(refreshed ? '二维码已刷新' : '刷新二维码失败，请稍后重试', refreshed ? 'success' : 'error');
   }, [generateQrCode, showToast]);
 
   const fetchQuickLoginList = useCallback(async () => {
@@ -517,13 +532,22 @@ const QQLogin: React.FC<QQLoginProps> = ({ protocol, loginMethod, loginMethods, 
             <div className="relative p-5 bg-white rounded-2xl shadow-lg">
               <canvas ref={qrCanvasRef} width="200" height="200" className="block rounded-lg" />
               {qrExpired && (
-                <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center text-white cursor-pointer rounded-2xl transition-opacity hover:opacity-90" onClick={refreshQrCode}>
+                <button type="button" disabled={qrLoading} className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center text-white cursor-pointer rounded-2xl transition-opacity hover:opacity-90 disabled:cursor-wait" onClick={refreshQrCode}>
                   <RefreshCw size={32} className="mb-2" /><div>点击刷新</div>
-                </div>
+                </button>
               )}
             </div>
           </div>
           <div className="text-theme-secondary">请使用手机QQ扫码登录</div>
+          <button
+            type="button"
+            onClick={refreshQrCode}
+            disabled={qrLoading}
+            className="inline-flex items-center gap-2 text-sm text-pink-500 hover:underline disabled:opacity-50 disabled:cursor-wait"
+          >
+            <RefreshCw size={16} className={qrLoading ? 'animate-spin' : ''} />
+            {qrLoading ? '正在刷新...' : '刷新二维码'}
+          </button>
           {listLoading && (
             <div className="flex items-center gap-2 text-xs text-theme-muted">
               <Loader2 size={14} className="animate-spin" />

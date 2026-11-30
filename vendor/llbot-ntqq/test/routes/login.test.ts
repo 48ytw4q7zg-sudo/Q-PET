@@ -23,6 +23,15 @@ describe('login routes', () => {
       const body = await res.json()
       expect(body.success).toBe(true)
       expect(body.data.url).toBe('qr-data')
+      expect(ctx.ntLoginApi.getLoginQrCode).toHaveBeenCalledWith(false)
+      expect(res.headers.get('cache-control')).toBe('no-store')
+    })
+
+    it('requests a fresh QR code when explicitly refreshed', async () => {
+      ctx.ntLoginApi.getLoginQrCode.mockResolvedValue({ url: 'new-qr', expireTime: 120 })
+      const res = await createTestApp(createLoginRoutes(ctx)).request('/login-qrcode?refresh=1')
+      expect(res.status).toBe(200)
+      expect(ctx.ntLoginApi.getLoginQrCode).toHaveBeenCalledWith(true)
     })
 
     it('returns 500 on API failure', async () => {

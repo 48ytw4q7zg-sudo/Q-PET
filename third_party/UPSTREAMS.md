@@ -6,16 +6,16 @@ Q-PET 统一部署套件由 Q-PET 的安装、配置、启动和诊断代码，�
 
 ## 锁定清单
 
-机器可读清单为 [deploy/components.lock.json](../deploy/components.lock.json)，核对日期为 **2026-11-29**。直接组件使用固定下载 URL 和 SHA-256；源码定位到完整提交 SHA。
+机器可读清单为 [deploy/components.lock.json](../deploy/components.lock.json)，核对日期为 **2026-11-30**。直接组件使用固定下载 URL 和 SHA-256；源码定位到完整提交 SHA。
 
 | 组件 | 固定版本 | 原始项目与作用 | 上游许可声明 |
 | --- | --- | --- | --- |
-| LLBot 核心 | v9.0.6 | [LuckyLilliaDev/LuckyLilliaBot](https://github.com/LuckyLilliaDev/LuckyLilliaBot)，QQ 协议宿主与插件管理 | 源码及 package.json 声明 GPL-2.0 |
-| LLBot Desktop | 随 LLBot v9.0.6 Windows x64 Desktop 包提供 | [LuckyLilliaDev/LuckyLillia.Desktop](https://github.com/LuckyLilliaDev/LuckyLillia.Desktop)，官方桌面启动器 | 核对时未发现独立 LICENSE；整份桌面发行包标记为 NOASSERTION |
-| NTQQ 协议插件 | 1.0.5 | [LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol)，账号登录和 QQ 客户端桥接 | GPL-2.0 |
+| LLBot 核心 | v9.0.8 | [LuckyLilliaDev/LuckyLilliaBot](https://github.com/LuckyLilliaDev/LuckyLilliaBot)，QQ 协议宿主与插件管理 | 源码及 package.json 声明 GPL-2.0 |
+| LLBot Desktop | 随 LLBot v9.0.8 Windows x64 Desktop 包提供 | [LuckyLilliaDev/LuckyLillia.Desktop](https://github.com/LuckyLilliaDev/LuckyLillia.Desktop)，官方桌面启动器 | 核对时未发现独立 LICENSE；整份桌面发行包标记为 NOASSERTION |
+| NTQQ 协议插件 | 1.0.6 | [LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol)，账号登录和 QQ 客户端桥接 | GPL-2.0 |
 | OneBot 11 插件 | 1.0.4 | [LuckyLilliaDev/lucky-lillia-plugin-onebot11](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11)，正向及反向 WebSocket | GPL-2.0 |
 | AstrBot | 4.29.4 | [AstrBotDevs/AstrBot](https://github.com/AstrBotDevs/AstrBot)，工具助手、插件和会话处理 | pyproject.toml 声明 AGPL-3.0-or-later |
-| MaiBot | 1.4.8 | [Mai-with-u/MaiBot](https://github.com/Mai-with-u/MaiBot)，人设、自然接话和记忆 | README 声明 GPL-3.0，附 GPL v3 文本 |
+| MaiBot | 1.4.9 | [Mai-with-u/MaiBot](https://github.com/Mai-with-u/MaiBot)，人设、自然接话和记忆 | README 声明 GPL-3.0，附 GPL v3 文本 |
 | MaiBot OneBot 适配器 | 1.3.3 | [Mai-with-u/MaiBot-SnowLuma-Adapter](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter)，MaiBot 内的 OneBot v11 连接器 | _manifest.json 声明 GPL-v3.0-or-later |
 | uv | 0.13.10 | [astral-sh/uv](https://github.com/astral-sh/uv)，独立 Python 环境和包安装 | MIT OR Apache-2.0 |
 | MinGit | 2.56.1 | [git-for-windows/git](https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.1)，插件安装、更新和源码构建使用的私有 Git | Git 为 GPL-2.0-only；保留完整发行包内的依赖许可 |
@@ -25,11 +25,11 @@ Q-PET 统一部署套件由 Q-PET 的安装、配置、启动和诊断代码，�
 
 ### 源码定位
 
-- LLBot：[e10ba3e728693fbe8bbfacb1044c425fbd90f07f](https://github.com/LuckyLilliaDev/LuckyLilliaBot/tree/e10ba3e728693fbe8bbfacb1044c425fbd90f07f)
-- NTQQ：[8a06b90e81357214e31d8b77f91431b51cde3b85](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/tree/8a06b90e81357214e31d8b77f91431b51cde3b85)
+- LLBot：[42edd25a4cd06efcc2f51af020be81f038ea4ece](https://github.com/LuckyLilliaDev/LuckyLilliaBot/tree/42edd25a4cd06efcc2f51af020be81f038ea4ece)
+- NTQQ：[ac7b1d6f12028f99a850c202c60adeded76d9a5d](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/tree/ac7b1d6f12028f99a850c202c60adeded76d9a5d)
 - OneBot 11：[e2b5d593071ab93a6e0a9494306f63b1ace5202d](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/tree/e2b5d593071ab93a6e0a9494306f63b1ace5202d)
 - AstrBot：[61335414433db721b3f7ecc93f90deafe0a59d78](https://github.com/AstrBotDevs/AstrBot/tree/61335414433db721b3f7ecc93f90deafe0a59d78)
-- MaiBot：[edf42446f123149c57fc79765dd5a8b004b8524c](https://github.com/Mai-with-u/MaiBot/tree/edf42446f123149c57fc79765dd5a8b004b8524c)
+- MaiBot：[8bcdd666dc6e490b41cadf0dd31532882bdea623](https://github.com/Mai-with-u/MaiBot/tree/8bcdd666dc6e490b41cadf0dd31532882bdea623)
 - MaiBot OneBot 适配器：[bc3e98d1bae330d8e6ef633ad4bf14b3d727b883](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/tree/bc3e98d1bae330d8e6ef633ad4bf14b3d727b883)
 
 本地源码以以上固定提交为基础。集成实现位于 `panel/Integration`、`integrations`、`contracts`、`personas` 与安装/测试脚本；MaiBot 工具上下文的宿主注入补丁在 `vendor/maibot/src/plugin_runtime/component_query.py`，用于覆盖模型伪造的身份字段。源码构建中的其他最小补丁及用途记录在 [PATCHES.md](PATCHES.md)。修改后来源 SHA 仍指向原始上游，实际运行来源另记录本地源码指纹和 `buildId`。清单还保存 AstrBot、MaiBot 的同版本 PyPI 源码发行包 URL 和 SHA-256，便于核对已安装包的对应源码。版本号以发行标签或 PyPI 元数据为依据；某些上游 package.json 的版本号可能滞后于发行标签。
@@ -51,12 +51,12 @@ Q-PET 统一部署套件由 Q-PET 的安装、配置、启动和诊断代码，�
 
 默认 Vendor 模式直接构建 LLBot 核心，不使用 LLBot Desktop。NTQQ 官方原生资源以及可选 Release 模式的 LLBot Desktop 包由安装器直接从固定上游地址取得，原包与校验信息在本机留存。它们不作为 Q-PET 源文件或重新署名的二进制上传到本仓库。
 
-NTQQ 1.0.5 的官方 QQ 客户端桥接和纯协议登录都需要有效的 **LLBot Auth Token**。这是上游服务的账号授权流程，复制公开源码不会自动获得授权。QQ 登录和扫码仍由用户在自己的机器上完成。
+NTQQ 1.0.6 的官方 QQ 客户端桥接和纯协议登录都需要有效的 **LLBot Auth Token**。这是上游服务的账号授权流程，复制公开源码不会自动获得授权。QQ 登录和扫码仍由用户在自己的机器上完成。
 
 依据：
 
-- [NTQQ 登录页面](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/blob/8a06b90e81357214e31d8b77f91431b51cde3b85/src/client/NTProtocolPage.tsx)
-- [官方 QQ 客户端桥接实现](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/blob/8a06b90e81357214e31d8b77f91431b51cde3b85/src/qqProtocol/nativeQQ.ts)
+- [NTQQ 登录页面](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/blob/ac7b1d6f12028f99a850c202c60adeded76d9a5d/src/client/NTProtocolPage.tsx)
+- [官方 QQ 客户端桥接实现](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/blob/ac7b1d6f12028f99a850c202c60adeded76d9a5d/src/qqProtocol/nativeQQ.ts)
 - [Desktop 仓库文件列表](https://github.com/LuckyLilliaDev/LuckyLillia.Desktop)
 
 LLBot Auth Token、LLBot WebUI 密码、OneBot Token 和模型 API Key 各有独立用途，不能互相代替。

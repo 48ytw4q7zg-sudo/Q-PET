@@ -30,7 +30,7 @@ export class NTLoginApi extends Service {
     }
   }
 
-  async getLoginQrCode() {
-    return await this.ctx.qqProtocol.getLoginQrCode()
+  async getLoginQrCode(forceRefresh = false) {
+    return await this.ctx.qqProtocol.getLoginQrCode(forceRefresh)
   }
 }

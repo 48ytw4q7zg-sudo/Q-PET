@@ -60,6 +60,15 @@ function fixture(initial = files(), name = MARKET_PACKAGE) {
 }
 
 describe('npm directory catalog', () => {
+  it('accepts an explicitly pinned GitHub fallback without changing ordinary npm entries', async () => {
+    const github = { tag: 'v1.2.3', asset: 'plugin-1.2.3.tgz', integrity: `sha512-${Buffer.alloc(64).toString('base64')}` }
+    const { catalog } = fixture(files([{ ...plugin, github }]))
+    expect((await catalog.load()).get(plugin.name)).toEqual({ ...plugin, github })
+    for (const bad of [{ ...github, tag: '../main' }, { ...github, asset: '../package.tgz' },
+      { ...github, integrity: 'sha512-invalid' }, { ...github, asset: 'source.zip' }, { ...github, url: 'https://untrusted.example/file' }]) {
+      await expect(fixture(files([{ ...plugin, github: bad }])).catalog.load()).rejects.toThrow('GitHub 来源')
+    }
+  })
   it('reads display metadata and approved exact versions from plugins.json alone', async () => {
     const { registry, catalog } = fixture()
     expect([...await catalog.load()]).toEqual([[plugin.name, plugin]])

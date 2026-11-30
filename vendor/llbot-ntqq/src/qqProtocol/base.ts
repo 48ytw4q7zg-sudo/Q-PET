@@ -263,15 +263,15 @@ export abstract class QQProtocolBase extends Service {
    * 返回缓存的那张 (过期才拉新), 终端 / WebUI 显示的是同一张码。expireTime 是剩余秒数。
    * 调用方是 WebUI 上的用户, 算手动刷新, 不受自动刷新上限限制
    */
-  public async getLoginQrCode(): Promise<LoginQrCode> {
-    const qr = await this.peekLoginQrCode(true)
+  public async getLoginQrCode(forceRefresh = false): Promise<LoginQrCode> {
+    const qr = await this.peekLoginQrCode(true, forceRefresh)
     if (!qr) throw new Error('QR code unavailable')
     return qr
   }
 
   /** null: 拉码被跳过 (退避 / 上限 / 登录收尾) 或 client 未就绪。拉码本身报错才抛 */
-  private async peekLoginQrCode(manual: boolean): Promise<LoginQrCode | null> {
-    await this.refreshQrCodeIfStale(manual)
+  private async peekLoginQrCode(manual: boolean, forceRefresh = false): Promise<LoginQrCode | null> {
+    await this.refreshQrCodeIfStale(manual, forceRefresh)
     const qr = this.qrResult
     if (!qr) return null
     const remainingMs = Math.max(0, qr.expireTimeSec * 1000 - (Date.now() - this.qrFetchedAt))
@@ -289,9 +289,9 @@ export abstract class QQProtocolBase extends Service {
    * - No fetch while a login is completing (shouldSkipQrPrint): that code would go to waste.
    * - Concurrent callers share one fetch: a second one would cancel the poll of the code the WebUI shows.
    */
-  protected refreshQrCodeIfStale(manual = false): Promise<void> {
+  protected refreshQrCodeIfStale(manual = false, forceRefresh = false): Promise<void> {
     if (manual) this.qrAutoRefreshCount = 0
-    if (this.isQrFresh() || this.shouldSkipQrPrint()) return Promise.resolve()
+    if (this.shouldSkipQrPrint() || (!forceRefresh && this.isQrFresh())) return Promise.resolve()
     if (!manual && (this.qrAutoRefreshCount >= this.qrAutoRefreshLimit() || Date.now() < this.qrFetchRetryAt)) {
       return Promise.resolve()
     }

@@ -9,6 +9,7 @@ export interface PackageManifest {
   dependencies?: Record<string, string>
   optionalDependencies?: Record<string, string>
   peerDependencies?: Record<string, string>
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>
   bundleDependencies?: string[] | boolean
   bundledDependencies?: string[] | boolean
   os?: string[]
@@ -60,6 +61,9 @@ export class RegistryError extends Error {
   }
 }
 
+/** An integrity failure must never silently switch to a different publication. */
+export class IntegrityError extends RegistryError {}
+
 const proxyHint = (proxy?: string) => proxy ? `（经代理 ${proxy}，请检查代理设置）` : ''
 
 function proxyOf(error: unknown): string | undefined {
@@ -89,6 +93,7 @@ export class Registry implements RegistryClient {
       verify(data, version)
       return data
     } catch (e) {
+      if (e instanceof IntegrityError) throw new IntegrityError(`${version.name}@${version.version}: cannot download ${version.dist.tarball}: ${e.message}`)
       if (e instanceof RegistryError) throw e
       const proxy = proxyOf(e)
       throw new RegistryError(`${version.name}@${version.version}: cannot download ${version.dist.tarball}: ${reasonOf(e)}${proxyHint(proxy)}`, undefined, proxy)
@@ -161,6 +166,7 @@ export class Registries implements RegistryClient {
         if (!need || need(document)) return document
         incomplete ??= document
       } catch (e) {
+        if (e instanceof IntegrityError) throw e
         errors.push(this.failed(registry, e))
       }
     }
@@ -207,7 +213,7 @@ export class Registries implements RegistryClient {
       try {
         return await registry.tarball({ ...version, dist: { ...version.dist, tarball: url } }, maxBytes, onProgress)
       } catch (e) {
-        // Unreachable, missing or corrupt there: the next registry may still have the right file
+        // Every npm mirror is checked against the same expected digest.
         errors.push(this.failed(registry, e))
       }
     }
@@ -251,6 +257,8 @@ function newerLatest(a: Packument, b: Packument): boolean {
 }
 
 function combine(errors: RegistryError[]): RegistryError {
+  const integrity = errors.find(error => error instanceof IntegrityError)
+  if (integrity) return integrity
   if (errors.length === 1) return errors[0]
   const status = errors.every(error => error.status === 404) ? 404 : undefined
   const firstProxy = errors[0]?.proxy
@@ -349,11 +357,11 @@ export function verify(data: Buffer, version: PackageVersion) {
   })
   const strongest = hashes.sort((a, b) => STRENGTH.indexOf(b.algorithm) - STRENGTH.indexOf(a.algorithm))[0]
   if (strongest) {
-    if (createHash(strongest.algorithm).update(data).digest('base64') !== strongest.digest) throw new Error(`${label}: tarball fails its ${strongest.algorithm} integrity check`)
+    if (createHash(strongest.algorithm).update(data).digest('base64') !== strongest.digest) throw new IntegrityError(`${label}: tarball fails its ${strongest.algorithm} integrity check`)
     return
   }
-  if (!version.dist.shasum) throw new Error(`${label}: the registry gives no checksum for the tarball`)
-  if (createHash('sha1').update(data).digest('hex') !== version.dist.shasum.toLowerCase()) throw new Error(`${label}: tarball fails its sha1 check`)
+  if (!version.dist.shasum) throw new IntegrityError(`${label}: the registry gives no checksum for the tarball`)
+  if (createHash('sha1').update(data).digest('hex') !== version.dist.shasum.toLowerCase()) throw new IntegrityError(`${label}: tarball fails its sha1 check`)
 }
 
 /**

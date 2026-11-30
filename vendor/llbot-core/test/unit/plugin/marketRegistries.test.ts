@@ -184,6 +184,16 @@ describe('several npm registries', () => {
 })
 
 describe('market mirror settings', () => {
+  it('supports ordered GitHub prefixes with paths and an explicit empty list', () => {
+    const config = MarketSchema(marketSettings.normalize!({ registry: A, mirrors: [], catalog: 'catalog',
+      githubMirrors: [' https://mirror.example/github/ ', '', 'https://mirror.example/github', 'https://second.example/'] }))
+    expect(config.githubMirrors).toEqual(['https://mirror.example/github/', 'https://second.example/'])
+    expect(marketSettings.check!(config, true)).toEqual([])
+    expect(MarketSchema({ githubMirrors: [] }).githubMirrors).toEqual([])
+    for (const invalid of ['http://mirror.example/', 'https://token@mirror.example/', 'https://mirror.example/?token=secret', 'https://mirror.example/#fragment']) {
+      expect(marketSettings.check!({ ...config, githubMirrors: [invalid] }, true)).toContainEqual(expect.objectContaining({ path: ['githubMirrors', '0'] }))
+    }
+  })
   it('asks npm itself first and uses the Chinese mirrors, also for an old config with only a registry', () => {
     const mirrors = ['https://registry.npmmirror.com', 'https://mirrors.huaweicloud.com/repository/npm', 'https://mirrors.cloud.tencent.com/npm']
     expect(registriesOf(MarketSchema({}))).toEqual(['https://registry.npmjs.org', ...mirrors])

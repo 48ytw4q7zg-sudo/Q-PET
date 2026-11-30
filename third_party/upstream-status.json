@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "lastAttempt": {
-    "at": "2026-11-30T04:18:37Z",
+    "at": "2026-11-30T07:29:55Z",
     "status": "ok"
   },
   "lastSuccess": {
-    "checkedAt": "2026-11-30T04:18:37Z",
-    "baseCommit": "f02e73dd658be1742ce0c26216dea0f6f8247dd2",
+    "checkedAt": "2026-11-30T07:29:55Z",
+    "baseCommit": "a96387fa6eb2e9dc2d08a79f0dab2e153def0f9b",
     "components": [
       {
         "id": "llbot",
@@ -86,5 +86,15 @@
         "releaseId": 453814915
       }
     ]
+  },
+  "stage": {
+    "status": "ready",
+    "baseCommit": "a96387fa6eb2e9dc2d08a79f0dab2e153def0f9b",
+    "componentIds": [
+      "llbot",
+      "ntqq",
+      "maibot"
+    ],
+    "branch": "automation/upstream-a96387fa6eb2-20261130072947"
   }
 }

@@ -153,10 +153,13 @@ function App() {
     useLayout.setState({ activeTab: tab })
   }, [tab, fullscreen, listed, offlineShell, currentOfflineTab])
 
+  // A page the user went to on this load (a link, the sidebar), as opposed to one the address came with
+  const pickedRef = useRef(false)
   useEffect(() => {
     const handleHashChange = () => {
       const view = readHash()
       if (view) {
+        pickedRef.current = true
         setActiveTab(view.tab)
         setFullscreen(view.fullscreen)
       }
@@ -164,6 +167,22 @@ function App() {
     window.addEventListener('hashchange', handleHashChange)
     return () => window.removeEventListener('hashchange', handleHashChange)
   }, [])
+
+  // While the instance starts the offline shell shows the instances view and writes #instances into the address,
+  // which a reload then keeps. Once the instance is running, open the first page (the dashboard) instead, unless
+  // the user went to the instances page themselves. Not counted: the moment before the login check, when a
+  // running instance does not look running yet (a reload of the instances page stays there)
+  const waitedRef = useRef(false)
+  useEffect(() => {
+    if (checkingLogin) return
+    if (offlineShell) {
+      waitedRef.current = true
+      return
+    }
+    if (!waitedRef.current || !instanceRunning || !listed) return
+    waitedRef.current = false
+    if (activeTab === 'instances' && !pickedRef.current) setActiveTab(undefined)
+  }, [checkingLogin, offlineShell, instanceRunning, listed, activeTab])
 
   const handlePasswordConfirm = useCallback((password: string) => {
     if (password.trim()) {

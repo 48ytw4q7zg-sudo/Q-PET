@@ -9,8 +9,9 @@ export function createLoginRoutes(ctx: Context): Hono {
   const router = new Hono()
 
   router.get('/login-qrcode', async (c) => {
+    c.header('Cache-Control', 'no-store')
     try {
-      const data = await ctx.ntLoginApi.getLoginQrCode()
+      const data = await ctx.ntLoginApi.getLoginQrCode(c.req.query('refresh') === '1')
       return c.json({
         success: true,
         data,

@@ -21,7 +21,7 @@ export interface LocalPackage {
 }
 
 /** Stream into an isolated temporary directory; the caller removes it on failure or after installation. */
-export async function readLocalPackage(archive: string, filename: string, directory: string): Promise<LocalPackage> {
+export async function readLocalPackage(archive: string, filename: string, directory: string, limits?: { maxBytes: number; maxEntries: number }): Promise<LocalPackage> {
   if (!(await stat(archive)).size) throw new ArchiveError('插件压缩包不能为空')
   const zip = /\.zip$/i.test(filename)
   if (!zip && !/\.(tgz|tar\.gz)$/i.test(filename)) throw new ArchiveError('请选择 ZIP 或 npm 格式的 .tgz / .tar.gz 插件包')
@@ -29,7 +29,10 @@ export async function readLocalPackage(archive: string, filename: string, direct
     await mkdir(directory, { recursive: true })
     const paths = new Map<string, { path: string; type: TarStreamEntry['type']; explicit: boolean }>()
     const entries = zip ? readZip(archive) : readNpmTar(archive)
+    let expanded = 0
+    let count = 0
     for await (const entry of entries) {
+      if (limits && ++count > limits.maxEntries) throw new ArchiveError('插件压缩包文件数超过限制')
       const relative = packagePath(entry.path, entry.type, !zip)
       if (!relative) continue
       const key = relative.toLowerCase()
@@ -50,7 +53,14 @@ export async function readLocalPackage(archive: string, filename: string, direct
       if (entry.type === 'directory') await mkdir(target, { recursive: true })
       else {
         await mkdir(path.dirname(target), { recursive: true })
-        await pipeline(entry.data, createWriteStream(target, { flags: 'wx' }))
+        async function* bounded() {
+          for await (const chunk of entry.data) {
+            expanded += chunk.length
+            if (limits && expanded > limits.maxBytes) throw new ArchiveError('插件解压大小超过限制')
+            yield chunk
+          }
+        }
+        await pipeline(bounded(), createWriteStream(target, { flags: 'wx' }))
       }
     }
     const json = paths.get('package.json')
@@ -155,6 +165,10 @@ function parseManifest(data: Buffer): PackageManifest {
       throw new ArchiveError(`package.json 的 ${field} 必须是名称到字符串的对象`)
     }
   }
+  const peers = manifest.peerDependenciesMeta
+  if (peers !== undefined && (!object(peers) || Object.entries(peers).some(([name, meta]) => (
+    !isPackageName(name) || !object(meta) || (meta.optional !== undefined && typeof meta.optional !== 'boolean')
+  )))) throw new ArchiveError('package.json 的 peerDependenciesMeta 必须是包名到元数据的对象，optional 必须是布尔值')
   for (const field of ['bundleDependencies', 'bundledDependencies']) {
     const value = manifest[field]
     if (value !== undefined && typeof value !== 'boolean' && (!Array.isArray(value) || !value.every(isPackageName))) {
