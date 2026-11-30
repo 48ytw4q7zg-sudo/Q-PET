@@ -13,8 +13,10 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import traceback
 from types import SimpleNamespace
 import unittest
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from unittest.mock import patch
@@ -208,6 +210,25 @@ class ApiErrorDiagnosticsTests(unittest.TestCase):
         self.assertEqual(consumed, 0)
 
 
+    def test_interrupted_error_body_cannot_expose_the_original_http_error(self):
+        secret = self.token
+        class InterruptedBody(io.BytesIO):
+            def read(self, *_args):
+                raise IncompleteRead(secret.encode(), 100)
+        error = HTTPError("https://untrusted.invalid/" + secret, 403,
+                          "untrusted original reason " + secret, {}, InterruptedBody())
+        api = workflow.GitHub("48ytw4q7zg-sudo/Q-PET", secret)
+        with patch.object(api.opener, "open", side_effect=error) as opened, \
+                self.assertRaises(workflow.WorkflowError) as caught:
+            api.request("PATCH", "/git/refs/notes/qpet-upstream-status")
+        opened.assert_called_once()
+        self.assertEqual(json.loads(str(caught.exception).split(" Diagnostics: ", 1)[1]), {"reason": "unknown"})
+        rendered = "".join(traceback.format_exception(caught.exception))
+        self.assertNotIn(secret, rendered)
+        self.assertNotIn("untrusted original reason", rendered)
+        self.assertNotIn("IncompleteRead", rendered)
+
+
 class FakeGitHub:
     def __init__(self, base):
         self.repository = "48ytw4q7zg-sudo/Q-PET"
@@ -216,7 +237,13 @@ class FakeGitHub:
         self.calls = []
         self.report = None
         self.ref = None
-        self.blobs, self.trees, self.commits = {}, {}, {}
+        main_blob = hashlib.sha1(b"trusted main contents\n").hexdigest()
+        self.blobs = {main_blob: "trusted main contents\n"}
+        main_entries = [{"path": "source.txt", "mode": "100644", "type": "blob", "sha": main_blob},
+                        {"path": ".github/workflows/suite.yml", "mode": "100644", "type": "blob", "sha": main_blob}]
+        self.main_tree = hashlib.sha1(json.dumps(main_entries).encode()).hexdigest()
+        self.trees = {self.main_tree: main_entries}
+        self.commits = {base: {"sha": base, "tree": {"sha": self.main_tree}, "parents": []}}
 
     def reference(self):
         return {"ref": workflow.STATUS_REF, "object": {"type": "commit", "sha": self.ref}} if self.ref else None
@@ -224,7 +251,7 @@ class FakeGitHub:
     def request(self, method, path, body=None, **_kwargs):
         self.calls.append((method, path, body))
         if method == "GET" and path == "/git/ref/heads/main":
-            return {"object": {"sha": self.base}}
+            return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": self.base}}
         if path == "/git/ref/heads/automation/upstream-status":
             return None
         if path == "/git/ref/notes/qpet-upstream-status":
@@ -251,14 +278,16 @@ class FakeGitHub:
                 raise AssertionError((method, path, body))
             self.ref = body["sha"]
             tree = self.trees[self.commits[self.ref]["tree"]["sha"]]
-            self.report = json.loads(self.blobs[tree[0]["sha"]])
+            entry = next(item for item in tree if item["path"] == workflow.STATUS_PATH)
+            self.report = json.loads(self.blobs[entry["sha"]])
             return self.reference()
         if method == "PATCH" and path == "/git/refs/notes/qpet-upstream-status":
             if body.get("force") is not False or self.commits[body["sha"]]["parents"] != [{"sha": self.ref}]:
                 raise workflow.WorkflowError("Report reference refused a non-fast-forward update.")
             self.ref = body["sha"]
             tree = self.trees[self.commits[self.ref]["tree"]["sha"]]
-            self.report = json.loads(self.blobs[tree[0]["sha"]])
+            entry = next(item for item in tree if item["path"] == workflow.STATUS_PATH)
+            self.report = json.loads(self.blobs[entry["sha"]])
             return self.reference()
         if path.startswith("/contents/third_party/upstream-status.json"):
             if method == "GET":
@@ -271,6 +300,64 @@ class FakeGitHub:
 
 
 class ReportTreeIdentityTests(unittest.TestCase):
+    def test_report_cannot_select_a_different_source_branch(self):
+        api = FakeGitHub("b" * 40)
+        with self.assertRaisesRegex(workflow.WorkflowError, "fixed main branch"):
+            workflow.publish_report(api, {"defaultBranch": "untrusted"}, {"schemaVersion": 1, "lastAttempt": {"status": "ok"}})
+        self.assertEqual(api.calls, [])
+
+    def test_invalid_main_reference_or_tree_stops_before_any_report_write(self):
+        report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
+        base = "b" * 40
+        cases = [("/git/ref/heads/main", value) for value in (
+            None, [], {"ref": "refs/heads/main", "object": None}, {"ref": "refs/heads/main", "object": []},
+            {"ref": "refs/heads/other", "object": {"type": "commit", "sha": base}},
+            {"ref": "refs/heads/main", "object": {"type": "blob", "sha": base}},
+            {"ref": "refs/heads/main", "object": {"type": "commit", "sha": 123}})]
+        cases += [("/git/commits/" + base, value) for value in (
+            None, [], {"sha": "f" * 40, "tree": {"sha": "a" * 40}}, {"sha": base, "tree": None},
+            {"sha": base, "tree": {"sha": None}}, {"sha": base, "tree": {"sha": "invalid"}})]
+        for endpoint, replacement in cases:
+            with self.subTest(endpoint=endpoint, replacement=replacement):
+                api = FakeGitHub(base)
+                actual = api.request
+                def broken_main(method, path, body=None, **kwargs):
+                    if (method, path) == ("GET", endpoint):
+                        api.calls.append((method, path, body))
+                        return replacement
+                    return actual(method, path, body, **kwargs)
+                with patch.object(api, "request", side_effect=broken_main), \
+                        self.assertRaisesRegex(workflow.WorkflowError, "invalid .* identity"):
+                    workflow.publish_report(api, {}, report)
+                self.assertIsNone(api.ref)
+                self.assertFalse(any(method != "GET" for method, _path, _body in api.calls))
+
+    def test_main_change_or_invalid_identity_before_ref_write_keeps_previous_notes(self):
+        report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
+        for changed in (True, False):
+            with self.subTest(changed=changed):
+                api = FakeGitHub("b" * 40)
+                original = workflow.publish_report(api, {}, report)
+                api.calls.clear()
+                actual, reads = api.request, 0
+                def raced_main(method, path, body=None, **kwargs):
+                    nonlocal reads
+                    if (method, path) == ("GET", "/git/ref/heads/main"):
+                        reads += 1
+                        if reads == 2:
+                            if changed:
+                                api.base = "e" * 40
+                            else:
+                                api.calls.append((method, path, body))
+                                return {"ref": "refs/heads/main", "object": None}
+                    return actual(method, path, body, **kwargs)
+                with patch.object(api, "request", side_effect=raced_main), self.assertRaises(workflow.WorkflowError):
+                    workflow.publish_report(api, {}, report)
+                self.assertEqual(api.ref, original)
+                self.assertEqual(reads, 2)
+                self.assertFalse(any(method in {"POST", "PATCH"} and path.startswith("/git/refs")
+                                     for method, path, _body in api.calls))
+
     def test_invalid_parent_identity_stops_before_any_report_or_reference_write(self):
         report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
         for replacement in (None, {"sha": "f" * 40, "tree": {"sha": "a" * 40}},
@@ -366,6 +453,7 @@ class PublicationTests(unittest.TestCase):
                 # Rebuild the real local candidate for each scenario.
                 workflow.git(self.worktree, "reset", "--soft", self.base)
                 workflow.save_report(self.report_path, copy.deepcopy(self.report))
+                self.api.base = self.base
                 real_request = self.api.request
                 uncertain = workflow.GitHubRequestError("GitHub API did not confirm POST /pulls.", uncertain=True)
                 def recover(method, path, body=None, **kwargs):
@@ -382,9 +470,14 @@ class PublicationTests(unittest.TestCase):
                               "base": {"ref": "main", "sha": self.base, "repo": {"full_name": self.api.repository}},
                               "head": {"ref": self.branch if mismatch != "wrong-branch" else "automation/upstream-other",
                                        "sha": saved["candidateCommit"], "repo": {"full_name": self.api.repository}}}
+                        if mismatch == "base-moved":
+                            # Advance the simulated main with a complete commit
+                            # identity so the failure report can still publish
+                            # from its trusted current tree after recovery stops.
+                            self.api.base = "f" * 40
+                            self.api.commits[self.api.base] = {"sha": self.api.base,
+                                "tree": {"sha": self.api.main_tree}, "parents": [{"sha": self.base}]}
                         return [pr, pr] if mismatch == "ambiguous" else [pr]
-                    if method == "GET" and path == "/git/ref/heads/main" and "candidateCommit" in saved:
-                        return {"object": {"sha": ("f" * 40 if mismatch == "base-moved" else self.base)}}
                     if method == "GET" and path == "/git/commits/" + saved.get("candidateCommit", ""):
                         return {"tree": {"sha": ("e" * 40 if mismatch == "wrong-tree" else saved["candidateTree"])}}
                     self.api.calls.pop()

@@ -49,7 +49,9 @@ NTQQ 的后备渠道仅在该版本 npm 请求返回 **404** 且策略明确配�
 | 当前 main 验证 | 仅使用与当前 main 精确对应的完整 CI 或上游整套验证证明 |
 | 周检工作流／检查报告 | GitHub 的启用状态、最近任务、最后尝试及最近成功；失败不抹掉旧成功，但旧结果不冒充新结果 |
 
-运行报告保存在固定 Git notes 引用 `refs/notes/qpet-upstream-status`，每次报告形成独立提交并保留历史，不创建长期维护分支，也不修改 main 的源码清单。有父提交时继承其完整目录树，只替换报告文件，迁移和后续更新都保留其他文件。页面先解析该引用，再读取精确提交的报告，原始链接也指向同一提交。旧版 `automation/upstream-status` 仅作为只读迁移来源；只有新引用尚不存在时才回退读取，访问失败或报告损坏会明确显示失败。仓库随附的 [报告基线](third_party/upstream-status.json) 不是未来每周任务已成功的证明。
+运行报告保存在固定 Git notes 引用 `refs/notes/qpet-upstream-status`，每次报告形成独立提交并保留历史，不创建长期维护分支，也不修改 main 的源码清单。每次发布以经过身份校验的当前 `main` 目录树为基础，只替换报告文件；已有 notes 或旧版报告时，其提交仍作为唯一父提交，旧报告和旧源码可从历史追溯。这样在清理旧分支后，报告不会重新引入已经退出主线的旧工作流文件。发布前再次核对 main，发现并发变化就停止；notes 更新也不能强制覆盖其他写入者。
+
+页面先解析该引用，再读取精确提交的报告，原始链接也指向同一提交。旧版 `automation/upstream-status` 仅作为只读迁移来源；只有新引用尚不存在时才回退读取，访问失败或报告损坏会明确显示失败。仓库随附的 [报告基线](third_party/upstream-status.json) 不是未来每周任务已成功的证明。
 
 ### 3.0 主分支与临时更新分支
 
@@ -109,7 +111,11 @@ NTQQ 的后备渠道仅在该版本 npm 请求返回 **404** 且策略明确配�
 5. 需要人工审核时取消 `auto_merge`。只有本次选择与仓库 `autoMerge` 策略都允许，才会自动合并。
 6. 查看本次运行的 summary、检查报告和实际 PR；不要只根据任务已开始判断结果。
 
-仓库必须允许 Actions 运行并允许任务创建 PR。若报告显示 `actions-pr-creation-disabled`，检查仓库 **Settings → Actions → General → Workflow permissions** 的 **Allow GitHub Actions to create and approve pull requests**；无法开启时仍可选择 `mode=check`，不会跳过验证或直接写入 main。若 GitHub 仓库策略或分支规则阻止操作，工作流会保留诊断；不要把“存在 workflow 文件”当作任务已经启用。关闭策略 `enabled` 后，即使工作流被触发也只记录停用状态。
+仓库必须允许 Actions 运行，并在 **Settings → Actions → General → Workflow permissions** 中启用 **Allow GitHub Actions to create and approve pull requests**。任务在自身工作流中声明所需的 `contents` 和 `pull-requests` 写权限，不需要把仓库所有任务的默认令牌改成读写权限。
+
+若报告显示 `actions-pr-creation-disabled`，表示 GitHub 明确拒绝 Actions 创建 PR，应检查上述选项；无法开启时仍可选择 `mode=check`，不会跳过验证或直接写入 main。
+
+若 GitHub 仓库策略或分支规则阻止操作，工作流会保留 HTTP 状态、固定错误分类、请求编号及经过校验的权限／限流响应头，不输出令牌或任意服务端错误正文。`integration-permission-denied` 代表接口拒绝了当前集成的权限，不能仅据此认定具体缺少哪项权限；`rate-limited`、`protected-reference` 和 `reference-conflict` 分别提示限流、保护规则及并发冲突。报告发布失败时，上一份成功记录继续保留，新运行在 Actions 中显示失败；不要把“存在 workflow 文件”或旧报告当作本轮已经成功。关闭策略 `enabled` 后，即使工作流被触发也只记录停用状态。
 
 ## 5. 修改时间、启用状态与自动合并
 

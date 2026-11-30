@@ -29,6 +29,7 @@ class GitFixture(unittest.TestCase):
         workflow_path = self.repo / ".github/workflows/suite.yml"
         workflow_path.parent.mkdir(parents=True)
         workflow_path.write_text("name: Fixture\non: push\njobs: {}\n")
+        workflow_path.with_name("retired.yml").write_text("name: Retired fixture\non: push\njobs: {}\n")
         self.command("add", ".")
         self.command("commit", "-m", "base")
         self.base = self.command("rev-parse", "HEAD")
@@ -256,7 +257,24 @@ class BranchCleanupTests(GitFixture):
 
 
 class ReportNotesTests(GitFixture):
-    def test_report_only_notes_preserve_main_and_append_without_force(self):
+    def non_report_entries(self, commit):
+        return [line for line in self.command("ls-tree", "-r", commit, root=self.remote).splitlines()
+                if line.split("\t", 1)[1] != workflow.STATUS_PATH]
+
+    def advance_main_snapshot(self, name):
+        directory = self.repo / ".github/workflows"
+        (directory / "suite.yml").write_text("name: " + name + "\non: push\njobs: {}\n")
+        (directory / "retired.yml").unlink(missing_ok=True)
+        (directory / "current.yml").write_text("name: Current fixture\non: push\njobs: {}\n")
+        (self.repo / "source.txt").write_text(name + "\n")
+        (self.repo / "run.sh").write_text("#!/bin/sh\necho trusted-main\n")
+        self.command("add", ".")
+        self.command("update-index", "--chmod=+x", "run.sh")
+        self.command("commit", "-m", name)
+        self.main = self.command("rev-parse", "HEAD")
+        self.command("push", str(self.remote), "HEAD:refs/heads/main")
+
+    def test_report_overlay_preserves_main_and_appends_without_force(self):
         report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
         first = workflow.publish_report(self.api, self.policy, report)
         report["lastAttempt"]["status"] = "failed"
@@ -264,15 +282,18 @@ class ReportNotesTests(GitFixture):
         self.assertEqual(workflow.report_at(self.api, self.policy), report)
         self.assertEqual(self.command("show", "-s", "--format=%P", first, root=self.remote), "")
         self.assertEqual(self.command("show", "-s", "--format=%P", second, root=self.remote), first)
-        self.assertEqual(self.command("ls-tree", "-r", "--name-only", second, root=self.remote), workflow.STATUS_PATH)
+        self.assertEqual(self.non_report_entries(first), self.non_report_entries(self.main))
+        self.assertEqual(self.non_report_entries(second), self.non_report_entries(self.main))
+        self.assertEqual(self.command("diff-tree", "--no-commit-id", "--name-only", "-r", self.main, second, root=self.remote), workflow.STATUS_PATH)
         trees = [body for method, path, body in self.calls if (method, path) == ("POST", "/git/trees")]
-        self.assertNotIn("base_tree", trees[0])
-        self.assertEqual(trees[1]["base_tree"], self.command("rev-parse", first + "^{tree}", root=self.remote))
+        self.assertEqual([body["base_tree"] for body in trees],
+                         [self.command("rev-parse", self.main + "^{tree}", root=self.remote)] * 2)
         self.assertEqual(self.branch("main")["commit"]["sha"], self.main)
         self.assertFalse(any(path.startswith("/git/refs/heads/") or (method == "PUT" and path.startswith("/contents/")) for method, path, _ in self.calls))
 
     def test_legacy_migration_preserves_exact_report_history_then_leased_branch_deletion(self):
         old, report = self.create_legacy()
+        self.advance_main_snapshot("Reviewed main before report migration")
         self.assertEqual(workflow.report_at(self.api, self.policy), report)
         plan = self.run_cleanup(selected=workflow.LEGACY_STATUS_BRANCH, expected_head=old, expected_main=self.main)
         self.assertEqual(plan["branches"][0]["status"], "eligible_after_report_migration")
@@ -281,25 +302,58 @@ class ReportNotesTests(GitFixture):
         self.assertEqual(result["branches"][0]["status"], "deleted")
         notes = self.reference(workflow.STATUS_REF)["object"]["sha"]
         self.assertEqual(self.command("show", "-s", "--format=%P", notes, root=self.remote), old)
-        def untouched_entries(commit):
-            return [line for line in self.command("ls-tree", "-r", commit, root=self.remote).splitlines()
-                    if line.split("\t", 1)[1] != workflow.STATUS_PATH]
-        original = untouched_entries(old)
+        original = self.non_report_entries(self.main)
         self.assertTrue(any(line.endswith("\t.github/workflows/suite.yml") for line in original))
-        self.assertEqual(untouched_entries(notes), original)
-        self.assertEqual(self.command("diff-tree", "--no-commit-id", "--name-only", "-r", old, notes, root=self.remote), workflow.STATUS_PATH)
+        self.assertNotEqual(self.non_report_entries(old), original)
+        self.assertEqual(self.non_report_entries(notes), original)
+        self.assertEqual(self.command("diff-tree", "--no-commit-id", "--name-only", "-r", self.main, notes, root=self.remote), workflow.STATUS_PATH)
         self.assertEqual(workflow.report_at(self.api, self.policy), report)
         self.assertEqual(self.command("merge-base", "--is-ancestor", old, notes, root=self.remote, check=False).returncode, 0)
         updated_report = {**report, "lastAttempt": {"status": "ok"}}
         updated = workflow.publish_report(self.api, self.policy, updated_report)
         self.assertEqual(self.command("show", "-s", "--format=%P", updated, root=self.remote), notes)
-        self.assertEqual(untouched_entries(updated), original)
+        self.assertEqual(self.non_report_entries(updated), original)
         self.assertEqual(self.command("diff-tree", "--no-commit-id", "--name-only", "-r", notes, updated, root=self.remote), workflow.STATUS_PATH)
         self.assertEqual(workflow.report_at(self.api, self.policy), updated_report)
         trees = [body for method, path, body in self.calls if (method, path) == ("POST", "/git/trees")]
         self.assertEqual([body["base_tree"] for body in trees],
-                         [self.command("rev-parse", commit + "^{tree}", root=self.remote) for commit in (old, notes)])
+                         [self.command("rev-parse", self.main + "^{tree}", root=self.remote)] * 2)
         self.assertEqual(self.branch("main")["commit"]["sha"], self.main)
+
+    def test_notes_refresh_uses_current_main_after_legacy_and_old_source_refs_are_deleted(self):
+        legacy, report = self.create_legacy()
+        first = workflow.publish_report(self.api, self.policy, report)
+        historical = self.non_report_entries(first)
+        for name in self.command("for-each-ref", "--format=%(refname)", "refs/heads", root=self.remote).splitlines():
+            if name != "refs/heads/main":
+                self.command("update-ref", "-d", name, root=self.remote)
+        self.advance_main_snapshot("Reviewed main after legacy branch cleanup")
+        self.calls.clear()
+        updated_report = {**report, "lastAttempt": {"status": "ok"}}
+        updated = workflow.publish_report(self.api, self.policy, updated_report)
+        self.assertEqual(self.command("for-each-ref", "--format=%(refname)", "refs/heads", root=self.remote), "refs/heads/main")
+        self.assertEqual(self.command("show", "-s", "--format=%P", updated, root=self.remote), first)
+        self.assertEqual(self.command("merge-base", "--is-ancestor", legacy, updated, root=self.remote, check=False).returncode, 0)
+        self.assertEqual(self.non_report_entries(first), historical)
+        self.assertNotEqual(historical, self.non_report_entries(updated))
+        self.assertEqual(self.non_report_entries(updated), self.non_report_entries(self.main))
+        self.assertTrue(any(line.startswith("100755 ") and line.endswith("\trun.sh") for line in self.non_report_entries(updated)))
+        self.assertEqual(self.command("diff-tree", "--no-commit-id", "--name-only", "-r", self.main, updated, root=self.remote), workflow.STATUS_PATH)
+        self.assertEqual(workflow.report_at(self.api, self.policy), updated_report)
+        self.assertFalse(any(method != "GET" and path.startswith("/git/refs/heads/") for method, path, _ in self.calls))
+
+    def test_main_advance_before_notes_write_keeps_both_histories_unchanged(self):
+        report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
+        first = workflow.publish_report(self.api, self.policy, report)
+        self.main_reads = 0
+        self.advance_main = True
+        self.calls.clear()
+        with self.assertRaisesRegex(workflow.WorkflowError, "main branch changed"):
+            workflow.publish_report(self.api, self.policy, {**report, "lastAttempt": {"status": "failed"}})
+        self.assertEqual(self.reference(workflow.STATUS_REF)["object"]["sha"], first)
+        self.assertEqual(self.branch("main")["commit"]["sha"], self.unmerged)
+        self.assertEqual(workflow.report_at(self.api, self.policy), report)
+        self.assertFalse(any(method in {"POST", "PATCH"} and path.startswith("/git/refs") for method, path, _ in self.calls))
 
     def test_legacy_branch_with_unique_source_is_never_deleted_or_silently_archived(self):
         old, _ = self.create_legacy(extra_source=True)
