@@ -104,6 +104,17 @@ export function upstreamReviewDescription(value) {
   return '每 7 天检查一次；到期时在 Q-PET 运行且模型 API 已启用的条件下执行。';
 }
 
+export function upstreamReportDescription(report) {
+  if (!report) return '尚无仓库检查报告。';
+  if (!['automation-status-notes', 'automation-status-branch'].includes(report.source)) {
+    return '当前报告来自安装或 main 基线；尚未读取到自动维护的运行报告，不能据此认定周检已成功。';
+  }
+  const timestamp = at => at && Number.isFinite(Date.parse(at)) ? new Date(at).toLocaleString() : '未记录';
+  const source = report.source === 'automation-status-branch' ? '旧版维护记录' : '自动维护记录';
+  const status = { ok: '成功', failed: '失败', blocked: '被兼容性检查阻止', disabled: '策略已停用' }[report.attemptStatus] || '状态未知';
+  return `仓库最新检查：${status} · ${timestamp(report.attemptAt)}${report.successAt ? `。最近成功检查：${timestamp(report.successAt)}` : ''}。${source}。${upstreamStageDescription(report)} 候选版本来自报告；它们不代表本机已安装。`;
+}
+
 export function localUpdateDescription(value) {
   if (!value?.available) return value?.message || '此安装尚未具备本机更新入口，请先安装当前完整源码套件。';
   if (value.running) return value.message || '更新任务正在运行；关闭设置页不会取消已接纳的任务。';
@@ -473,9 +484,7 @@ export function initSuite() {
     const run = value.automationRun;
     mount.querySelector('#suite-upstream-automation').textContent = `GitHub 周检工作流：${state}${run ? ` · 最近运行${run.status === 'completed' ? run.conclusion === 'success' ? '成功' : `未成功（${run.conclusion || '结果未知'}）` : '尚未完成'} · ${timestamp(run.at)}` : ' · 尚无运行记录'}${value.stale ? '。当前为旧记录或检查未完成。' : '。'}`;
     const report = value.report;
-    mount.querySelector('#suite-upstream-report').textContent = !report ? '尚无仓库检查报告。'
-      : report.source !== 'automation-status-branch' ? '当前报告来自安装或 main 基线；尚未读取到自动维护分支的运行报告，不能据此认定周检已成功。'
-      : `仓库最新检查：${({ ok: '成功', failed: '失败', blocked: '被兼容性检查阻止', disabled: '策略已停用' })[report.attemptStatus] || '状态未知'} · ${timestamp(report.attemptAt)}${report.successAt ? `。最近成功检查：${timestamp(report.successAt)}` : ''}。${upstreamStageDescription(report)} 候选版本来自报告；它们不代表本机已安装。`;
+    mount.querySelector('#suite-upstream-report').textContent = upstreamReportDescription(report);
     const mainLink = upstreamMainLink(value);
     mount.querySelector('#suite-upstream-links').replaceChildren(link('周检工作流', value.workflowUrl), link('检查报告', value.reportUrl),
       ...(mainLink ? [link(mainLink.label, mainLink.url)] : []),

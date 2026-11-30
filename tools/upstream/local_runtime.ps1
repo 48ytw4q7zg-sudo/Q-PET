@@ -40,6 +40,30 @@ function Assert-UpdatePanel {
         !(Test-Path -LiteralPath $runtime.dotnet -PathType Leaf)) { throw 'The bound Q-PET panel runtime is missing.' }
 }
 
+function Test-UpdateComponentRuntime {
+    param([string]$Component, $Record, [object[]]$Processes)
+    if (!$Record) { return $false }
+    $entry = [string](Get-QPetSuiteProperty $installation.paths $Component)
+    if (!$entry -or !$entry.StartsWith($Root.TrimEnd('\', '/') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    $toolDirectory = Join-Path $Root ('runtime\uv-tools\' + $Component + '\')
+    $byId = @{}
+    foreach ($native in $Processes) { $byId[[string]$native.ProcessId] = $native }
+    foreach ($native in $Processes) {
+        $command = [string]$native.CommandLine
+        $executable = [string]$native.ExecutablePath
+        if (!($executable -ieq $entry -or ($command -and $command.IndexOf($entry, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+            ($Component -ne 'llbot' -and $executable -and $executable.StartsWith($toolDirectory, [StringComparison]::OrdinalIgnoreCase)))) { continue }
+        $cursor = $native
+        $seen = @{}
+        while ($cursor -and !$seen.ContainsKey([string]$cursor.ProcessId)) {
+            $seen[[string]$cursor.ProcessId] = $true
+            if ([int]$cursor.ParentProcessId -eq [int]$Record.pid) { return $true }
+            $cursor = $byId[[string]$cursor.ParentProcessId]
+        }
+    }
+    return $false
+}
+
 switch ($Action) {
     'Inspect' {
         $records = Get-QPetSuiteProcessRecords $Root
@@ -73,9 +97,11 @@ switch ($Action) {
         while ($ids.Count -gt 0) {
             $records = Get-QPetSuiteProcessRecords $Root
             $ports = Get-QPetSuitePorts $Root
+            $nativeProcesses = @(Get-CimInstance Win32_Process -ErrorAction Stop)
             $pending = @($ids | Where-Object {
                 $port = switch ($_) { 'llbot' { $ports.llbotWeb }; 'astrbot' { $ports.astrbotWeb }; 'maibot' { $ports.maibotWeb } }
-                !(Test-QPetSuiteOwnedProcess $Root $records[$_]) -or !(Test-QPetSuitePort $port)
+                !(Test-QPetSuiteOwnedProcess $Root $records[$_]) -or
+                    !(Test-UpdateComponentRuntime $_ $records[$_] $nativeProcesses) -or !(Test-QPetSuitePort $port)
             })
             if (!$pending.Count) { break }
             if ([DateTime]::UtcNow -ge $deadline) { throw 'An activated managed runtime failed its health check.' }

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import hashlib
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +17,61 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import local_update as local
 from upstream_lib import git
+
+
+LOCK_CHILD = """
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+from local_update import exclusive, LocalFailure
+try:
+    with exclusive(Path(sys.argv[2])):
+        if sys.argv[3] == 'hold':
+            print('locked', flush=True)
+            sys.stdin.readline()
+except LocalFailure as error:
+    if error.code == 'update_busy':
+        raise SystemExit(23)
+    raise
+"""
+
+
+POWERSHELL_LOCK_CHILD = r"""
+param([string]$Module, [string]$Root, [string]$Mode)
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath }
+Import-Module $Module -Force -DisableNameChecking
+$handle = $null
+try {
+    try { $handle = Enter-QPetSuiteLock $Root }
+    catch {
+        if ($_.Exception.Message -notlike 'Another Q-PET suite installation or lifecycle operation is in progress.*') { throw }
+        [Console]::WriteLine('blocked')
+        exit 23
+    }
+    [Console]::WriteLine('acquired')
+    if ($Mode -eq 'hold') { [void][Console]::In.ReadLine() }
+}
+finally { if ($handle) { $handle.Dispose() } }
+"""
+
+
+def lock_command(root, mode="probe"):
+    return [sys.executable, "-c", LOCK_CHILD, str(Path(local.__file__).parent), str(root / "state/control.lock"), mode]
+
+
+@contextmanager
+def competing_lock(root):
+    process = subprocess.Popen(lock_command(root, "hold"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    try:
+        if process.stdout.readline().strip() != "locked":
+            raise AssertionError("The competing lifecycle process did not acquire its fixture lock.")
+        yield
+    finally:
+        process.communicate("\n", timeout=20)
+        if process.returncode:
+            raise AssertionError("The competing lifecycle process failed.")
 
 
 def write(path: Path, content):
@@ -63,7 +122,7 @@ class FakeRuntime:
     def configure(self, source, root):
         self.call("configure", root)
         value = local.read(root / "config/suite.json")
-        value["generatedRuntime"] = str(root)
+        value.setdefault("generatedRuntime", str(root))
         local.atomic(root / "config/suite.json", value)
 
     def inspect(self, root):
@@ -101,14 +160,229 @@ class TransactionTests(unittest.TestCase):
         old = local.read(self.anchor / "state/install.json")
         write(Path(old["paths"]["llbot"]).parent / "data/plugins/user-plugin/data.bin", b"LLBot private plugin data")
         self.runtime = FakeRuntime(self.anchor, self.home)
+        self.locks = self.enterContext(local.LifecycleLocks(self.anchor, self.home))
 
     def transaction(self, number=1, rollback=False):
-        return local.Transaction(self.anchor, self.home, f"{number:032x}", self.runtime, rollback)
+        return local.Transaction(self.anchor, self.home, f"{number:032x}", self.runtime, rollback, locks=self.locks)
 
     def prepare(self, transaction):
         transaction.source.mkdir(parents=True)
         transaction.report["toCommit"] = "b" * 40
         return {"stage": {"status": "ready"}}
+
+    def assert_lock_state(self, root, *, busy):
+        result = subprocess.run(lock_command(root), capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 23 if busy else 0, result.stderr.decode(errors="replace"))
+
+    def pending_second_generation(self):
+        first = self.transaction()
+        first.execute(self.prepare)
+        second = self.transaction(2)
+        with patch.object(self.runtime, "panel", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                second.execute(self.prepare)
+        self.locks.close()  # Simulate OS handle cleanup after a killed worker.
+        self.runtime.calls.clear()
+        return first, second
+
+    def test_windows_smoke_preflight_logs_do_not_reserve_transaction_directory(self):
+        spec = importlib.util.spec_from_file_location("qpet_smoke_local_update", Path(__file__).with_name("smoke_local_update.py"))
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+
+        class ReachedBuild(Exception):
+            pass
+
+        self.runtime.shell = "synthetic-powershell"
+        self.runtime.log_directory = None
+        self.runtime.log_number = 0
+        logs = []
+
+        def probe(argv, code, timeout, *, log):
+            self.assertTrue(log)
+            if self.runtime.log_directory is not None:
+                self.runtime.log_number += 1
+                directory = Path(self.runtime.log_directory)
+                write(directory / f"{self.runtime.log_number:02d}-{code}.log", b"synthetic process probe passed\n")
+                logs.append(directory)
+
+        def build(source, root):
+            self.assertTrue(root.parent.is_dir(), "execute must create its own transaction directory")
+            self.assertFalse((root.parent / "logs").exists(), "preflight must not write transaction logs")
+            self.assertEqual(self.runtime.log_directory, root.parent / "logs")
+            raise ReachedBuild
+
+        self.runtime.run = probe
+        result = subprocess.CompletedProcess([], 0, ("b" * 40 + "\n").encode(), b"")
+        with patch.object(local, "WindowsRuntime", return_value=self.runtime), patch.object(smoke, "git", return_value=result), \
+                patch.object(self.runtime, "build", side_effect=build), patch.dict(os.environ, {"RUNNER_TEMP": str(self.base)}), \
+                redirect_stdout(io.StringIO()), self.assertRaises(ReachedBuild):
+            smoke.exercise(self.base / "repository", self.anchor, self.home, self.locks)
+        self.assertEqual(len(logs), 1)
+        self.assertFalse(logs[0].is_relative_to(self.anchor / "updates"))
+        self.assertFalse(logs[0].exists(), "synthetic probe logs must be cleaned up")
+
+    @unittest.skipUnless(os.name == "nt", "The actual PowerShell FileShare.None contract requires Windows")
+    def test_windows_lifecycle_locks_exclude_powershell_and_python_bidirectionally(self):
+        script = self.base / "cross-language-lock.ps1"
+        script.write_text(POWERSHELL_LOCK_CHILD, "utf-8")
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        module = Path(local.__file__).parents[1] / "suite/QPetSuite.psm1"
+        command = [str(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                   "-Module", str(module), "-Root", str(self.anchor), "-Mode"]
+
+        blocked = subprocess.run([*command, "probe"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(blocked.returncode, 23, blocked.stdout + blocked.stderr)
+        self.assertIn("blocked", blocked.stdout)
+        self.locks.close()
+
+        process = subprocess.Popen([*command, "hold"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(process.stdout.readline().strip(), "acquired")
+            with self.assertRaisesRegex(local.LocalFailure, "update_busy"):
+                with local.exclusive(self.anchor / "state/control.lock"):
+                    self.fail("Python acquired a lock while PowerShell FileShare.None still held it")
+        finally:
+            stdout, stderr = process.communicate("\n", timeout=20)
+            self.assertEqual(process.returncode, 0, stdout + stderr)
+
+        released = subprocess.run([*command, "probe"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(released.returncode, 0, released.stdout + released.stderr)
+        self.assertIn("acquired", released.stdout)
+        with local.exclusive(self.anchor / "state/control.lock"):
+            pass
+
+    def test_worker_holds_both_generations_through_failed_activation_and_recovery(self):
+        first = self.transaction()
+        first.execute(self.prepare)
+        self.locks.close()
+        old = first.new
+        execute, build, test, call = local.Transaction.execute, self.runtime.build, self.runtime.test, self.runtime.call
+        candidate, observed = {}, []
+        def build_unlocked(source, root):
+            build(source, root)
+            candidate["root"] = root
+            self.assert_lock_state(root, busy=False)
+        def test_unlocked(source, root):
+            test(source, root)
+            self.assert_lock_state(root, busy=False)
+        def critical(name, root):
+            if name in {"inspect", "stop_panel", "stop", "configure", "start", "panel"}:
+                for owned in (self.anchor, old, candidate["root"]):
+                    self.assert_lock_state(owned, busy=True)
+                observed.append((name, root))
+            call(name, root)
+        self.runtime.fail = "panel"
+        with local.exclusive(self.anchor / "state/control.lock"), patch.object(local, "WindowsRuntime", return_value=self.runtime), \
+                patch.object(local.Transaction, "execute", lambda transaction: execute(transaction, self.prepare)), \
+                patch.object(self.runtime, "build", side_effect=build_unlocked), patch.object(self.runtime, "test", side_effect=test_unlocked), \
+                patch.object(self.runtime, "call", side_effect=critical):
+            result = local.work(self.anchor, self.home, f"{2:032x}", False)
+        self.assertEqual(result, 1)
+        self.assertEqual(local.active_root(self.anchor, self.home), old)
+        self.assertIn(("panel", candidate["root"]), observed)
+        self.assertIn(("panel", old), observed)
+        self.assertTrue(local.read(self.anchor / local.REPORT)["autoRolledBack"])
+        for root in (old, candidate["root"]):
+            self.assert_lock_state(root, busy=False)
+
+    def test_busy_candidate_is_rejected_before_old_processes_or_pointer_are_changed(self):
+        first = self.transaction()
+        first.execute(self.prepare)
+        self.locks.close()
+        before = {name: (self.anchor / name).read_bytes() for name in (local.POINTER, local.JOURNAL)}
+        private = (first.new / "config/suite.json").read_bytes()
+        self.runtime.calls.clear()
+        execute, test = local.Transaction.execute, self.runtime.test
+        with ExitStack() as competitor:
+            def occupied(source, root):
+                test(source, root)
+                competitor.enter_context(competing_lock(root))
+            with local.exclusive(self.anchor / "state/control.lock"), patch.object(local, "WindowsRuntime", return_value=self.runtime), \
+                    patch.object(local.Transaction, "execute", lambda transaction: execute(transaction, self.prepare)), \
+                    patch.object(self.runtime, "test", side_effect=occupied):
+                result = local.work(self.anchor, self.home, f"{2:032x}", False)
+        self.assertEqual(result, 1)
+        self.assertFalse(any(name in {"inspect", "stop", "stop_panel", "start", "panel"} for name, _ in self.runtime.calls))
+        for name, content in before.items():
+            self.assertEqual((self.anchor / name).read_bytes(), content)
+        self.assertEqual((first.new / "config/suite.json").read_bytes(), private)
+        self.assertEqual(local.read(self.anchor / local.REPORT)["errorCode"], "update_busy")
+
+    def test_worker_handoff_busy_old_or_target_blocks_prior_and_timeout_recovery(self):
+        first, second = self.pending_second_generation()
+        report = local.read(self.anchor / local.REPORT)
+        before = {self.anchor / name: (self.anchor / name).read_bytes() for name in (local.POINTER, local.JOURNAL)}
+        before.update({root / "config/suite.json": (root / "config/suite.json").read_bytes() for root in (first.new, second.new)})
+        for root in (first.new, second.new):
+            for recover_only in (False, True):
+                with self.subTest(root=root, recover_only=recover_only):
+                    local.atomic(self.anchor / local.REPORT, report)
+                    self.runtime.calls.clear()
+                    with competing_lock(root), local.exclusive(self.anchor / "state/control.lock"), \
+                            patch.object(local, "WindowsRuntime", return_value=self.runtime):
+                        job = second.job if recover_only else f"{3:032x}"
+                        result = local.work(self.anchor, self.home, job, False, recover_only=recover_only)
+                    self.assertEqual(result, 1)
+                    self.assertEqual(self.runtime.calls, [])
+                    for path, content in before.items():
+                        self.assertEqual(path.read_bytes(), content)
+                    failed = local.read(self.anchor / local.REPORT)
+                    self.assertTrue(failed["recoveryRequired"])
+                    self.assertEqual(failed["errorCode"], "rollback_failed")
+                    self.assertFalse(failed["activated"] or failed["healthVerified"])
+
+    def test_prior_recovery_locks_remain_held_until_following_work_finishes(self):
+        first, second = self.pending_second_generation()
+        call = self.runtime.call
+        observed = []
+        def guarded(name, root):
+            for owned in (first.new, second.new):
+                self.assert_lock_state(owned, busy=True)
+            observed.append((name, root))
+            call(name, root)
+        def no_updates(transaction):
+            self.assertEqual(local.read(self.anchor / local.JOURNAL)["phase"], "recovered")
+            for owned in (first.new, second.new):
+                self.assert_lock_state(owned, busy=True)
+            transaction.finish("no_updates")
+        with local.exclusive(self.anchor / "state/control.lock"), patch.object(local, "WindowsRuntime", return_value=self.runtime), \
+                patch.object(self.runtime, "call", side_effect=guarded), patch.object(local.Transaction, "execute", side_effect=no_updates, autospec=True):
+            result = local.work(self.anchor, self.home, f"{3:032x}", False)
+        self.assertEqual(result, 0)
+        self.assertIn(("stop", second.new), observed)
+        self.assertIn(("panel", first.new), observed)
+        self.assertEqual(local.active_root(self.anchor, self.home), first.new)
+        self.assertEqual(local.read(self.anchor / local.REPORT)["status"], "no_updates")
+        for root in (first.new, second.new):
+            self.assert_lock_state(root, busy=False)
+
+    def test_verified_replay_requires_target_lock_and_cannot_claim_success_when_busy(self):
+        transaction = self.transaction()
+        atomic = local.atomic
+        def interrupted(path, value):
+            if path == self.anchor / local.REPORT and value.get("status") == "completed":
+                raise KeyboardInterrupt()
+            atomic(path, value)
+        with patch.object(local, "atomic", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                transaction.execute(self.prepare)
+        self.locks.close()
+        self.runtime.calls.clear()
+        journal = (self.anchor / local.JOURNAL).read_bytes()
+        pointer = (self.anchor / local.POINTER).read_bytes()
+        with competing_lock(transaction.new), local.exclusive(self.anchor / "state/control.lock"), \
+                patch.object(local, "WindowsRuntime", return_value=self.runtime):
+            result = local.work(self.anchor, self.home, transaction.job, False, recover_only=True)
+        self.assertEqual(result, 1)
+        self.assertEqual(self.runtime.calls, [])
+        self.assertEqual((self.anchor / local.JOURNAL).read_bytes(), journal)
+        self.assertEqual((self.anchor / local.POINTER).read_bytes(), pointer)
+        report = local.read(self.anchor / local.REPORT)
+        self.assertEqual(report["status"], "failed")
+        self.assertTrue(report["recoveryRequired"])
+        self.assertFalse(report["activated"] or report["healthVerified"])
 
     def test_activation_preserves_every_private_byte_and_verifies_new_code(self):
         before = {str(path.relative_to(self.home)): path.read_bytes() for path in local.files(self.home)}
@@ -171,13 +445,32 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual((self.home / "chat/after-update.txt").read_bytes(), b"new desktop conversation")
         self.assertFalse((self.anchor / "instances/maibot/sessions/after-update.txt").exists())
 
+    def test_rollback_legacy_wrapper_uses_selected_root_and_failure_restores_newer_pointer(self):
+        update = self.transaction()
+        update.execute(self.prepare)
+        rollback = self.transaction(2, rollback=True)
+        start = self.runtime.start
+        def legacy_start(target, state):
+            self.assertEqual(local.active_root(self.anchor, self.home), target)
+            if target == self.anchor:
+                raise local.LocalFailure("health_failed")
+            start(target, state)
+        with patch.object(self.runtime, "start", side_effect=legacy_start):
+            with self.assertRaises(local.LocalFailure) as failure:
+                rollback.execute()
+            rollback.recover(failure.exception.code)
+        self.assertEqual(local.active_root(self.anchor, self.home), update.new)
+        report = local.read(self.anchor / local.REPORT)
+        self.assertTrue(report["autoRolledBack"])
+        self.assertFalse(report["healthVerified"])
+
     def test_interrupted_published_transaction_recovers_from_durable_journal(self):
         transaction = self.transaction()
         with patch.object(self.runtime, "panel", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 transaction.execute(self.prepare)
         self.assertEqual(local.active_root(self.anchor, self.home), transaction.new)
-        recovered = local.Transaction(self.anchor, self.home, transaction.job, self.runtime)
+        recovered = local.Transaction(self.anchor, self.home, transaction.job, self.runtime, locks=self.locks)
         recovered.recover("interrupted")
         self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
         self.assertEqual(local.read(self.anchor / local.JOURNAL)["phase"], "recovered")
@@ -193,7 +486,7 @@ class TransactionTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 transaction.execute(self.prepare)
         self.assertEqual(local.read(self.anchor / local.JOURNAL)["phase"], "verified")
-        recovered = local.Transaction(self.anchor, self.home, transaction.job, self.runtime)
+        recovered = local.Transaction(self.anchor, self.home, transaction.job, self.runtime, locks=self.locks)
         recovered.recover("interrupted")
         self.assertEqual(local.active_root(self.anchor, self.home), transaction.new)
         self.assertEqual(local.read(self.anchor / local.REPORT)["status"], "completed")
@@ -203,8 +496,9 @@ class TransactionTests(unittest.TestCase):
         with patch.object(self.runtime, "panel", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 transaction.execute(self.prepare)
+        self.locks.close()  # A killed worker releases its generation handles.
         self.runtime.fail = "stop"
-        with patch.object(local, "WindowsRuntime", return_value=self.runtime), patch.object(local.Transaction, "execute") as execute:
+        with local.exclusive(self.anchor / "state/control.lock"), patch.object(local, "WindowsRuntime", return_value=self.runtime), patch.object(local.Transaction, "execute") as execute:
             result = local.work(self.anchor, self.home, f"{2:032x}", False)
         self.assertEqual(result, 1)
         execute.assert_not_called()
@@ -233,6 +527,64 @@ class TransactionTests(unittest.TestCase):
             transaction.execute(self.prepare)
         transaction.recover(error.exception.code)
         self.assertFalse(changed.exists())
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+
+    def test_new_managed_source_cannot_overwrite_existing_personal_plugin_data(self):
+        relative = Path("instances/maibot/plugins/adapter/personal.toml")
+        personal = self.anchor / relative
+        write(personal, b'private_setting = "keep"\n')
+        original_build = self.runtime.build
+        def add_upstream_file(source, root):
+            original_build(source, root)
+            write(source / "vendor/maibot-onebot/personal.toml", b'private_setting = "new default"\n')
+            write(root / relative, b'private_setting = "new default"\n')
+        transaction = self.transaction()
+        with patch.object(self.runtime, "build", side_effect=add_upstream_file):
+            with self.assertRaises(local.LocalFailure) as error:
+                transaction.execute(self.prepare)
+        self.assertEqual(error.exception.code, "configuration_failed")
+        transaction.recover(error.exception.code)
+        self.assertEqual(personal.read_bytes(), b'private_setting = "keep"\n')
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+        self.assertTrue(local.read(self.anchor / local.REPORT)["autoRolledBack"])
+
+    def test_new_management_marker_cannot_overwrite_unmanaged_personal_file(self):
+        relative = Path("instances/maibot/plugins/another-bridge")
+        personal = self.anchor / relative / ".qpet-managed.json"
+        write(personal, b"private marker data")
+        original_build = self.runtime.build
+        def move_bridge(source, root):
+            original_build(source, root)
+            original = root / "instances/maibot/plugins/bridge"
+            original.rename(root / relative)
+            state = local.installed(root, self.home)
+            state["paths"]["maibotBridge"] = str(root / relative)
+            local.atomic(root / "state/install.json", state)
+        transaction = self.transaction()
+        with patch.object(self.runtime, "build", side_effect=move_bridge):
+            with self.assertRaises(local.LocalFailure) as error:
+                transaction.execute(self.prepare)
+        self.assertEqual(error.exception.code, "configuration_failed")
+        transaction.recover(error.exception.code)
+        self.assertEqual(personal.read_bytes(), b"private marker data")
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+
+    def test_deleted_managed_llbot_file_blocks_switch_and_keeps_personal_deletion(self):
+        state = local.installed(self.anchor, self.home)
+        core = Path(state["paths"]["llbot"]).parent
+        deleted = core / "data/plugins/managed/plugin.js"
+        write(deleted, b"managed plugin code")
+        manifest = core.parent.parent / "artifacts.sha256.json"
+        managed = local.read(manifest)
+        managed[deleted.relative_to(core).as_posix()] = local.digest(deleted)
+        local.atomic(manifest, managed)
+        deleted.unlink()
+        transaction = self.transaction()
+        with self.assertRaises(local.LocalFailure) as error:
+            transaction.execute(self.prepare)
+        self.assertEqual(error.exception.code, "configuration_failed")
+        transaction.recover(error.exception.code)
+        self.assertFalse(deleted.exists())
         self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
 
     def test_configure_cannot_drop_a_future_private_setting_or_change_a_saved_key(self):

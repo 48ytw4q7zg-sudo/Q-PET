@@ -10,9 +10,13 @@ Import-Module (Join-Path $PSScriptRoot 'QPetSuite.psm1') -Force -DisableNameChec
 $transcribing = $false
 $lifetimeJob = $null
 try {
-    $Root = Resolve-QPetSuiteRoot $Root
+    # The controller has already selected the concrete installation. During
+    # activation/rollback the public anchor can still select another generation;
+    # following it again here would run that generation under this wrapper's PID.
+    $Root = Resolve-QPetSuiteRoot $Root -IgnoreActivation
     $installation = Read-QPetSuiteJson (Join-Path $Root 'state\install.json')
     if (!$installation) { throw 'Suite installation metadata is missing.' }
+    Assert-QPetSuiteInstallationLocation $Root $installation
     Assert-QPetSuiteInitialized $Root
     Set-QPetSuiteEnvironment $Root $installation
     # The job is owned by this wrapper. Even closing its console or crashing it

@@ -17,13 +17,15 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError
-from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
 COMPONENT_DIRECTORIES = ("llbot-core", "llbot-ntqq", "llbot-onebot11", "astrbot", "maibot", "maibot-onebot")
 MARKER = "<!-- qpet-upstream-maintenance:v1 -->"
+STATUS_REF = "refs/notes/qpet-upstream-status"
+STATUS_PATH = "third_party/upstream-status.json"
+LEGACY_STATUS_BRANCH = "automation/upstream-status"
 
 
 class WorkflowError(RuntimeError):
@@ -124,40 +126,135 @@ def save_report(path: Path, report: dict) -> None:
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def status_ref(policy: dict) -> str:
+    # Reports have one fixed non-branch destination. An older policy may still
+    # carry statusBranch, but that field is accepted only as a read fallback.
+    if (policy.get("statusRef", STATUS_REF) != STATUS_REF or policy.get("reportPath", STATUS_PATH) != STATUS_PATH
+            or policy.get("statusBranch", LEGACY_STATUS_BRANCH) != LEGACY_STATUS_BRANCH):
+        raise WorkflowError("Upstream reports must use the fixed Q-PET notes reference and report path.")
+    return STATUS_REF
+
+
+def legacy_report_ref(api: GitHub, policy: dict) -> dict | None:
+    status_ref(policy)
+    reference = "refs/heads/" + LEGACY_STATUS_BRANCH
+    value = api.request("GET", "/git/ref/heads/" + LEGACY_STATUS_BRANCH, missing=True)
+    if value is not None and (not isinstance(value, dict) or value.get("ref") != reference
+            or value.get("object", {}).get("type") != "commit" or not SHA.fullmatch(value.get("object", {}).get("sha", ""))):
+        raise WorkflowError("The legacy upstream report branch has an invalid commit identity.")
+    return value
+
+
+def decode_report(remote) -> dict:
+    if not isinstance(remote, dict) or remote.get("encoding") != "base64" or not isinstance(remote.get("content"), str):
+        raise WorkflowError("The upstream report content is invalid.")
+    payload = base64.b64decode(remote["content"], validate=False)
+    if len(payload) > 1024 * 1024:
+        raise WorkflowError("Upstream report is too large.")
+    value = json.loads(payload)
+    if not isinstance(value, dict) or value.get("schemaVersion") != 1 or not isinstance(value.get("lastAttempt"), dict):
+        raise WorkflowError("Upstream report format is invalid.")
+    return value
+
+
+def report_at(api: GitHub, policy: dict) -> dict | None:
+    reference = status_ref(policy)
+    ref = api.request("GET", "/git/ref/" + reference[5:], missing=True)
+    if ref is not None:
+        identity = ref.get("object", {})
+        if (ref.get("ref") != reference or identity.get("type") != "commit"
+                or not SHA.fullmatch(identity.get("sha", ""))):
+            raise WorkflowError("The upstream report notes reference has an invalid commit identity.")
+        remote = api.request("GET", "/contents/" + STATUS_PATH + "?ref=" + identity["sha"])
+    else:
+        legacy = legacy_report_ref(api, policy)
+        if legacy is None:
+            return None
+        remote = api.request("GET", "/contents/" + STATUS_PATH + "?ref=" + legacy["object"]["sha"])
+    return decode_report(remote)
+
+
 def restore_report(api: GitHub, policy: dict, path: Path) -> None:
-    branch = policy.get("statusBranch", "automation/upstream-status")
-    remote = api.request("GET", "/contents/" + policy["reportPath"] + "?ref=" + quote(branch, safe=""), missing=True)
-    if remote and remote.get("encoding") == "base64":
-        payload = base64.b64decode(remote["content"], validate=False)
-        if len(payload) <= 1024 * 1024:
-            value = json.loads(payload)
-            if value.get("schemaVersion") == 1:
-                save_report(path, value)
+    value = report_at(api, policy)
+    if value is not None:
+        save_report(path, value)
 
 
-def publish_report(api: GitHub, policy: dict, report: dict) -> None:
-    """An observations-only branch records checks even when no update exists."""
-    branch = policy.get("statusBranch", "automation/upstream-status")
-    if not re.fullmatch(r"automation/[a-z0-9-]+", branch):
-        raise WorkflowError("The report branch must use the reserved automation namespace.")
-    ref = api.request("GET", "/git/ref/heads/" + branch, missing=True)
-    payload = {"message": "Record Q-PET upstream maintenance result", "branch": branch,
-               "content": base64.b64encode((json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode()).decode()}
-    if ref is None:
-        parent = api.request("GET", "/git/ref/heads/" + policy["defaultBranch"])["object"]["sha"]
-        api.request("POST", "/git/refs", {"ref": "refs/heads/" + branch, "sha": parent})
-    current = api.request("GET", "/contents/" + policy["reportPath"] + "?ref=" + quote(branch, safe=""), missing=True)
-    if current:
-        payload["sha"] = current["sha"]
-    api.request("PUT", "/contents/" + policy["reportPath"], payload)
+def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: str | None = None) -> str:
+    """Append a report change under notes while preserving the parent's tree."""
+    reference = status_ref(policy)
+    payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    if len(payload.encode("utf-8")) > 1024 * 1024 or report.get("schemaVersion") != 1 or not isinstance(report.get("lastAttempt"), dict):
+        raise WorkflowError("Upstream report format or size is invalid.")
+    old = api.request("GET", "/git/ref/" + reference[5:], missing=True)
+    parents = []
+    if old is not None:
+        if expected_legacy is not None:
+            raise WorkflowError("Another writer already created the report notes; migration was not retried.")
+        identity = old.get("object", {})
+        if (old.get("ref") != reference or identity.get("type") != "commit"
+                or not SHA.fullmatch(identity.get("sha", ""))):
+            raise WorkflowError("The previous upstream report has an invalid commit identity.")
+        parents = [identity["sha"]]
+    else:
+        legacy = legacy_report_ref(api, policy)
+        if legacy is not None:
+            parents = [legacy["object"]["sha"]]
+        if expected_legacy is not None and parents != [expected_legacy]:
+            raise WorkflowError("The legacy report branch changed during migration; it was retained.")
+    base_tree = None
+    if parents:
+        parent = api.request("GET", "/git/commits/" + parents[0])
+        if (not isinstance(parent, dict) or parent.get("sha") != parents[0]
+                or not isinstance(parent.get("tree"), dict)
+                or not isinstance(parent["tree"].get("sha"), str)
+                or not SHA.fullmatch(parent["tree"]["sha"])):
+            raise WorkflowError("The previous upstream report has an invalid tree identity.")
+        base_tree = parent["tree"]["sha"]
+    blob = api.request("POST", "/git/blobs", {"content": payload, "encoding": "utf-8"})
+    if not SHA.fullmatch(blob.get("sha", "")):
+        raise WorkflowError("GitHub did not confirm the report blob.")
+    tree_body = {"tree": [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]}
+    if base_tree is not None:
+        # Omitting base_tree would delete every other parent path, including
+        # workflows inherited during legacy migration. Only the report changes.
+        tree_body["base_tree"] = base_tree
+    tree = api.request("POST", "/git/trees", tree_body)
+    if not SHA.fullmatch(tree.get("sha", "")):
+        raise WorkflowError("GitHub did not confirm the report tree.")
+    committed = api.request("POST", "/git/commits", {"message": "Record Q-PET upstream maintenance result",
+        "tree": tree["sha"], "parents": parents})
+    head = committed.get("sha", "")
+    if (not SHA.fullmatch(head) or committed.get("tree", {}).get("sha") != tree["sha"]
+            or [parent.get("sha") for parent in committed.get("parents", [])] != parents):
+        raise WorkflowError("GitHub did not confirm the report commit identity.")
+    if old is None:
+        updated = api.request("POST", "/git/refs", {"ref": reference, "sha": head})
+    else:
+        # Sibling writers cannot overwrite each other: only a child of the
+        # observed notes commit may advance this reference. Never force/retry.
+        updated = api.request("PATCH", "/git/refs/" + reference[5:], {"sha": head, "force": False})
+    if updated.get("ref") != reference or updated.get("object", {}).get("sha") != head:
+        raise WorkflowError("GitHub did not confirm the upstream report reference update.")
+    return head
+
+
+def migrate_legacy_report(api: GitHub, policy: dict, expected_head: str) -> str:
+    """Preserve the legacy report and its complete history before any cleanup."""
+    status_ref(policy)
+    if not SHA.fullmatch(expected_head):
+        raise WorkflowError("Report migration requires an exact legacy branch commit.")
+    legacy = legacy_report_ref(api, policy)
+    if legacy is None or legacy["object"]["sha"] != expected_head:
+        raise WorkflowError("The legacy report branch changed before migration; it was retained.")
+    remote = api.request("GET", "/contents/" + STATUS_PATH + "?ref=" + expected_head)
+    return publish_report(api, policy, decode_report(remote), expected_legacy=expected_head)
 
 
 def update_stage_report(api: GitHub, policy: dict, number: int, head: str, **changes) -> None:
-    branch = policy.get("statusBranch", "automation/upstream-status")
-    remote = api.request("GET", "/contents/" + policy["reportPath"] + "?ref=" + quote(branch, safe=""), missing=True)
-    if not remote or remote.get("encoding") != "base64":
+    report = report_at(api, policy)
+    if report is None:
         return
-    report = json.loads(base64.b64decode(remote["content"]))
     stage = report.get("stage", {})
     if stage.get("prNumber") != number or stage.get("candidateCommit") != head:
         return
@@ -241,7 +338,7 @@ def record_publication_failure(api: GitHub, policy: dict, report_path: Path, rep
     for destination, action in (
             ("the local report", lambda: save_report(report_path, report)),
             ("the job summary", lambda: summary(report, extra)),
-            ("the observations branch", lambda: publish_report(api, policy, report))):
+            ("the report notes reference", lambda: publish_report(api, policy, report))):
         try:
             action()
         except Exception:
@@ -416,9 +513,30 @@ def finalize(root: Path, number: int, head: str, base: str, tree: str, validatio
         if current_pr.get("merged") and current_pr.get("merge_commit_sha") == merged_sha:
             confirmed = True
             break
-    update_stage_report(api, policy, number, head,
-                        status="merged" if confirmed else "main_updated_pending_pr", validation=validation,
-                        mergeCommit=merged_sha)
+    cleanup_result = None
+    if policy.get("cleanupMergedBranches") is True:
+        cleanup_result = {"status": "awaiting_pr_confirmation"}
+        if confirmed:
+            try:
+                completed = subprocess.run([sys.executable, str(root / "tools/upstream/cleanup_branches.py"),
+                    "--repo", str(root), "--apply", "--branch", pr["head"]["ref"],
+                    "--expected-head", head, "--expected-main", merged_sha],
+                    capture_output=True, text=True, encoding="utf-8", timeout=300)
+                result = json.loads(completed.stdout) if completed.returncode == 0 and len(completed.stdout) < 64 * 1024 else None
+                rows = result.get("branches", []) if isinstance(result, dict) else []
+                if len(rows) == 1 and rows[0].get("name") == pr["head"]["ref"]:
+                    cleanup_result = rows[0]
+                else:
+                    cleanup_result = {"status": "unconfirmed"}
+            except (OSError, ValueError, subprocess.SubprocessError):
+                cleanup_result = {"status": "unconfirmed"}
+            if cleanup_result.get("status") == "unconfirmed":
+                print("Main was updated, but candidate branch cleanup was not confirmed; no deletion was retried.", file=sys.stderr)
+    changes = {"status": "merged" if confirmed else "main_updated_pending_pr", "validation": validation,
+               "mergeCommit": merged_sha}
+    if cleanup_result is not None:
+        changes["branchCleanup"] = cleanup_result
+    update_stage_report(api, policy, number, head, **changes)
     print(json.dumps({"mainUpdated": True, "merged": confirmed, "commit": merged_sha, "pr": number}))
 
 

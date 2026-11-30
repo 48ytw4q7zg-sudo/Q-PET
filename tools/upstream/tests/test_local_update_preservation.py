@@ -92,9 +92,10 @@ class PersonalDataTests(unittest.TestCase):
         write(self.home / "social/private-preferences.json", {"future": {"settings": [1, "keep"]}})
         write(self.home / "chat/history.jsonl", b"private desktop history\n")
         self.runtime = RealConfigurationRuntime(self.anchor, self.home)
+        self.locks = self.enterContext(local.LifecycleLocks(self.anchor, self.home))
 
     def transaction(self, number=1, rollback=False):
-        return local.Transaction(self.anchor, self.home, f"{number:032x}", self.runtime, rollback)
+        return local.Transaction(self.anchor, self.home, f"{number:032x}", self.runtime, rollback, locks=self.locks)
 
     def prepare(self, transaction):
         transaction.source.mkdir(parents=True)

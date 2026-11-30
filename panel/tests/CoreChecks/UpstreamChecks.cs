@@ -34,6 +34,7 @@ internal static class UpstreamChecks
         };
         const string project = "48ytw4q7zg-sudo/Q-PET";
         var installedSha = new string('c', 40); var mainSha = new string('a', 40); var oldSha = new string('b', 40);
+        var reportSha = new string('f', 40);
         var advancedSha = new string('e', 40);
         var installFile = Path.Combine(stateDirectory, "install.json");
         File.WriteAllText(installFile, JsonSerializer.Serialize(new
@@ -48,7 +49,7 @@ internal static class UpstreamChecks
         File.WriteAllText(policyFile, JsonSerializer.Serialize(new
         {
             schemaVersion = 1, enabled = true, autoMerge = true, repository = project, defaultBranch = "main", channel = "stable",
-            workflow = "suite.yml", statusBranch = "automation/upstream-status", reportPath = "third_party/upstream-status.json",
+            workflow = "suite.yml", statusRef = "refs/notes/qpet-upstream-status", reportPath = "third_party/upstream-status.json",
             schedule = new { cron = "17 3 * * 1", timezone = "UTC" },
             components = repositories.ToDictionary(item => item.Key, item => new
                 { repository = item.Value, strategy = item.Key == "onebot11" ? "npm-tags" : "github-releases" }),
@@ -132,9 +133,22 @@ internal static class UpstreamChecks
                     conclusion = phase == "initial" || phase.StartsWith("commit-status", StringComparison.Ordinal) ? "" : "success", updated_at = "2026-11-30T04:01:00Z" },
                 new { id = 101, head_branch = "main", head_sha = oldSha, status = "completed", conclusion = "success", updated_at = "2026-11-29T04:01:00Z" },
             } });
+            if (path.EndsWith("/git/ref/notes/qpet-upstream-status"))
+            {
+                if (phase is "initial" or "legacy-report") return Results.NotFound();
+                if (phase == "notes-ref-denied") return Results.Json(new { error = "private-notes-error-fixture" }, statusCode: 403);
+                return Results.Json(new
+                {
+                    @ref = phase == "notes-wrong-ref" ? "refs/notes/untrusted-report" : "refs/notes/qpet-upstream-status",
+                    @object = new { type = phase == "notes-wrong-type" ? "tag" : "commit",
+                        sha = phase == "notes-wrong-sha" ? "https://untrusted.example.invalid/secret" : reportSha,
+                        url = "https://untrusted.example.invalid/never-follow" },
+                });
+            }
             if (path.EndsWith("/contents/third_party/upstream-status.json"))
             {
                 if (phase == "initial" && context.Request.Query["ref"] == "automation/upstream-status") return Results.NotFound();
+                if (phase == "notes-content-missing" && context.Request.Query["ref"] == reportSha) return Results.NotFound();
                 return Results.Json(new { encoding = "base64", content = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(Report("failed")))) });
             }
             if (path.EndsWith("/actions/workflows/upstream.yml")) return Results.Json(new { state = phase == "initial" ? "active" : "disabled_manually" });
@@ -170,9 +184,12 @@ internal static class UpstreamChecks
                 "npm-backed components label GitHub tags as references separately from recorded release candidates");
             check(first.MainCommit == mainSha && first.MainCheck?.Status == "in_progress" && first.LatestTestedCommit == oldSha,
                 "an older successful CI run does not certify the current Q-PET main commit");
-            check(first.Report?.Source == "main-seed" && calls.Any(path => path.Contains("ref=" + mainSha)) &&
+            check(first.Report?.Source == "main-seed" && first.Report.Commit == mainSha &&
+                first.ReportUrl == "https://github.com/" + project + "/blob/" + mainSha + "/third_party/upstream-status.json" &&
+                calls.Any(path => path.EndsWith("/git/ref/notes/qpet-upstream-status")) &&
+                calls.Any(path => path.Contains("ref=" + mainSha)) &&
                 first.UpdatePullRequests.Length == 1 && first.UpdatePullRequests[0].Url == "https://github.com/" + project + "/pull/7",
-                "missing automation report falls back to an explicitly labelled main baseline and PR links are reconstructed from trusted IDs");
+                "missing notes and legacy report fall back to an explicitly labelled exact-main baseline and trusted PR links");
             check(originalRequests.All(item => item.Host == "api.github.com" && item.Scheme == "https" && !item.Credentials) &&
                 !JsonSerializer.Serialize(first, json).Contains("private-"),
                 "maintenance only addresses fixed public GitHub sources and never reads or returns provider secrets or raw error bodies");
@@ -186,13 +203,43 @@ internal static class UpstreamChecks
             check(service.Get().Components.Single(row => row.Id == "llbot").Status == "current" && calls.Count == before,
                 "cached upstream data is compared against current installation metadata after reinstall");
 
-            clock = clock.AddMinutes(16); phase = "report-failed";
+            clock = clock.AddMinutes(16); phase = "report-failed"; before = calls.Count;
             var second = await service.CheckAsync(CancellationToken.None);
-            check(second.LastAttemptStatus == "ok" && second.Report is { AttemptStatus: "failed", Source: "automation-status-branch" } &&
+            check(second.LastAttemptStatus == "ok" && second.Report is { AttemptStatus: "failed", Source: "automation-status-notes" } &&
                 second.AutomationState == "disabled_manually" && second.AutomationRun?.Conclusion == "failure",
                 "successful metadata retrieval still exposes failed weekly checks and disabled GitHub automation");
+            check(second.Report?.Commit == reportSha && second.ReportUrl == "https://github.com/" + project + "/blob/" + reportSha + "/third_party/upstream-status.json" &&
+                service.Get().ReportUrl == second.ReportUrl && calls.Skip(before).Any(path => path.EndsWith("?ref=" + reportSha)) &&
+                !calls.Skip(before).Any(path => path.Contains("automation%2Fupstream-status") || path.EndsWith("?ref=" + mainSha)),
+                "the fixed notes ref resolves to a commit-pinned report and immutable public link that survive cache reload");
             check(second.MainCheck is { Status: "completed", Conclusion: "success" } && second.LatestTestedCommit == mainSha,
                 "only the exact successful current main run becomes the current tested version");
+
+            clock = clock.AddMinutes(16); phase = "legacy-report";
+            var legacy = await service.CheckAsync(CancellationToken.None);
+            check(legacy.LastAttemptStatus == "ok" && legacy.Report is { AttemptStatus: "failed", Source: "automation-status-branch", Commit: "" } &&
+                legacy.ReportUrl == "https://github.com/" + project + "/blob/automation/upstream-status/third_party/upstream-status.json",
+                "an absent notes ref still reads and labels an existing legacy report without claiming it is a bundled seed");
+            var notesPolicy = File.ReadAllText(policyFile);
+            var legacyPolicy = JsonNode.Parse(notesPolicy)!.AsObject();
+            legacyPolicy.Remove("statusRef"); legacyPolicy["statusBranch"] = "automation/upstream-status";
+            File.WriteAllText(policyFile, legacyPolicy.ToJsonString());
+            clock = clock.AddMinutes(16); phase = "report-failed";
+            var legacyConfiguration = await service.CheckAsync(CancellationToken.None);
+            check(legacyConfiguration.Available && legacyConfiguration.LastAttemptStatus == "ok" && legacyConfiguration.Report?.Source == "automation-status-notes",
+                "an older fixed-branch policy remains compatible while the updated reader prefers durable notes reports");
+            File.WriteAllText(policyFile, notesPolicy);
+            foreach (var notesFailure in new[] { "notes-wrong-ref", "notes-wrong-type", "notes-wrong-sha", "notes-ref-denied", "notes-content-missing" })
+            {
+                var lastSuccess = service.Get().LastSuccessAt;
+                clock = clock.AddMinutes(16); phase = notesFailure; before = calls.Count;
+                var brokenNotes = await service.CheckAsync(CancellationToken.None);
+                check(brokenNotes.LastAttemptStatus == "failed" && brokenNotes.Stale && brokenNotes.LastSuccessAt == lastSuccess &&
+                    !calls.Skip(before).Any(path => path.Contains("automation%2Fupstream-status") || path.EndsWith("?ref=" + mainSha)) &&
+                    !JsonSerializer.Serialize(brokenNotes, json).Contains("private-notes-error"),
+                    "notes failure cannot silently fall back to old reports or follow untrusted reference values: " + notesFailure);
+            }
+
             clock = clock.AddMinutes(16); phase = "commit-status-valid";
             var attested = await service.CheckAsync(CancellationToken.None);
             check(attested.LastAttemptStatus == "ok" && attested.MainValidationSource == "upstream-integration" &&
@@ -239,6 +286,17 @@ internal static class UpstreamChecks
             var invalid = await service.CheckAsync(CancellationToken.None);
             check(!invalid.Available && calls.Count == before,
                 "a modified maintenance policy cannot redirect public checks to arbitrary repositories");
+            File.WriteAllText(policyFile, originalPolicy);
+            foreach (var invalidRef in new[] { "refs/heads/main", "refs/notes/untrusted", "https://untrusted.example.invalid/report" })
+            {
+                var modified = JsonNode.Parse(originalPolicy)!.AsObject();
+                modified["statusRef"] = invalidRef;
+                File.WriteAllText(policyFile, modified.ToJsonString());
+                before = calls.Count;
+                var rejected = await service.CheckAsync(CancellationToken.None);
+                check(!rejected.Available && calls.Count == before,
+                    "modified policy cannot choose an arbitrary report ref or URL: " + invalidRef);
+            }
             File.WriteAllText(policyFile, originalPolicy);
             installed.Remove("repositoryCommit"); installed.Remove("repositoryDirty");
             File.WriteAllText(installFile, installed.ToJsonString());

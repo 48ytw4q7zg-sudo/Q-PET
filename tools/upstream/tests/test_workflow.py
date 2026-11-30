@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
@@ -138,26 +140,84 @@ class FakeGitHub:
         self.base = base
         self.calls = []
         self.report = None
-        self.ref = False
+        self.ref = None
+        self.blobs, self.trees, self.commits = {}, {}, {}
+
+    def reference(self):
+        return {"ref": workflow.STATUS_REF, "object": {"type": "commit", "sha": self.ref}} if self.ref else None
 
     def request(self, method, path, body=None, **_kwargs):
         self.calls.append((method, path, body))
         if method == "GET" and path == "/git/ref/heads/main":
             return {"object": {"sha": self.base}}
         if path == "/git/ref/heads/automation/upstream-status":
-            return {"object": {"sha": self.base}} if self.ref else None
+            return None
+        if path == "/git/ref/notes/qpet-upstream-status":
+            return self.reference()
+        if method == "GET" and path.startswith("/git/commits/"):
+            return self.commits[path.removeprefix("/git/commits/")]
+        if method == "POST" and path == "/git/blobs":
+            sha = hashlib.sha1(body["content"].encode()).hexdigest()
+            self.blobs[sha] = body["content"]
+            return {"sha": sha}
+        if method == "POST" and path == "/git/trees":
+            sha = hashlib.sha1(json.dumps(body).encode()).hexdigest()
+            entries = {entry["path"]: entry for entry in self.trees[body["base_tree"]]} if "base_tree" in body else {}
+            entries.update({entry["path"]: entry for entry in body["tree"]})
+            self.trees[sha] = list(entries.values())
+            return {"sha": sha}
+        if method == "POST" and path == "/git/commits":
+            sha = hashlib.sha1(json.dumps(body).encode()).hexdigest()
+            value = {"sha": sha, "tree": {"sha": body["tree"]}, "parents": [{"sha": item} for item in body["parents"]]}
+            self.commits[sha] = value
+            return value
         if method == "POST" and path == "/git/refs":
-            self.ref = True
-            return {}
+            if body["ref"] != workflow.STATUS_REF or self.ref:
+                raise AssertionError((method, path, body))
+            self.ref = body["sha"]
+            tree = self.trees[self.commits[self.ref]["tree"]["sha"]]
+            self.report = json.loads(self.blobs[tree[0]["sha"]])
+            return self.reference()
+        if method == "PATCH" and path == "/git/refs/notes/qpet-upstream-status":
+            if body.get("force") is not False or self.commits[body["sha"]]["parents"] != [{"sha": self.ref}]:
+                raise workflow.WorkflowError("Report reference refused a non-fast-forward update.")
+            self.ref = body["sha"]
+            tree = self.trees[self.commits[self.ref]["tree"]["sha"]]
+            self.report = json.loads(self.blobs[tree[0]["sha"]])
+            return self.reference()
         if path.startswith("/contents/third_party/upstream-status.json"):
             if method == "GET":
                 return ({"encoding": "base64", "content": base64.b64encode(json.dumps(self.report).encode()).decode(), "sha": "1" * 40}
                         if self.report else None)
-            self.report = json.loads(base64.b64decode(body["content"]))
-            return {"commit": {"sha": "2" * 40}}
+            raise AssertionError("Report writes must never recreate the old branch.")
         if method == "POST" and path == "/pulls":
             return {"number": 123, "html_url": "https://github.com/48ytw4q7zg-sudo/Q-PET/pull/123"}
         raise AssertionError((method, path))
+
+
+class ReportTreeIdentityTests(unittest.TestCase):
+    def test_invalid_parent_identity_stops_before_any_report_or_reference_write(self):
+        report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
+        for replacement in (None, {"sha": "f" * 40, "tree": {"sha": "a" * 40}},
+                            {"tree": None}, {"tree": {"sha": "invalid"}}, {"tree": {"sha": None}}):
+            with self.subTest(replacement=replacement):
+                api = FakeGitHub("b" * 40)
+                original = workflow.publish_report(api, {}, report)
+                parent = copy.deepcopy(replacement)
+                if isinstance(parent, dict) and "sha" not in parent:
+                    parent["sha"] = original
+                actual = api.request
+                def broken_parent(method, path, body=None, **kwargs):
+                    if (method, path) == ("GET", "/git/commits/" + original):
+                        api.calls.append((method, path, body))
+                        return parent
+                    return actual(method, path, body, **kwargs)
+                api.calls.clear()
+                with patch.object(api, "request", side_effect=broken_parent), \
+                     self.assertRaisesRegex(workflow.WorkflowError, "invalid tree identity"):
+                    workflow.publish_report(api, {}, report)
+                self.assertEqual(api.ref, original)
+                self.assertFalse(any(method != "GET" for method, _path, _body in api.calls))
 
 
 class PublicationTests(unittest.TestCase):
@@ -175,7 +235,7 @@ class PublicationTests(unittest.TestCase):
             (self.repo / directory).mkdir(parents=True, exist_ok=True)
         self.policy = {"schemaVersion": 1, "enabled": True, "autoMerge": True,
                        "repository": "48ytw4q7zg-sudo/Q-PET", "defaultBranch": "main",
-                       "statusBranch": "automation/upstream-status", "reportPath": "third_party/upstream-status.json"}
+                       "statusRef": workflow.STATUS_REF, "reportPath": "third_party/upstream-status.json"}
         (self.repo / "deploy/upstream-policy.json").write_text(json.dumps(self.policy))
         (self.repo / "vendor/llbot-core/index.js").write_text("original\n")
         shutil.copy2(ROOT / "tools/file-checksums.py", self.repo / "tools/file-checksums.py")
@@ -264,9 +324,9 @@ class PublicationTests(unittest.TestCase):
             if (method, path) == ("POST", "/pulls"):
                 self.api.calls.append((method, path, body))
                 raise denied
-            if method == "PUT" and path.startswith("/contents/"):
+            if method == "POST" and path == "/git/blobs":
                 self.api.calls.append((method, path, body))
-                raise workflow.WorkflowError("GitHub API returned HTTP 503 for PUT /contents/third_party/upstream-status.json.")
+                raise workflow.WorkflowError("GitHub API returned HTTP 503 for POST /git/blobs.")
             return real_request(method, path, body, **kwargs)
         stderr = io.StringIO()
         with patch.object(self.api, "request", side_effect=reject_writes), patch.object(workflow.sys, "stderr", stderr), \
@@ -277,7 +337,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(saved["lastAttempt"]["error"], str(denied))
         self.assertEqual(saved["stage"]["status"], "failed")
         self.assertIn(str(denied), (self.directory / "summary").read_text(encoding="utf-8"))
-        self.assertIn("the observations branch; the original failure is retained", stderr.getvalue())
+        self.assertIn("the report notes reference; the original failure is retained", stderr.getvalue())
         self.assertNotIn("503", stderr.getvalue())
         self.assertIsNone(self.api.report)
         self.assertFalse((self.directory / "outputs").exists())
@@ -464,6 +524,34 @@ class AtomicFinalizationTests(unittest.TestCase):
             self.finalize("failure")
         self.assertIsNone(self.merged_sha)
         self.assertEqual(self.run_git("rev-parse", "main", directory=self.remote), self.base)
+
+    def test_cleanup_uses_exact_confirmed_candidate_and_merge_without_hiding_merge_result(self):
+        self.policy["cleanupMergedBranches"] = True
+        invoked = []
+        actual_run = subprocess.run
+        def worker(command, *args, **kwargs):
+            if len(command) > 1 and str(command[1]).endswith("cleanup_branches.py"):
+                invoked.append(command)
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"branches": [
+                    {"name": self.branch, "sha": self.head, "status": "kept_open_pr"}]}))
+            return actual_run(command, *args, **kwargs)
+        with patch.object(workflow.subprocess, "run", side_effect=worker):
+            self.finalize()
+        self.assertEqual(len(invoked), 1)
+        self.assertEqual(invoked[0][-6:], ["--branch", self.branch, "--expected-head", self.head, "--expected-main", self.merged_sha])
+        self.assertEqual(self.stages[-1]["status"], "merged")
+        self.assertEqual(self.stages[-1]["branchCleanup"]["status"], "kept_open_pr")
+
+    def test_pending_pr_confirmation_never_launches_branch_cleanup(self):
+        self.policy["cleanupMergedBranches"] = True
+        self.delay_pr = True
+        actual_run = subprocess.run
+        def worker(command, *args, **kwargs):
+            self.assertFalse(len(command) > 1 and str(command[1]).endswith("cleanup_branches.py"))
+            return actual_run(command, *args, **kwargs)
+        with patch.object(workflow.subprocess, "run", side_effect=worker):
+            self.finalize()
+        self.assertEqual(self.stages[-1]["branchCleanup"]["status"], "awaiting_pr_confirmation")
 
 
 if __name__ == "__main__":

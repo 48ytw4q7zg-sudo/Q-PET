@@ -39,7 +39,7 @@ internal sealed class LocalUpstreamUpdate
     private static readonly Dictionary<string, string> Errors = new(StringComparer.Ordinal)
     {
         ["invalid_installation"] = InvalidInstallation,
-        ["update_busy"] = "已有本地更新任务正在运行。",
+        ["update_busy"] = "已有组件安装、启动、停止或更新操作正在进行，请完成后重试。",
         ["source_invalid"] = "更新源码未通过完整性或来源校验。",
         ["upstream_blocked"] = "上游更新尚未满足执行条件。",
         ["check_failed"] = "本次上游检查未完成，请稍后重新检查。",
@@ -47,7 +47,7 @@ internal sealed class LocalUpstreamUpdate
         ["build_failed"] = "新版本源码构建失败，未确认激活成功。",
         ["test_failed"] = "新版本验证未通过，未确认激活成功。",
         ["data_copy_failed"] = "个人设置或组件数据迁移未完成。",
-        ["configuration_failed"] = "新版本运行路径或配置绑定未完成。",
+        ["configuration_failed"] = "新版本与已有个人文件或本地修改存在冲突，或运行路径绑定未完成；已停止自动切换，请保留旧代并查看本机报告。",
         ["stop_failed"] = "受管组件尚未安全停止，更新没有继续切换。",
         ["health_failed"] = "切换后的健康检查未通过，请核对恢复或回滚结果。",
         ["activation_failed"] = "新版本激活未获确认，请核对恢复或回滚结果。",

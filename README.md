@@ -92,6 +92,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Get-QPetSuiteSta
 
 时间和启用／自动合并策略可用 `tools/upstream/set_schedule.py` 设置，提交并推送后才改变仓库任务。详细步骤、手动检查、失败状态与本机更新方法见 [UPSTREAM-UPDATES.md](UPSTREAM-UPDATES.md)。
 
+仓库以 `main` 作为统一主线。维护报告保存在独立的 Git notes 引用，更新期间使用临时分支；确认全部改动已合并、无打开 PR 且分支未被推进后自动清理。已有提交、PR 审查和维护报告历史仍可追溯。
+
 ## 验证说明
 
 CI 在 Windows 和 Linux 验证编译、真实回环 HTTP/WebSocket 通信、协作鉴权、会话隔离、出站去重、模型选择、安装边界和跨平台资源校验。另有 Windows 完整源码安装任务，构建六项源码并检查本地前端/wheel 产物。测试使用隔离档案与协议服务，不使用维护者 QQ 或 API Key。

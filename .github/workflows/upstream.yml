@@ -80,7 +80,7 @@ jobs:
       - name: Keep blocked or failed imports visible
         if: ${{ !cancelled() && steps.import.outcome != 'success' }}
         run: |
-          echo 'The upstream check/import did not complete. The observations branch and job summary contain the outcome; existing main was not replaced.'
+          echo 'The upstream check/import did not complete. The report notes reference and job summary contain the outcome; existing main was not replaced.'
           exit 1
 
   validate:

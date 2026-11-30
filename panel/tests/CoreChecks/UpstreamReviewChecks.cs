@@ -205,6 +205,166 @@ internal static class UpstreamReviewChecks
             check(second.AttemptStatus == "completed" && modelCalls == 2 && second.NextDueAt == clock.AddDays(7) && captured!.User.Contains(new string('d', 40)),
                 "the next due review reads the active installation baseline through its delegate while retaining anchor cadence");
 
+            var movingClock = clock;
+            DateTimeOffset AdvancingClock() => movingClock = movingClock.AddTicks(1);
+            UpstreamReview MovingService() => new(Path.Combine(temporaryRoot, "upstream-review-moving-clock"), () => ready,
+                Analyze, Installed, new ForwardHandler(address, originalRequests), AdvancingClock);
+            using (var moving = MovingService())
+            {
+                var completed = await moving.CheckAsync(CancellationToken.None);
+                check(completed.AttemptStatus == "completed" && completed.Report is not null &&
+                    completed.NextDueAt == completed.LastAttemptAt + TimeSpan.FromDays(7),
+                    "an advancing wall clock produces one consistent durable seven-day attempt instead of corrupting the completed report");
+                var callsBeforeRestart = modelCalls;
+                using var resumed = MovingService();
+                var restored = await resumed.CheckAsync(CancellationToken.None);
+                check(restored.AttemptStatus == "completed" && restored.Report?.Id == completed.Report?.Id &&
+                    restored.NextDueAt == completed.NextDueAt && restored.Error.Length == 0 && modelCalls == callsBeforeRestart,
+                    "a report created with an advancing clock survives restart without loss or another model charge");
+            }
+
+            var legacyTemplate = JsonNode.Parse(File.ReadAllText(stateFile))!.AsObject();
+            foreach (var skew in new[] { TimeSpan.FromTicks(1), TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1) })
+            {
+                var name = "legacy-clock-" + skew.Ticks;
+                var directory = Path.Combine(temporaryRoot, "upstream-review-" + name, "state");
+                Directory.CreateDirectory(directory);
+                var file = Path.Combine(directory, "upstream-review.json");
+                var legacy = legacyTemplate.DeepClone().AsObject();
+                legacy["schemaVersion"] = 1;
+                var attemptedAt = legacy["lastAttemptAt"]!.GetValue<DateTimeOffset>();
+                var dueAt = attemptedAt.AddDays(7) + skew;
+                legacy["nextDueAt"] = JsonValue.Create(dueAt);
+                var paused = skew.Ticks > 1;
+                legacy["enabled"] = !paused;
+                legacy["readReportId"] = paused ? legacy["report"]!["id"]!.GetValue<string>() : "";
+                var original = legacy.ToJsonString();
+                File.WriteAllText(file, original);
+                var callsBeforeMigration = modelCalls;
+                var requestsBeforeMigration = calls.Count;
+                using var recovered = Service(name);
+                var readOnly = recovered.Get();
+                check(readOnly.Report?.Id == second.Report?.Id && readOnly.NextDueAt == dueAt && File.ReadAllText(file) == original,
+                    "a bounded legacy clock skew remains readable without writes from a status request: " + skew.Ticks);
+                ready = !paused;
+                var recoveredState = await recovered.CheckAsync(CancellationToken.None);
+                ready = true;
+                var migratedText = File.ReadAllText(file);
+                var migrated = JsonNode.Parse(migratedText)!;
+                check(migrated["schemaVersion"]!.GetValue<int>() == 1 && recoveredState.LastAttemptAt == attemptedAt + skew &&
+                    recoveredState.NextDueAt == dueAt && recoveredState.Enabled == !paused && recoveredState.Unread == !paused &&
+                    recoveredState.LastSuccessAt == second.LastSuccessAt && recoveredState.AttemptStatus == "completed" &&
+                    JsonNode.DeepEquals(migrated["report"], legacy["report"]) &&
+                    migrated["readReportId"]!.GetValue<string>() == legacy["readReportId"]!.GetValue<string>() &&
+                    modelCalls == callsBeforeMigration && calls.Count == requestsBeforeMigration,
+                    "one-time legacy migration keeps the v1 format, due date, report, paused/read state and API budget even when disabled: " + skew.Ticks);
+                using var restartedLegacy = Service(name);
+                var unchanged = await restartedLegacy.CheckAsync(CancellationToken.None);
+                var manual = await restartedLegacy.CheckAsync(CancellationToken.None, manual: true);
+                check(unchanged.NextDueAt == dueAt && manual.Error.Contains("15") && File.ReadAllText(file) == migratedText &&
+                    modelCalls == callsBeforeMigration && calls.Count == requestsBeforeMigration,
+                    "migrated records stay stable after restart and retain the manual cooldown without a repeated model charge: " + skew.Ticks);
+            }
+            var lockedDirectory = Path.Combine(temporaryRoot, "upstream-review-legacy-clock-locked", "state");
+            Directory.CreateDirectory(lockedDirectory);
+            var lockedFile = Path.Combine(lockedDirectory, "upstream-review.json");
+            var lockedLegacy = legacyTemplate.DeepClone().AsObject();
+            lockedLegacy["schemaVersion"] = 1;
+            lockedLegacy["nextDueAt"] = JsonValue.Create(lockedLegacy["lastAttemptAt"]!.GetValue<DateTimeOffset>().AddDays(7).AddTicks(1));
+            var lockedOriginal = lockedLegacy.ToJsonString();
+            File.WriteAllText(lockedFile, lockedOriginal);
+            var callsBeforeLease = modelCalls;
+            var requestsBeforeLease = calls.Count;
+            using (var lockedReview = Service("legacy-clock-locked"))
+            {
+                using (var lease = new FileStream(Path.Combine(lockedDirectory, "upstream-review.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var deferred = await lockedReview.CheckAsync(CancellationToken.None);
+                    check(deferred.Error.Contains("迁移") && File.ReadAllText(lockedFile) == lockedOriginal &&
+                        modelCalls == callsBeforeLease && calls.Count == requestsBeforeLease,
+                        "legacy migration cannot overwrite a record leased by another instance or trigger an API call");
+                }
+                var migrated = await lockedReview.CheckAsync(CancellationToken.None);
+                check(migrated.AttemptStatus == "completed" && migrated.Report?.Id == second.Report?.Id &&
+                    JsonNode.Parse(File.ReadAllText(lockedFile))!["schemaVersion"]!.GetValue<int>() == 1 &&
+                    modelCalls == callsBeforeLease && calls.Count == requestsBeforeLease,
+                    "deferred legacy migration completes after lease release without retrying the already recorded review");
+            }
+            foreach (var condition in new[] { "paused", "api-disabled" })
+            {
+                var name = "exact-v2-" + condition;
+                var directory = Path.Combine(temporaryRoot, "upstream-review-" + name, "state");
+                Directory.CreateDirectory(directory);
+                var file = Path.Combine(directory, "upstream-review.json");
+                var versionTwo = legacyTemplate.DeepClone().AsObject();
+                versionTwo["schemaVersion"] = 2;
+                versionTwo["enabled"] = condition != "paused";
+                versionTwo["readReportId"] = versionTwo["report"]!["id"]!.GetValue<string>();
+                var originalAttempt = versionTwo["lastAttemptAt"]!.GetValue<DateTimeOffset>();
+                var originalDueAt = versionTwo["nextDueAt"]!.GetValue<DateTimeOffset>();
+                var original = versionTwo.ToJsonString();
+                File.WriteAllText(file, original);
+                var callsBeforeConversion = modelCalls;
+                var requestsBeforeConversion = calls.Count;
+                ready = condition != "api-disabled";
+                using var conversion = Service(name);
+                var readOnly = conversion.Get();
+                check(readOnly.AttemptStatus == "completed" && readOnly.Report?.Id == second.Report?.Id && !readOnly.Unread &&
+                    readOnly.NextDueAt == originalDueAt && File.ReadAllText(file) == original,
+                    "an exact v2 report is readable without converting the state file during status requests: " + condition);
+                using (var lease = new FileStream(Path.Combine(directory, "upstream-review.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var deferred = await conversion.CheckAsync(CancellationToken.None);
+                    check(deferred.Error.Contains("迁移") && deferred.Report?.Id == second.Report?.Id &&
+                        File.ReadAllText(file) == original && modelCalls == callsBeforeConversion && calls.Count == requestsBeforeConversion,
+                        "v2 compatibility conversion defers behind the existing cross-process lease without rewriting or requesting: " + condition);
+                }
+                var converted = await conversion.CheckAsync(CancellationToken.None);
+                var savedText = File.ReadAllText(file);
+                var saved = JsonNode.Parse(savedText)!;
+                var expected = versionTwo.DeepClone();
+                expected["schemaVersion"] = 1;
+                check(JsonNode.DeepEquals(saved, expected) && converted.LastAttemptAt == originalAttempt && converted.NextDueAt == originalDueAt &&
+                    converted.LastSuccessAt == second.LastSuccessAt && converted.Enabled == (condition != "paused") &&
+                    converted.AttemptStatus == "completed" && !converted.Unread && converted.Error.Length == 0 &&
+                    modelCalls == callsBeforeConversion && calls.Count == requestsBeforeConversion,
+                    "lease release converts valid v2 to v1 while preserving every persisted field and the API schedule: " + condition);
+                ready = true;
+                using var reopenedVersionOne = Service(name);
+                var restored = await reopenedVersionOne.CheckAsync(CancellationToken.None);
+                var manual = await reopenedVersionOne.CheckAsync(CancellationToken.None, manual: true);
+                check(restored.Report?.Id == second.Report?.Id && restored.LastAttemptAt == originalAttempt && restored.NextDueAt == originalDueAt &&
+                    restored.Enabled == (condition != "paused") && !restored.Unread && manual.Error.Contains("15") &&
+                    File.ReadAllText(file) == savedText && modelCalls == callsBeforeConversion && calls.Count == requestsBeforeConversion,
+                    "restarted v1-compatible records keep the original due date, read state and manual cooldown with no repeated API call: " + condition);
+            }
+            foreach (var invalidSkew in new[] { "legacy-negative", "legacy-too-large", "new-positive", "legacy-invalid-report" })
+            {
+                var name = "legacy-clock-invalid-" + invalidSkew;
+                var directory = Path.Combine(temporaryRoot, "upstream-review-" + name, "state");
+                Directory.CreateDirectory(directory);
+                var file = Path.Combine(directory, "upstream-review.json");
+                var invalid = legacyTemplate.DeepClone().AsObject();
+                invalid["schemaVersion"] = invalidSkew == "new-positive" ? 2 : 1;
+                var drift = invalidSkew switch
+                {
+                    "legacy-negative" => TimeSpan.FromTicks(-1),
+                    "legacy-too-large" => TimeSpan.FromSeconds(1) + TimeSpan.FromTicks(1),
+                    _ => TimeSpan.FromTicks(1),
+                };
+                invalid["nextDueAt"] = JsonValue.Create(invalid["lastAttemptAt"]!.GetValue<DateTimeOffset>().AddDays(7) + drift);
+                if (invalidSkew == "legacy-invalid-report") invalid["report"]!["evidence"]![0] = null;
+                var original = invalid.ToJsonString();
+                File.WriteAllText(file, original);
+                var callsBeforeRejection = modelCalls;
+                var requestsBeforeRejection = calls.Count;
+                using var refused = Service(name);
+                var rejected = await refused.CheckAsync(CancellationToken.None, manual: true);
+                check(rejected.AttemptStatus == "failed" && rejected.Report is null && File.ReadAllText(file) == original &&
+                    modelCalls == callsBeforeRejection && calls.Count == requestsBeforeRejection,
+                    "migration refuses unsupported timing or malformed reports without rewriting records or spending API: " + invalidSkew);
+            }
+
             phase = "disable-before-model";
             var beforeModel = modelCalls;
             using (var revoked = Service("revoked"))
