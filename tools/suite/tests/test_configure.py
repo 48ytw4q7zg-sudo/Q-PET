@@ -179,6 +179,97 @@ class SuiteConfigTests(unittest.TestCase):
         self.assertEqual(before, (self.root / path).read_bytes())
         self.assertEqual(token, self.read_json("config/suite.json")["onebotToken"])
 
+    def test_saved_extensions_survive_status_validate_apply_and_reinitialization(self):
+        self.initialize()
+        private = self.read_json("config/suite.json")
+        extension = {"secret": "PRIVATE-saved-extension", "values": [None, False, 3, 2.5, {"keep": "设置"}]}
+        private["personal_extension"] = extension
+        for name in ("qq", "model", "ports", "cooperation", "persona", "capabilities"):
+            private[name]["personal_extension"] = extension
+        for name in suite.MODEL_ROLES:
+            private["capabilities"][name]["personal_extension"] = extension
+        self.write_json("config/suite.json", private)
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+
+        for command, request in (("status", None), ("validate", {"model": {"maxTokens": 8192}})):
+            with self.subTest(command=command):
+                result = suite.run(self.root, command, request)
+                self.assertTrue(result["ok"])
+                self.assertEqual(set(result["ports"]), set(suite.DEFAULT_PORTS))
+                self.assertNotIn("PRIVATE-saved-extension", json.dumps(result))
+                self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+        applied = suite.run(self.root, "apply", {"model": {"maxTokens": 8192}})
+        private["model"]["maxTokens"] = 8192
+        self.assertEqual(self.read_json("config/suite.json"), private)
+        initialized = self.initialize()
+        self.assertTrue(initialized["unchanged"])
+        self.assertEqual(self.read_json("config/suite.json"), private)
+        for state in (applied, initialized, self.read_json("state/configuration.json")):
+            self.assertEqual(set(state["ports"]), set(suite.DEFAULT_PORTS))
+            self.assertNotIn("PRIVATE-saved-extension", json.dumps(state))
+
+    def test_api_patch_cannot_add_or_change_unknown_saved_fields(self):
+        self.initialize()
+        private = self.read_json("config/suite.json")
+        private["personal_extension"] = {"keep": True}
+        private["model"]["personal_extension"] = {"keep": True}
+        self.write_json("config/suite.json", private)
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        requests = [
+            {"new_field": True}, {"personal_extension": {"keep": False}},
+            {"model": {"personal_extension": {"keep": False}}},
+            {"qq": {"unknown": True}}, {"ports": {"unknown": 17699}},
+            {"cooperation": {"unknown": True}}, {"persona": {"unknown": True}},
+            {"capabilities": {"unknown": True}},
+            {"capabilities": {"tts": {"unknown": "PRIVATE-untrusted"}}},
+            {"capabilities": {"vision": {"apiKey": "PRIVATE-untrusted"}}},
+        ]
+        for command in ("validate", "apply"):
+            for request in requests:
+                with self.subTest(command=command, request=request):
+                    with self.assertRaises(suite.ConfigError) as error:
+                        suite.run(self.root, command, request)
+                    self.assertNotIn("PRIVATE-untrusted", str(error.exception))
+                    self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+        self.assertTrue(suite.run(self.root, "validate", {"model": {"maxTokens": 8192}})["validated"])
+
+    def test_unsupported_saved_schema_cannot_be_downgraded_by_patch_or_write_files(self):
+        self.initialize()
+        private = self.read_json("config/suite.json")
+        for version in (suite.SCHEMA_VERSION + 1, True, "1", None):
+            private["schemaVersion"] = version
+            for command in ("status", "init", "validate", "apply"):
+                with self.subTest(version=version, command=command):
+                    self.write_json("config/suite.json", private)
+                    before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+                    with self.assertRaises(suite.ConfigError):
+                        suite.run(self.root, command, {"schemaVersion": suite.SCHEMA_VERSION})
+                    self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+    def test_saved_extensions_do_not_hide_invalid_known_settings(self):
+        self.initialize()
+        private = self.read_json("config/suite.json")
+        private["personal_extension"] = {"keep": True}
+        private["model"]["maxTokens"] = 0
+        self.write_json("config/suite.json", private)
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        for command in ("status", "init", "validate", "apply"):
+            with self.subTest(command=command), self.assertRaises(suite.ConfigError):
+                suite.run(self.root, command, {})
+            self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
+    def test_status_rejects_future_schema_even_without_cached_public_state(self):
+        self.initialize()
+        private = self.read_json("config/suite.json")
+        private["schemaVersion"] = suite.SCHEMA_VERSION + 1
+        self.write_json("config/suite.json", private)
+        (self.root / "state/configuration.json").unlink()
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        with self.assertRaises(suite.ConfigError):
+            suite.run(self.root, "status")
+        self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
     def test_partial_patch_preserves_secret_unless_explicitly_cleared(self):
         self.initialize()
         suite.run(self.root, "apply", self.full_patch())

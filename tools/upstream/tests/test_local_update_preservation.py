@@ -173,23 +173,26 @@ class PersonalDataTests(unittest.TestCase):
             self.assertEqual(inventory["suite"][relative]["sha256"], hashlib.sha256(value).hexdigest())
         self.assert_private_report()
 
-    def test_unknown_suite_fields_fail_closed_with_real_init_and_verified_original_snapshot(self):
+    def test_unknown_suite_fields_survive_real_init_and_update_with_verified_original_snapshot(self):
         self.add_native_state()
         path = self.anchor / "config/suite.json"
         private = local.read(path)
         private["future_extension"] = {"secret": "PRIVATE-future-key", "nested": [1, {"keep": True}]}
+        for section in ("qq", "model", "ports", "cooperation", "persona", "capabilities"):
+            private[section]["future_extension"] = {"values": [None, False, 3.5, "PRIVATE-nested"]}
+        private["capabilities"]["tts"]["future_extension"] = {"keep": True}
         write(path, private)
         before = path.read_bytes()
         transaction = self.transaction()
-        with self.assertRaises(local.LocalFailure) as error:
-            transaction.execute(self.prepare)
-        self.assertEqual(error.exception.code, "configuration_failed")
-        transaction.recover(error.exception.code)
-        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+        transaction.execute(self.prepare)
+        self.assertEqual(local.active_root(self.anchor, self.home), transaction.new)
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual((transaction.directory / "backup/suite/config/suite.json").read_bytes(), before)
-        self.assertEqual((transaction.new / "config/suite.json").read_bytes(), before)
-        self.assertTrue(local.read(self.anchor / local.REPORT)["autoRolledBack"])
+        self.assertEqual(local.read(transaction.new / "config/suite.json"), private)
+        inventory = local.read(transaction.directory / "backup/inventory.json")
+        self.assertEqual(inventory["suite"]["config/suite.json"]["sha256"], hashlib.sha256(before).hexdigest())
+        # The normal transaction still runs require_preserved before activation.
+        self.assertEqual(local.read(self.anchor / local.REPORT)["status"], "completed")
         self.assert_private_report()
 
     def test_actual_init_retains_shared_persona_and_api_group_configuration(self):
