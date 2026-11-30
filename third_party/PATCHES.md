@@ -35,6 +35,13 @@
 - 媒体：只提交限量内联数据。公开媒体经逐次 DNS/重定向校验下载，本地媒体必须位于受管 attachments、webchat/imgs 或 temp 目录，禁止借助上游任意路径转换函数读取配置；停用语音输出时明确记录失败。文件能否最终送达由 Q-PET 所在渠道决定，不能把无发送回执的操作记成成功。
 - 验证：`integrations/tests/astrbot_runtime_checks.py` 使用实际 AstrBot Context、CronJobManager、CronMessageEvent、WebChatAdapter、FunctionTool 与 SQLite，验证 SSE 关闭后定时结果返回、活动 SSE 不重复回调、其他身份不受影响、被动订阅与受限媒体；`test_astrbot_services.py` 验证真实 HTTP 回执丢失、重启、相同 ID、未知与不确定结果。
 
+## AstrBot 原生 QQ 插件桥接的 Agent 与回复能力隔离
+
+- 文件：`vendor/astrbot/astrbot/core/pipeline/process_stage/stage.py`。仅由本地受限桥接创建的原生事件声明 `qpet_native_plugins_only`；这些事件执行原生插件处理器，不进入第二条默认或插件触发的 Agent 流程。正常 WebChat / 单独 AstrBot 入口不受影响。
+- 回复补丁：`pipeline/result_decorate/stage.py` 与 `pipeline/respond/stage.py` 对同一标记保留安全检查、插件钩子和文本前缀，跳过不支持的自动转发、提及、引用和媒体转换；普通与流式文字均在一次回复内发送。原生桥接仍拒绝插件主动加入的图片、文件、管理操作等内容；没有放宽发送权限。
+- 用户全局 AstrBot 装饰、转发阈值与分段偏好保持原样，其他事件继续按这些设置运行。真实 `ResultDecorateStage` → `RespondStage` 测试覆盖默认 1500 字转发阈值、已存提及/引用/分段/T2I/前缀、流式一次发送、内容安全与插件钩子，以及非桥接事件的原行为。
+- 验证：真实 pinned Python 运行时测试检查 AIOCQHTTP 筛选、事件类型、原生处理流水线和禁止跨会话/管理动作；Q-PET 借助独立测试端验证授权与发送回执。
+
 ## MaiBot 的标准 OpenAI 兼容语音模型
 
 - 文件：`vendor/maibot/src/llm_models/model_client/openai_client.py`。

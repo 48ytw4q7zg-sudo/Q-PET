@@ -21,6 +21,11 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
+try:
+    from tools.upstream import weekly_report
+except ImportError:
+    import weekly_report
+
 SHA = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
 COMPONENT_DIRECTORIES = ("llbot-core", "llbot-ntqq", "llbot-onebot11", "astrbot", "maibot", "maibot-onebot")
@@ -259,6 +264,10 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if len(payload.encode("utf-8")) > 1024 * 1024 or report.get("schemaVersion") != 1 or not isinstance(report.get("lastAttempt"), dict):
         raise WorkflowError("Upstream report format or size is invalid.")
+    weekly = report.get("weekly")
+    if weekly is not None:
+        weekly_report.validate(weekly)
+    previous_tree = None
     old = api.request("GET", "/git/ref/" + reference[5:], missing=True)
     parents = []
     if old is not None:
@@ -283,6 +292,7 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
                 or not isinstance(parent["tree"].get("sha"), str)
                 or not SHA.fullmatch(parent["tree"]["sha"])):
             raise WorkflowError("The previous upstream report has an invalid tree identity.")
+        previous_tree = parent["tree"]["sha"]
     main = report_main_sha(api)
     source = api.request("GET", "/git/commits/" + main)
     if (not isinstance(source, dict) or source.get("sha") != main
@@ -290,6 +300,11 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
             or not isinstance(source["tree"].get("sha"), str) or not SHA.fullmatch(source["tree"]["sha"])):
         raise WorkflowError("The main commit has an invalid tree identity.")
     base_tree = source["tree"]["sha"]
+    # Carry forward only bounded, regular, generated weekly Markdown blobs.
+    # Source/workflow files always come from current trusted main, never from
+    # the historical notes tree. Preserve history even if this attempt failed
+    # before a new weekly report could be generated.
+    history = weekly_report.history_entries(api, previous_tree)
     blob = api.request("POST", "/git/blobs", {"content": payload, "encoding": "utf-8"})
     if not SHA.fullmatch(blob.get("sha", "")):
         raise WorkflowError("GitHub did not confirm the report blob.")
@@ -297,8 +312,15 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     # historical notes tree would also republish obsolete workflow blobs after
     # their former branches are deleted. Main is a tree source, never a parent
     # or write destination; the sole previous notes/legacy parent keeps history.
-    tree_body = {"base_tree": base_tree,
-                 "tree": [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]}
+    entries = [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]
+    if weekly is not None:
+        path = weekly_report.report_path(weekly["week"])
+        markdown = api.request("POST", "/git/blobs", {"content": weekly_report.render(weekly), "encoding": "utf-8"})
+        if not isinstance(markdown, dict) or not SHA.fullmatch(markdown.get("sha", "")):
+            raise WorkflowError("GitHub did not confirm the weekly Markdown blob.")
+        entries.append({"path": path, "mode": "100644", "type": "blob", "sha": markdown["sha"]})
+        history = [entry for entry in history if entry["path"] != path]
+    tree_body = {"base_tree": base_tree, "tree": entries + history}
     tree = api.request("POST", "/git/trees", tree_body)
     if not SHA.fullmatch(tree.get("sha", "")):
         raise WorkflowError("GitHub did not confirm the report tree.")
@@ -318,7 +340,17 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
         updated = api.request("PATCH", "/git/refs/" + reference[5:], {"sha": head, "force": False})
     if updated.get("ref") != reference or updated.get("object", {}).get("sha") != head:
         raise WorkflowError("GitHub did not confirm the upstream report reference update.")
+    output(report_commit=head)
     return head
+
+
+def publish_summary(api: GitHub, policy: dict, report: dict) -> str:
+    commit = publish_report(api, policy, report)
+    weekly = report.get("weekly")
+    if weekly is None:
+        return ""
+    report_url = "https://github.com/" + api.repository + "/blob/" + commit + "/" + weekly_report.report_path(weekly["week"])
+    return " Weekly rules report: " + report_url + ". Conditional notification is handled by the separate least-privilege job."
 
 
 def migrate_legacy_report(api: GitHub, policy: dict, expected_head: str) -> str:
@@ -469,8 +501,8 @@ def publish(root: Path, report_path: Path, worktree: Path) -> None:
     report = load_report(report_path)
     stage = report.get("stage", {})
     if stage.get("status") != "ready" or report["lastAttempt"].get("status") not in {"ok", "success"}:
-        publish_report(api, policy, report)
-        summary(report, "No candidate PR was published. Existing source remains unchanged.")
+        notification = publish_summary(api, policy, report)
+        summary(report, "No candidate PR was published. Existing source remains unchanged." + notification)
         output(candidate_sha="", pr_number="")
         return
     base, branch = stage.get("baseCommit", ""), stage.get("branch", "")
@@ -526,11 +558,11 @@ def publish(root: Path, report_path: Path, worktree: Path) -> None:
                                  candidate=candidate, tree=tree, body=body)
         report["stage"].update({"prNumber": pr["number"], "prUrl": pr["html_url"], "status": "testing"})
         save_report(report_path, report)
-        publish_report(api, policy, report)
-    except (OSError, ValueError, WorkflowError, subprocess.SubprocessError) as error:
+        notification = publish_summary(api, policy, report)
+    except (OSError, ValueError, WorkflowError, weekly_report.EvidenceError, subprocess.SubprocessError) as error:
         record_publication_failure(api, policy, report_path, report, error)
         raise
-    summary(report, "Candidate PR: " + pr["html_url"] + ". Installation has not changed.")
+    summary(report, "Candidate PR: " + pr["html_url"] + ". Installation has not changed." + notification)
     output(candidate_sha=candidate, candidate_tree=tree, base_sha=base, pr_number=pr["number"])
 
 
@@ -635,21 +667,11 @@ def finalize(root: Path, number: int, head: str, base: str, tree: str, validatio
     if policy.get("cleanupMergedBranches") is True:
         cleanup_result = {"status": "awaiting_pr_confirmation"}
         if confirmed:
-            try:
-                completed = subprocess.run([sys.executable, str(root / "tools/upstream/cleanup_branches.py"),
-                    "--repo", str(root), "--apply", "--branch", pr["head"]["ref"],
-                    "--expected-head", head, "--expected-main", merged_sha],
-                    capture_output=True, text=True, encoding="utf-8", timeout=300)
-                result = json.loads(completed.stdout) if completed.returncode == 0 and len(completed.stdout) < 64 * 1024 else None
-                rows = result.get("branches", []) if isinstance(result, dict) else []
-                if len(rows) == 1 and rows[0].get("name") == pr["head"]["ref"]:
-                    cleanup_result = rows[0]
-                else:
-                    cleanup_result = {"status": "unconfirmed"}
-            except (OSError, ValueError, subprocess.SubprocessError):
-                cleanup_result = {"status": "unconfirmed"}
-            if cleanup_result.get("status") == "unconfirmed":
-                print("Main was updated, but candidate branch cleanup was not confirmed; no deletion was retried.", file=sys.stderr)
+            # Publishing a tested merge never authorizes branch deletion.
+            # The separately run cleanup workflow produces an exact archive
+            # and confirmation plan for the maintainer.
+            cleanup_result = {"status": "awaiting_manual_archive_and_confirmation",
+                              "name": pr["head"]["ref"], "sha": head, "mainCommit": merged_sha}
     changes = {"status": "merged" if confirmed else "main_updated_pending_pr", "validation": validation,
                "mergeCommit": merged_sha}
     if cleanup_result is not None:
@@ -658,11 +680,29 @@ def finalize(root: Path, number: int, head: str, base: str, tree: str, validatio
     print(json.dumps({"mainUpdated": True, "merged": confirmed, "commit": merged_sha, "pr": number}))
 
 
+def notify_weekly(root: Path, commit: str) -> None:
+    policy = policy_at(root)
+    status_ref(policy)
+    if not policy.get("enabled"):
+        return
+    if not SHA.fullmatch(commit):
+        raise WorkflowError("Weekly notification report identity is invalid.")
+    api = GitHub(policy["repository"], os.environ.get("GH_TOKEN", ""))
+    identity = api.request("GET", "/git/commits/" + commit)
+    if not isinstance(identity, dict) or identity.get("sha") != commit:
+        raise WorkflowError("Weekly notification report commit was not confirmed.")
+    report = decode_report(api.request("GET", "/contents/" + STATUS_PATH + "?ref=" + commit))
+    if report.get("weekly") is not None:
+        outcome = weekly_report.sync_issue(api, report["weekly"], commit)
+        print(json.dumps({"reportCommit": commit, "notification": outcome}, ensure_ascii=False))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare", "publish", "finalize"))
+    parser.add_argument("command", choices=("prepare", "publish", "finalize", "notify"))
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--report-sha", default="")
     parser.add_argument("--worktree", type=Path)
     parser.add_argument("--mode", choices=("check", "update"), default="check")
     parser.add_argument("--pr", type=int)
@@ -679,12 +719,14 @@ def main() -> int:
             return prepare(args.repo.resolve(), args.report, args.worktree, args.mode)
         if args.command == "publish":
             publish(args.repo.resolve(), args.report, args.worktree)
+        elif args.command == "notify":
+            notify_weekly(args.repo.resolve(), args.report_sha)
         else:
             if not args.pr or args.pr < 1:
                 raise WorkflowError("A positive pull request number is required.")
             finalize(args.repo.resolve(), args.pr, args.head, args.base, args.tree, args.validation, args.auto_merge == "true")
         return 0
-    except (OSError, ValueError, WorkflowError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, WorkflowError, weekly_report.EvidenceError, subprocess.SubprocessError) as error:
         print("Maintenance stopped: " + str(error), file=sys.stderr)
         return 1
 

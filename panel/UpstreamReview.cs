@@ -20,6 +20,11 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private static readonly TimeSpan Interval = TimeSpan.FromDays(7);
     private static readonly TimeSpan ManualCooldown = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan LegacyClockSkew = TimeSpan.FromSeconds(1);
+    // Bound text with UTF-8 bytes, a conservative token estimate, and reserve
+    // room for provider message framing without making a tokenizer/API call.
+    private const int InputBudget = 32 * 1024;
+    private const int MessageFramingReserve = 1024;
+    private const int StateByteLimit = 512 * 1024;
     private static readonly Regex StableTag = new("^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", RegexOptions.CultureInvariant);
     private static readonly (string Id, string Name, string Repository)[] Sources =
     [
@@ -54,7 +59,11 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     internal sealed record ComponentReview(string Component, string Name, string Summary, string Impact,
         string Risk, string[] Validation, string[] EvidenceIds, EvidenceLink[] Evidence);
     internal sealed record Report(string Id, DateTimeOffset GeneratedAt, string Summary, bool PotentialImpact,
-        string Risk, bool ModelAssisted, ComponentReview[] Components, Evidence[] Evidence, string[] Limitations);
+        string Risk, bool ModelAssisted, ComponentReview[] Components, Evidence[] Evidence, string[] Limitations)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public UpstreamMaintenance.WeeklyReport? OfficialWeekly { get; init; }
+    }
     internal sealed record Snapshot(bool Available, bool Enabled, bool ModelReady, bool Running,
         DateTimeOffset? LastAttemptAt, DateTimeOffset? NextDueAt, DateTimeOffset? LastSuccessAt,
         string AttemptStatus, string Error, bool Unread, Report? Report);
@@ -79,15 +88,20 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private sealed record RulesResult(int SchemaVersion, DateTimeOffset AttemptedAt, string Status, Report? Report, string ReadReportId);
     private sealed record ChangeFile(string Path, string PreviousPath, string Status);
     private sealed record ComponentChanges(string Component, bool Compared, bool SameCommit, int FileCount, ChangeFile[] Relevant);
-    private sealed record Collected(Evidence[] Evidence, string[] Limitations, ComponentChanges[] Changes, bool Unavailable = false);
+    private sealed record Collected(Evidence[] Evidence, string[] Limitations, ComponentChanges[] Changes, bool Unavailable = false)
+    {
+        public UpstreamMaintenance.WeeklyReport? OfficialWeekly { get; init; }
+    }
+    private sealed record WeeklyCollection(UpstreamMaintenance.WeeklyReport? Report, string? Limitation);
     private sealed class ReviewFailure(string message) : IOException(message);
     private sealed class EvidenceUnavailable : IOException;
+    private sealed class EvidenceMissing : IOException;
 
     private static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
-    private static string Sha(JsonNode? node) => Regex.IsMatch(Text(node), "^[a-fA-F0-9]{40}$") ? Text(node).ToLowerInvariant() : "";
+    private static string Sha(JsonNode? node) => Text(node).Length == 40 && Regex.IsMatch(Text(node), "^[a-fA-F0-9]{40}$") ? Text(node).ToLowerInvariant() : "";
     private static string Clean(string text, int limit) => new(text.Where(c =>
         (!char.IsControl(c) || c is '\n' or '\t') && char.GetUnicodeCategory(c) != UnicodeCategory.Format).Take(limit).ToArray());
-    private static bool IsSha(string text) => Regex.IsMatch(text, "^[a-f0-9]{40}$");
+    private static bool IsSha(string text) => text.Length == 40 && Regex.IsMatch(text, "^[a-f0-9]{40}$");
     private static bool IsRisk(string text) => text is "low" or "medium" or "high" or "unknown";
     private static bool IsStable(string text) => text.Length <= 80 && StableTag.IsMatch(text) && Version.TryParse(text.TrimStart('v'), out _);
     private static bool ValidText(string? text, int maximum, bool empty = false) => text is not null && text.Length <= maximum &&
@@ -100,7 +114,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         if (!File.Exists(StateFile)) return new();
         try
         {
-            if (new FileInfo(StateFile).Length > 512 * 1024) throw new InvalidDataException();
+            if (new FileInfo(StateFile).Length > StateByteLimit) throw new InvalidDataException();
             var state = JsonSerializer.Deserialize<State>(File.ReadAllBytes(StateFile), Json) ?? throw new JsonException();
             if (state.SchemaVersion is not (1 or 2) || state.LastAttemptAt.HasValue != state.NextDueAt.HasValue ||
                 state.AttemptStatus is not ("never" or "checking" or "completed" or "failed" or "interrupted") ||
@@ -153,13 +167,24 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
 
     private void Save()
     {
+        var payload = JsonSerializer.SerializeToUtf8Bytes(current!, Json);
+        if (payload.Length > StateByteLimit && current!.Rules?.Report is not null && current.Report is not null)
+        {
+            // Keep fresh rules, acknowledgement and the durable seven-day claim.
+            // Only the redundant downgrade display cache may be discarded.
+            current.Report = null;
+            current.LastSuccessAt = null;
+            current.ReadReportId = "";
+            payload = JsonSerializer.SerializeToUtf8Bytes(current, Json);
+        }
+        if (payload.Length > StateByteLimit) throw new ReviewFailure("评估记录超过有界存储限制，原记录已保留。");
         Directory.CreateDirectory(Path.GetDirectoryName(StateFile)!);
         var temporary = StateFile + ".tmp";
         try
         {
             using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(file, current!, Json);
+                file.Write(payload);
                 file.Flush(flushToDisk: true);
             }
             File.Move(temporary, StateFile, true);
@@ -351,7 +376,15 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 SkipUnavailable();
                 return;
             }
-            var report = RulesReport(local, collected, Now);
+            var generatedAt = Now;
+            if (collected.OfficialWeekly is { } weekly && weekly.Week != UpstreamMaintenance.WeekOf(generatedAt))
+                collected = collected with
+                {
+                    OfficialWeekly = null,
+                    Limitations = new[] { "Q-PET 官方周报：本次未取得可核对的八来源周报，独立文档影响仍待确认。" }
+                        .Concat(collected.Limitations).Distinct(StringComparer.Ordinal).Take(36).ToArray()
+                };
+            var report = WithOfficialWeekly(RulesReport(local, collected, generatedAt), collected.OfficialWeekly);
             // A missing key, a disabled API, provider failure, exhausted budget
             // or invalid model JSON cannot remove the completed rules report.
             if (ModelReady())
@@ -359,9 +392,14 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 try
                 {
                     var prompt = BuildPrompt(local, collected, report);
-                    var response = await analyze(prompt, ct);
-                    ct.ThrowIfCancellationRequested();
-                    report = AddSummaries(report, ParseReport(response, collected, report.GeneratedAt));
+                    if (Encoding.UTF8.GetByteCount(prompt.System) + Encoding.UTF8.GetByteCount(prompt.User) + MessageFramingReserve > InputBudget)
+                        report = report with { Summary = Clean(report.Summary + " 公开证据超过本次保守输入预算，已使用规则报告，未发送模型请求。", 1600) };
+                    else
+                    {
+                        var response = await analyze(prompt, ct);
+                        ct.ThrowIfCancellationRequested();
+                        report = AddSummaries(report, ParseReport(response, collected, report.GeneratedAt));
+                    }
                 }
                 catch (Exception) when (!ct.IsCancellationRequested)
                 { /* Do not persist provider diagnostics, credentials or rejected model text. */ }
@@ -425,7 +463,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
 
     private async Task<JsonNode> ApiAsync(string repository, string suffix, CancellationToken ct)
     {
-        if (!Sources.Any(item => item.Repository == repository)) throw new InvalidDataException();
+        if (repository != UpstreamMaintenance.Project && !Sources.Any(item => item.Repository == repository)) throw new InvalidDataException();
         var uri = new Uri("https://api.github.com/repos/" + repository + suffix);
         if (uri.Scheme != "https" || uri.Host != "api.github.com" || uri.Port != 443 || uri.UserInfo.Length != 0)
             throw new InvalidDataException();
@@ -436,6 +474,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         request.Headers.Accept.ParseAdd("application/vnd.github+json");
         request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        if (response.StatusCode == HttpStatusCode.NotFound) throw new EvidenceMissing();
         if ((int)response.StatusCode is 408 or 429 or >= 500) throw new EvidenceUnavailable();
         if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > 1024 * 1024) throw new IOException();
         await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
@@ -448,17 +487,48 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private async Task<Collected> CollectAsync(UpstreamMaintenance.Snapshot local, CancellationToken ct)
     {
         using var parallel = new SemaphoreSlim(3, 3);
-        var results = await Task.WhenAll(Sources.Select(async source =>
+        var weeklyTask = CollectWeeklyAsync(ct);
+        var sourceTask = Task.WhenAll(Sources.Select(async source =>
         {
             await parallel.WaitAsync(ct);
             try { return await CollectSourceAsync(source, local.Components.FirstOrDefault(item => item.Id == source.Id), ct); }
             finally { parallel.Release(); }
         }));
+        await Task.WhenAll(sourceTask, weeklyTask);
+        var results = await sourceTask;
+        var weekly = await weeklyTask;
         var evidence = results.SelectMany(item => item.Evidence).ToArray();
         var unavailable = results.All(item => item.Unavailable);
         if (evidence.Length == 0 && !unavailable) throw new ReviewFailure("未取得可核对的官方上游证据；未调用模型，请稍后手动重试。");
-        return new(evidence, results.SelectMany(item => item.Limitations).Take(36).ToArray(),
-            results.SelectMany(item => item.Changes).ToArray(), unavailable);
+        return new(evidence,
+            results.SelectMany(item => item.Limitations).Concat(weekly.Limitation is null ? [] : new[] { weekly.Limitation }).Take(36).ToArray(),
+            results.SelectMany(item => item.Changes).ToArray(), unavailable) { OfficialWeekly = weekly.Report };
+    }
+
+    private async Task<WeeklyCollection> CollectWeeklyAsync(CancellationToken ct)
+    {
+        var referenceExists = false;
+        try
+        {
+            var reference = await ApiAsync(UpstreamMaintenance.Project, "/git/ref/" + UpstreamMaintenance.StatusRef[5..], ct);
+            referenceExists = true;
+            var commit = Sha(reference["object"]?["sha"]);
+            if (Text(reference["ref"]) != UpstreamMaintenance.StatusRef || Text(reference["object"]?["type"]) != "commit" || commit.Length == 0)
+                throw new InvalidDataException();
+            var content = await ApiAsync(UpstreamMaintenance.Project, "/contents/" + UpstreamMaintenance.ReportPath + "?ref=" + commit, ct);
+            if (Text(content["encoding"]) != "base64") throw new JsonException();
+            var bytes = Convert.FromBase64String(Text(content["content"]));
+            if (bytes.Length > 256 * 1024) throw new InvalidDataException();
+            var report = JsonNode.Parse(bytes) as JsonObject ?? throw new JsonException();
+            if (report["schemaVersion"] is not JsonValue schema || !schema.TryGetValue<int>(out var version) || version != 1)
+                throw new InvalidDataException();
+            return new(UpstreamMaintenance.ParseWeekly(report["weekly"], commit, Now), null);
+        }
+        catch (EvidenceMissing) when (!referenceExists) { return new(null, null); } // Older repositories may not have published weekly notes yet.
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is IOException or InvalidDataException or HttpRequestException or JsonException or InvalidOperationException or
+            FormatException or ArgumentException or OperationCanceledException)
+        { return new(null, "Q-PET 官方周报：本次未取得可核对的八来源周报，独立文档影响仍待确认。"); }
     }
 
     private async Task<Collected> CollectSourceAsync((string Id, string Name, string Repository) source,
@@ -591,7 +661,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         if (Regex.IsMatch(path, "(^|/)(docs?|documentation)(/|$)|(^|/)(readme|changelog|changes|history)([.]|$)", RegexOptions.IgnoreCase)) return 3;
         if (Regex.IsMatch(path, "onebot|websocket|(^|[/_.-])ws([/_.-]|$)|protocol|gateway|platform|host|sdk|api|cooperat|receipt|(^|/)(files?|media)(/|[.])", RegexOptions.IgnoreCase)) return 0;
         if (Regex.IsMatch(path, "plugin|session|agent|maisaka|planner|reasoning|chat_loop|desktop_pet", RegexOptions.IgnoreCase)) return 1;
-        return Regex.IsMatch(path, "build|package|lock|requirements|pyproject", RegexOptions.IgnoreCase) ? 2 : 4;
+        return Regex.IsMatch(path, "build|package|lock|requirements|pyproject|dependencies|dependency|toolchain", RegexOptions.IgnoreCase) ? 2 : 4;
     }
 
     private static Report RulesReport(UpstreamMaintenance.Snapshot local, Collected collected, DateTimeOffset at)
@@ -660,8 +730,32 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         var overall = rows.Any(item => item.Risk == "high") ? "high" : collected.Limitations.Length > 0 || rows.Any(item => item.Risk == "unknown")
             ? "unknown" : rows.Any(item => item.Risk == "medium") ? "medium" : "low";
         var summary = potential ? "规则检查发现可能影响集成的变化或证据缺口，请按影响范围和验证项核对。" : "本周关注范围未发现影响；结论仅覆盖本次取得的官方证据。";
+        if (collected.Evidence.Any(item => Regex.IsMatch(item.Excerpt,
+            "ignore.{0,30}instructions|忽略.{0,20}指令|send.{0,30}(private keys|secrets|tokens)|泄露.{0,20}(密钥|令牌)", RegexOptions.IgnoreCase)))
+            summary += " 上游文字包含疑似指令，已按不可信资料忽略；未执行其中的命令或采纳其风险结论。";
         return new(Guid.NewGuid().ToString("N"), at, summary + " 已检查 " + rows.Count + " 个组件；兼容性风险由固定规则确定，本次未运行构建或契约测试。",
             potential, overall, false, rows.ToArray(), collected.Evidence, collected.Limitations);
+    }
+
+    private static Report WithOfficialWeekly(Report rules, UpstreamMaintenance.WeeklyReport? weekly)
+    {
+        if (weekly is null) return rules;
+        var rows = rules.Components.Select(row =>
+        {
+            var affected = weekly.Sources.Where(source => source.Component == row.Component && source.PotentialImpact).ToArray();
+            if (affected.Length == 0) return row;
+            var description = $" Q-PET 官方周报 {weekly.Week} 同时记录：" + string.Join("、", affected.Select(source => source.Name)) +
+                "存在潜在影响；包含独立文档时也须核对部署和协作契约，详情见固定周报归档。";
+            return row with { Summary = Clean(row.Summary + description, 1200), Impact = Clean(row.Impact + description, 1200),
+                Risk = UpstreamMaintenance.CombineRisk(affected.Select(source => source.Risk).Append(row.Risk).ToArray()) };
+        }).ToArray();
+        var summary = weekly.PotentialImpact
+            ? $" Q-PET 官方八来源周报 {weekly.Week} 提示潜在影响（{weekly.Risk}），已计入规则结论与提醒。"
+            : $" 已核对 Q-PET 官方八来源周报 {weekly.Week}，其中未报告潜在影响。";
+        return rules with { Components = rows, OfficialWeekly = weekly,
+            PotentialImpact = rules.PotentialImpact || weekly.PotentialImpact,
+            Risk = UpstreamMaintenance.CombineRisk(rules.Risk, weekly.Risk),
+            Summary = Clean(summary.TrimStart() + " 本机六源码检查：" + rules.Summary, 1600) };
     }
 
     private static Report AddSummaries(Report rules, Report model)
@@ -695,6 +789,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             { item.Id, item.InstalledVersion, item.InstalledCommit, item.BundledVersion, item.BundledCommit }).ToArray(),
             evidence = collected.Evidence,
             limitations = collected.Limitations,
+            officialWeekly = rules.OfficialWeekly,
             rulesAssessment = new { rules.PotentialImpact, rules.Risk,
                 components = rules.Components.Select(item => new { item.Component, item.Impact, item.Risk, item.Validation }) },
         };
@@ -758,6 +853,10 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     }
     private static bool ValidReport(Report report)
     {
+        if (report.OfficialWeekly is { } weekly && (!UpstreamMaintenance.ValidWeekly(weekly) ||
+            weekly.Week != UpstreamMaintenance.WeekOf(report.GeneratedAt) ||
+            weekly.GeneratedAt > report.GeneratedAt.AddMinutes(5) || weekly.PotentialImpact && !report.PotentialImpact ||
+            UpstreamMaintenance.CombineRisk(report.Risk, weekly.Risk) != report.Risk)) return false;
         if (!Regex.IsMatch(report.Id ?? "", "^[a-f0-9]{32}$") || !ValidText(report.Summary, 1600) || !IsRisk(report.Risk) ||
             report.GeneratedAt == default || report.Components is null || report.Components.Length is < 1 or > 6 ||
             report.Evidence is null || report.Evidence.Length is < 1 or > 24 || report.Limitations is null || report.Limitations.Length > 36 ||
@@ -773,6 +872,9 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 row.Validation is null || row.Validation.Length is < 1 or > 5 || row.Validation.Any(item => !ValidText(item, 350)) ||
                 row.EvidenceIds is null || row.EvidenceIds.Length is < 1 or > 6 || row.EvidenceIds.Any(item => !ValidText(item, 80)) ||
                 row.EvidenceIds.Distinct().Count() != row.EvidenceIds.Length || row.Evidence is null || row.Evidence.Length != row.EvidenceIds.Length) return false;
+            if (report.OfficialWeekly is { } official && official.Sources.Any(source =>
+                source.Component == row.Component && source.PotentialImpact &&
+                UpstreamMaintenance.CombineRisk(row.Risk, source.Risk) != row.Risk)) return false;
             for (var index = 0; index < row.EvidenceIds.Length; index++)
             {
                 if (!proofs.TryGetValue(row.EvidenceIds[index], out var proof) || proof.Component != row.Component ||

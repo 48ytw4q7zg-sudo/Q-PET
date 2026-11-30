@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -23,6 +25,9 @@ internal static class SettingsPreservationChecks
         try { action(); return false; }
         catch (Exception e) when (e is IOException or InvalidDataException or JsonException or ArgumentException) { return true; }
     }
+    private static Task<T> SwitchCli<T>(LocalModel model, string mode, object input) =>
+        (Task<T>)typeof(LocalModel).GetMethod("Cli", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .MakeGenericMethod(typeof(T)).Invoke(model, [mode, input, CancellationToken.None])!;
 
     internal static async Task RunAsync(string root, Action<bool, string> check)
     {
@@ -223,6 +228,161 @@ internal static class SettingsPreservationChecks
                   !memory.HasEvent("owner", "future-event") && File.ReadAllBytes(file).SequenceEqual(bytes),
                 "an unsupported memory schema cannot archive an event before rejecting its active-card update");
         }
+        await CheckSwitchAsync(Path.Combine(directory, "switch"), Probe);
         check(failures.Count == 0, "settings preservation regression set: " + (failures.Count == 0 ? "all passed" : string.Join(" | ", failures)));
+    }
+
+    // Exercise the actual Python/SQLite importer and selection writers. The
+    // process receives only this temporary synthetic database and suite root.
+    private static async Task CheckSwitchAsync(string directory, Action<bool, string> probe)
+    {
+        Directory.CreateDirectory(directory);
+        var search = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Select(value => value.Trim('"')).Where(Path.IsPathFullyQualified);
+        var python = search.SelectMany(path => (OperatingSystem.IsWindows() ? new[] { "python.exe" } : new[] { "python3", "python" })
+            .Select(name => Path.Combine(path, name))).First(path => File.Exists(path) &&
+                !path.Contains("\\WindowsApps\\", StringComparison.OrdinalIgnoreCase));
+        if (!OperatingSystem.IsWindows())
+        {
+            var alias = Path.Combine(directory, "python.exe");
+            File.CreateSymbolicLink(alias, python);
+            python = alias;
+        }
+        var suite = Path.Combine(directory, "suite");
+        Write(Path.Combine(suite, "state", "install.json"), new()
+        {
+            ["schemaVersion"] = 1, ["paths"] = new JsonObject { ["python"] = Path.GetFullPath(python) }
+        });
+        var database = Path.GetFullPath(Path.Combine(directory, "cc-switch.db"));
+        var setup = new ProcessStartInfo(python)
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        foreach (var argument in new[] { "-I", "-c", """
+            import json, sqlite3, sys
+            connection = sqlite3.connect(sys.argv[1])
+            connection.execute('CREATE TABLE providers(id TEXT, app_type TEXT, name TEXT, settings_config TEXT)')
+            config = {'baseUrl':'http://127.0.0.1:8317/v1','api':'openai-completions',
+                      'apiKey':'synthetic-switch-import-fixture',
+                      'models':[{'id':'fixture-model','maxTokens':8192,'cost':{'input':2}},
+                                {'id':'new-model','maxTokens':2048}]}
+            connection.execute('INSERT INTO providers VALUES(?,?,?,?)', ('fixture','pi','Imported fixture',json.dumps(config)))
+            connection.commit(); connection.close()
+            """, database }) setup.ArgumentList.Add(argument);
+        using (var process = Process.Start(setup)!)
+        {
+            await process.WaitForExitAsync();
+            if (process.ExitCode != 0) throw new InvalidOperationException("The isolated CC Switch SQLite fixture could not be created.");
+        }
+        var previousSuite = Environment.GetEnvironmentVariable("Q_PET_SUITE_ROOT");
+        var previousDatabase = Environment.GetEnvironmentVariable("Q_PET_CC_SWITCH_DB");
+        Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", suite);
+        Environment.SetEnvironmentVariable("Q_PET_CC_SWITCH_DB", database);
+        try
+        {
+            using (var reader = new LocalModel(Path.Combine(directory, "process-protocol")))
+            {
+                // list never reads stdin. Exceed the pipe buffer so a mistaken
+                // write fails when the real importer exits, independent of timing.
+                var unused = new { fixture = new string('x', 1024 * 1024) };
+                var rows = await SwitchCli<LocalModel.SwitchRow[]>(reader, "list", unused);
+                probe(rows is [{ Name: "Imported fixture" }],
+                    "CC Switch list completes without writing unused stdin after the real importer exits");
+                var auth = await SwitchCli<JsonElement>(reader, "resolve", new
+                {
+                    app = rows[0].App, id = rows[0].Id, fingerprint = rows[0].Fingerprint,
+                    baseUrl = rows[0].BaseUrl, api = rows[0].Api
+                });
+                probe(auth.GetProperty("key").GetString() == "synthetic-switch-import-fixture",
+                    "CC Switch resolve still consumes its complete JSON request through stdin");
+                var refused = false;
+                try { await SwitchCli<JsonElement>(reader, "fixture-private-stderr", unused); }
+                catch (InvalidDataException error)
+                {
+                    refused = error.Message == "此接口配置已变化或授权不可用，请重新导入。";
+                }
+                probe(refused, "an importer that exits before reading stdin returns a fixed error without exposing stderr");
+            }
+            foreach (var legacy in new[] { true, false })
+            {
+                var home = Path.Combine(directory, "profile-" + legacy);
+                var file = Path.Combine(home, "cc-switch-providers.json");
+                var row = new JsonObject
+                {
+                    ["app"] = "pi", ["id"] = "fixture", ["name"] = "Prior fixture",
+                    ["baseUrl"] = "http://127.0.0.1:8317/v1", ["api"] = "openai-completions",
+                    ["defaultModel"] = "fixture-model", ["enabled"] = true, ["reason"] = "", ["fingerprint"] = "fixture",
+                    ["models"] = new JsonArray(new JsonObject
+                    {
+                        ["id"] = "fixture-model", ["maxTokens"] = 4096, ["futurePrivate"] = Extension(),
+                        ["cost"] = new JsonObject { ["input"] = 1, ["futurePrivate"] = Extension() }
+                    }),
+                    ["futurePrivate"] = Extension()
+                };
+                var original = new JsonObject { ["entries"] = new JsonArray(row), ["selected"] = null, ["futurePrivate"] = Extension() };
+                if (!legacy) original["schemaVersion"] = 1;
+                Write(file, original);
+                using var model = new LocalModel(home);
+                bool Preserved(JsonObject value) => Equal(value["futurePrivate"], Extension()) &&
+                    Equal(value["entries"]?[0]?["futurePrivate"], Extension()) &&
+                    Equal(value["entries"]?[0]?["models"]?[0]?["futurePrivate"], Extension()) &&
+                    Equal(value["entries"]?[0]?["models"]?[0]?["cost"]?["futurePrivate"], Extension());
+                bool PrivateView()
+                {
+                    var text = JsonSerializer.Serialize(model.SwitchState(), Json);
+                    return text.Contains("futurePrivate", StringComparison.Ordinal) || text.Contains("future-only-value", StringComparison.Ordinal);
+                }
+                probe(!PrivateView(), "CC Switch public state excludes private model and cost extensions before any write");
+                model.SelectSwitch("pi:fixture");
+                var selected = Read(file);
+                probe(Preserved(selected) && selected["selected"]?.GetValue<string>() == "pi:fixture" && selected["schemaVersion"]?.ToJsonString() == "1",
+                    (legacy ? "legacy" : "schema-1") + " CC Switch selection preserves root, provider, model and cost extensions");
+                // Restore the original so import is independently exercised on
+                // the old implementation even when selection lost fields.
+                original["selected"] = "pi:fixture";
+                Write(file, original);
+                await model.ImportSwitchAsync(CancellationToken.None);
+                var imported = Read(file);
+                probe(Preserved(imported) && imported["selected"]?.GetValue<string>() == "pi:fixture" &&
+                    imported["schemaVersion"]?.ToJsonString() == "1" && imported["entries"]?[0]?["name"]?.GetValue<string>() == "Imported fixture" &&
+                    imported["entries"]?[0]?["models"]?[0]?["maxTokens"]?.GetValue<int>() == 8192 &&
+                    imported["entries"]?[0]?["models"]?[0]?["cost"]?["input"]?.GetValue<int>() == 2,
+                    "actual CC Switch SQLite reimport refreshes known fields and preserves same-provider/model extensions");
+                probe(imported["entries"]?[0]?["models"]?[1]?["futurePrivate"] is null,
+                    "CC Switch private extensions are not copied onto a different newly imported model");
+                var publicModel = JsonSerializer.SerializeToNode(model.SwitchState(), Json)?["entries"]?[0]?["models"]?[0];
+                probe(!PrivateView() && publicModel?["id"]?.GetValue<string>() == "fixture-model" &&
+                    publicModel?["maxTokens"]?.GetValue<int>() == 8192 && publicModel?["cost"]?["input"]?.GetValue<int>() == 2,
+                    "CC Switch public model projection keeps known imported metadata and excludes retained private fields");
+                var once = File.ReadAllBytes(file);
+                await model.ImportSwitchAsync(CancellationToken.None);
+                probe(once.SequenceEqual(File.ReadAllBytes(file)), "repeat CC Switch reimport is byte-stable with private extensions");
+                probe(!File.ReadAllText(file).Contains("synthetic-switch-import-fixture", StringComparison.Ordinal),
+                    "CC Switch metadata persistence never copies the fixture database credential");
+                using var restarted = new LocalModel(home);
+                restarted.SelectSwitch("pi:fixture");
+                probe(Preserved(Read(file)), "CC Switch private extensions survive restart and a subsequent selection");
+                foreach (var version in new[] { "2", "0", "null", "\"1\"" })
+                {
+                    var future = original.DeepClone().AsObject();
+                    future["schemaVersion"] = JsonNode.Parse(version);
+                    Write(file, future);
+                    var before = File.ReadAllBytes(file);
+                    probe(Refused(() => model.SelectSwitch("pi:fixture")) && before.SequenceEqual(File.ReadAllBytes(file)),
+                        "CC Switch selection refuses unsupported schema " + version + " without rewriting it");
+                    Write(file, future);
+                    var refused = false;
+                    try { await model.ImportSwitchAsync(CancellationToken.None); }
+                    catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ArgumentException) { refused = true; }
+                    probe(refused && before.SequenceEqual(File.ReadAllBytes(file)),
+                        "CC Switch reimport refuses unsupported schema " + version + " without rewriting it");
+                }
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", previousSuite);
+            Environment.SetEnvironmentVariable("Q_PET_CC_SWITCH_DB", previousDatabase);
+        }
     }
 }

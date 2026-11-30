@@ -77,6 +77,7 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
     $copySource = Join-Path $testRoot 'controller source'
     foreach ($relative in @('tools/Install-QPetSuite.ps1', 'tools/Start-QPetSuite.ps1', 'tools/Stop-QPetSuite.ps1',
         'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'tools/suite/configure.py', 'tools/Update-QPetSuite.ps1',
+        'tools/Build-QPetProgram.ps1', 'tools/suite/QPetProgram.psm1', 'tools/source_redactions.py',
         'tools/upstream/local_update.py', 'tools/upstream/local_runtime.ps1', 'tools/upstream/__pycache__/private.pyc',
         'deploy/components.lock.json', 'deploy/suite.example.json', 'deploy/upstream-policy.json',
         'third_party/upstream-status.json', 'deploy/local/secret.txt', 'deploy/suite.json',
@@ -91,6 +92,9 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
     Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/deploy/upstream-policy.json')) 'The read-only panel must receive the locked upstream policy.'
     Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/third_party/upstream-status.json')) 'The installation baseline report must remain available offline.'
     Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/tools/upstream/local_update.py')) 'The installed controller must carry its detached updater.'
+    Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/tools/suite/QPetProgram.psm1')) 'The installed controller must carry its verified program resolver.'
+    Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/tools/Build-QPetProgram.ps1')) 'The installed controller must carry its isolated program builder.'
+    Assert-That ([IO.File]::ReadAllText((Join-Path $copyTarget 'control/tools/source_redactions.py')) -ceq 'fixture') 'The installed controller must carry its source-redaction validator unchanged.'
     foreach ($relative in @('deploy/local', 'deploy/suite.json', 'tools/suite/__pycache__', 'tools/upstream/__pycache__', 'integrations/bridge/__pycache__')) {
         Assert-That (!(Test-Path -LiteralPath (Join-Path $copyTarget ('control/' + $relative)))) 'Private/ignored data must never be copied into the controller.'
     }

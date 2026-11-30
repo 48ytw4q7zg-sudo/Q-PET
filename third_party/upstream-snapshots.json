@@ -63,8 +63,20 @@
       "upstreamTreeSha256": "fa1f9677ea0fec3cabb92fb61330f29240733e45a8a81d6cfb6b3a0714f5d9c7",
       "files": 1896,
       "excludedPaths": [],
-      "localTreeSha256": "77d25a146148152f3de547aaf61964a88f5992f5e9c3eaae82ec25e07e80b88a",
+      "localTreeSha256": "f4d5d57fd30c010fb195601f5466857b2031c33138c1e47253bf0cea8a9c04a1",
       "localChanges": [
+        {
+          "path": "astrbot/core/pipeline/process_stage/stage.py",
+          "change": "modified"
+        },
+        {
+          "path": "astrbot/core/pipeline/respond/stage.py",
+          "change": "modified"
+        },
+        {
+          "path": "astrbot/core/pipeline/result_decorate/stage.py",
+          "change": "modified"
+        },
         {
           "path": "astrbot/core/platform/sources/webchat/webchat_adapter.py",
           "change": "modified"
@@ -110,7 +122,7 @@
       "upstreamTreeSha256": "f08517203e50e4527f6202d869a9f738c4b741bdbcd1f58abc0ba37d32904a47",
       "files": 2699,
       "excludedPaths": [],
-      "localTreeSha256": "9ed529ab22d30d6c1712c31e9ec2f62d0433565755514fa2cfa5ef93e6a1309d",
+      "localTreeSha256": "b4cc3931d8afcc9f80dfc8a417fadd1d3583694825053ff48b55f0a5fd6b3dac",
       "localChanges": [
         {
           "path": ".gitattributes",
@@ -118,6 +130,10 @@
         },
         {
           "path": "CLAUDE.md",
+          "change": "modified"
+        },
+        {
+          "path": "dashboard/src/routes/config/providerTemplates.ts",
           "change": "modified"
         },
         {
@@ -159,6 +175,17 @@
         {
           "path": "src/plugin_runtime/component_query.py",
           "change": "modified"
+        }
+      ],
+      "sourceRedactions": [
+        {
+          "baselineCommit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
+          "providerId": "mai_replier",
+          "field": "defaultApiKey",
+          "path": "dashboard/src/routes/config/providerTemplates.ts",
+          "operation": "empty-string",
+          "beforeFileSha256": "5b382ebf19ccc39d4bb6709c687256bd9ec4fab5a0183e94db936dd9d30e0bc0",
+          "afterFileSha256": "f7dd435edf66c41f1ccf1c1d0925ffaf27f8d4c1445e6d806a7f5d00bd8c58e4"
         }
       ]
     },

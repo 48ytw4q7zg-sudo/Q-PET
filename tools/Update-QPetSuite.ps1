@@ -2,7 +2,11 @@
 param([Parameter(Mandatory=$true)][string]$Root,
       [Parameter(Mandatory=$true)][string]$QPetHome,
       [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{32}$')][string]$JobId,
-      [switch]$Rollback)
+      [switch]$Rollback,
+      [ValidateSet('stable','advanced')][string]$PreviewChannel,
+      [ValidatePattern('^[0-9a-f]{32}$')][string]$PreviewId,
+      [ValidatePattern('^[0-9a-f]{64}$')][string]$PreviewDigest,
+      [switch]$ConfirmAdvanced)
 $ErrorActionPreference = 'Stop'
 # A desktop launched from PowerShell 7 can inherit its module search path.
 # Prefer the current Windows PowerShell modules for every updater child.
@@ -26,6 +30,10 @@ try {
     $arguments = @((Join-Path $PSScriptRoot 'upstream/local_update.py'), '--root', $anchor,
         '--qpet-home', $homePath, '--job-id', $JobId)
     if ($Rollback) { $arguments += '--rollback' }
+    if ($PreviewChannel) { $arguments += @('--preview-channel', $PreviewChannel) }
+    if ($PreviewId) { $arguments += @('--preview-id', $PreviewId) }
+    if ($PreviewDigest) { $arguments += @('--preview-digest', $PreviewDigest) }
+    if ($ConfirmAdvanced) { $arguments += '--confirm-advanced' }
     & $python @arguments
     exit $LASTEXITCODE
 } catch {

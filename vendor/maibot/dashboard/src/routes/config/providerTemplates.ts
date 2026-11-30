@@ -54,7 +54,7 @@ export const PROVIDER_TEMPLATES: ProviderTemplate[] = [
   },
   {
     id: 'mai_replier',
-    defaultApiKey: "sk-6k9dX9uIRySYQcwZPig8xMgmjLZcU8JWzOyxQMzVnNrXETJ0",
+    defaultApiKey: "",
     name: '麦麦特调回复',
     base_url: 'https://openzako.ai/v1',
     client_type: 'openai',

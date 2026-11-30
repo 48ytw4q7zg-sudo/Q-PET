@@ -77,7 +77,7 @@ def default_config() -> dict[str, Any]:
         "persona": {"mode": "native", "name": "", "prompt": "", "voice": ""},
         "ports": dict(DEFAULT_PORTS),
         "cooperation": {
-            "enabled": False, "dialogueAgent": "maibot", "toolAgent": "astrbot",
+            "enabled": False, "dialogueAgent": "maibot", "toolAgent": "astrbot", "astrbotNativeEvents": False,
             "botQQ": "", "ownerQQ": "", "groups": [],
             "bridgeToken": secrets.token_hex(32),
             "astrbotAgentUrl": "http://127.0.0.1:6185/",
@@ -206,11 +206,11 @@ def validate_cooperation(config: dict) -> None:
     value = config["cooperation"]
     if not isinstance(value, dict):
         raise ConfigError("cooperation 必须是 JSON 对象。")
-    expected = {"enabled", "dialogueAgent", "toolAgent", "botQQ", "ownerQQ", "groups", "bridgeToken",
+    expected = {"enabled", "dialogueAgent", "toolAgent", "astrbotNativeEvents", "botQQ", "ownerQQ", "groups", "bridgeToken",
                 "astrbotAgentUrl", "astrbotApiKey", "astrbotKeyId", "astrbotConfigId"}
     if set(value) != expected:
         raise ConfigError("协作配置字段不完整或包含不支持的字段。")
-    if type(value["enabled"]) is not bool:
+    if type(value["enabled"]) is not bool or type(value["astrbotNativeEvents"]) is not bool:
         raise ConfigError("协作模式开关必须是布尔值。")
     if value["dialogueAgent"] not in ("qpet", "maibot", "astrbot") or value["toolAgent"] not in ("astrbot", "disabled"):
         raise ConfigError("对话引擎可选 Q-PET、MaiBot 或 AstrBot；工具引擎可选 AstrBot 或关闭。")
@@ -694,8 +694,16 @@ def configure_astrbot(files: Files, config: dict, persona: dict) -> None:
     qq, model, ports = config["qq"], config["model"], config["ports"]
     astr.setdefault("config_version", 5)
     settings = object_at(astr, "platform_settings")
+    coop = config["cooperation"]
+    allowed = list(qq["astrbotGroups"])
+    if coop["enabled"] and coop["astrbotNativeEvents"] and qq["enabled"] and qq["botQQ"]:
+        # Fully qualified AstrBot origins cannot open a different adapter
+        # whose group ID has the same decimal digits.
+        allowed.extend("qpet-suite-qq:GroupMessage:" + group for group in coop["groups"])
+        if qq["ownerQQ"] and qq["ownerQQ"] != qq["botQQ"]:
+            allowed.append("qpet-suite-qq:FriendMessage:" + qq["ownerQQ"])
     settings.update({
-        "enable_id_white_list": True, "id_whitelist": qq["astrbotGroups"] or [DENY_ALL],
+        "enable_id_white_list": True, "id_whitelist": allowed or [DENY_ALL],
         "wl_ignore_admin_on_group": False, "wl_ignore_admin_on_friend": False,
         "ignore_bot_self_message": True, "no_permission_reply": False,
     })
@@ -976,6 +984,7 @@ def public_state(config: dict, configured: bool) -> dict:
         "cooperationGroups": len(config["cooperation"]["groups"]),
         "dialogueAgent": config["cooperation"]["dialogueAgent"],
         "toolAgent": config["cooperation"]["toolAgent"],
+        "astrbotNativeEvents": config["cooperation"]["astrbotNativeEvents"],
         "agentBackend": config["model"]["agentBackend"],
         "hasOwnerQQ": bool(config["qq"]["ownerQQ"]),
         "hasApiKey": bool(config["model"]["apiKey"]),

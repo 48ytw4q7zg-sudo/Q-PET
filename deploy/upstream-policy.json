@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "enabled": true,
   "channel": "stable",
-  "autoMerge": true,
+  "autoMerge": false,
   "repository": "48ytw4q7zg-sudo/Q-PET",
   "defaultBranch": "main",
   "workflow": "suite.yml",
   "statusRef": "refs/notes/qpet-upstream-status",
-  "cleanupMergedBranches": false,
+  "cleanupMergedBranches": true,
   "schedule": {
     "cron": "17 3 * * 1",
     "timezone": "UTC"

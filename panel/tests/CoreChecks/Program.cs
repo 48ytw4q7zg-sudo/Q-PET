@@ -19,6 +19,12 @@ void Check(bool passes, string note)
 
 try
 {
+    if (args is ["--program-generation-only"])
+    {
+        ProgramGenerationChecks.Run(root, Check);
+        Console.WriteLine($"Program generation checks passed: {assertions} assertions.");
+        return;
+    }
     if (args is ["--settings-preservation-only"])
     {
         await SettingsPreservationChecks.RunAsync(root, Check);
@@ -32,6 +38,7 @@ try
         return;
     }
     await SettingsPreservationChecks.RunAsync(root, Check);
+    ProgramGenerationChecks.Run(root, Check);
     ProviderChecks.Run(Check);
     QqCredentialChecks.Run(root,Check);
     await LocalModelChecks.RunAsync(root,Check);
@@ -42,6 +49,7 @@ try
     await QqBridgeChecks.RunAsync(Check);
     await QqFileChecks.RunAsync(root,Check);
     await CooperationChecks.RunAsync(root,Check);
+    await AstrBotNativeEventChecks.RunAsync(root,Check);
     await MediaChecks.RunAsync(root,Check);
     await CooperationMemoryChecks.RunAsync(root,Check);
     var now = DateTimeOffset.Now;

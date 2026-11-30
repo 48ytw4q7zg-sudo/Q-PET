@@ -2,6 +2,7 @@
 param([Parameter(Mandatory = $true)][string]$Repository)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+Import-Module (Join-Path $PSScriptRoot '../suite/QPetProgram.psm1') -Force -DisableNameChecking
 
 # This test moves the entire checked-out tree, including installed programs.
 # Run only on the disposable Windows CI worker, never on a user's installation.
@@ -64,7 +65,7 @@ try {
     # Set-Location only changes the PowerShell provider location. Windows also
     # holds the native process current directory open against rename/move.
     [Environment]::CurrentDirectory = $parent
-    Move-Item -LiteralPath $original -Destination $moved
+    Move-QPetProgramDirectory -Source $original -Destination $moved
     $didMove = $true
     Set-Location -LiteralPath $moved
     Assert-Relocation (!(Test-Path -LiteralPath $original)) 'the old path must be absent throughout the test'
@@ -139,7 +140,7 @@ try {
         }
         Set-Location -LiteralPath $parent
         [Environment]::CurrentDirectory = $parent
-        Move-Item -LiteralPath $moved -Destination $original
+        Move-QPetProgramDirectory -Source $moved -Destination $original
         Set-Location -LiteralPath $original
     }
     [Environment]::CurrentDirectory = $processDirectory

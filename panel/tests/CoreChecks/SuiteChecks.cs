@@ -65,6 +65,12 @@ internal static class SuiteChecks
         try
         {
             var managed = Path.Combine(directory, "runtime-fixture");
+            Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", null);
+            var externalData = Directory.CreateDirectory(Path.Combine(root, "external-personal-data")).FullName;
+            File.WriteAllText(Path.Combine(directory, "suite-location.json"), JsonSerializer.Serialize(new { root = managed }));
+            File.WriteAllText(Path.Combine(externalData, "suite-location.json"), JsonSerializer.Serialize(new { root = Path.Combine(root, "unrelated-suite") }));
+            using (var external = new CompanionSuite(externalData, directory))
+                check(external.AnchorRoot == managed, "an external personal data directory cannot replace the home-bound suite installation");
             Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", managed);
             Directory.CreateDirectory(Path.Combine(managed, "state"));
             var python = Path.Combine(managed, "python.exe");

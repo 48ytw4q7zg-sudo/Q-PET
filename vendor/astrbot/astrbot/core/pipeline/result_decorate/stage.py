@@ -205,6 +205,13 @@ class ResultDecorateStage(Stage):
                         comp.text = self.reply_prefix + comp.text
                         break
 
+            # Q-PET native plugin events grant one plain-text reply. Keep the
+            # safety checks, plugin hooks and text prefix above, but do not
+            # convert it to media, forward nodes, mentions or quoted messages.
+            # Other events still use the user's unchanged global preferences.
+            if getattr(event, "qpet_native_plugins_only", False) is True:
+                return
+
             # 分段回复
             if self.enable_segmented_reply and event.get_platform_name() not in [
                 "qq_official_webhook",

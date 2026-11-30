@@ -16,10 +16,19 @@ on:
     types: [completed]
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: Only show eligible branches without deleting them
-        type: boolean
-        default: true
+      operation:
+        description: Plan is read-only; archive preserves tags; apply deletes only the explicitly confirmed plan
+        type: choice
+        options: [plan, archive, apply]
+        default: plan
+      confirmation_plan:
+        description: Exact cleanup-plan.json reviewed before this manual archive/apply operation
+        type: string
+        required: false
+      confirmation_sha256:
+        description: SHA-256 printed by the plan run; apply means confirmation to delete these exact archived branches
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -29,20 +38,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  cleanup:
+  plan:
     if: >-
       github.repository == '48ytw4q7zg-sudo/Q-PET' &&
+      (github.event_name != 'workflow_dispatch' || inputs.operation == 'plan') &&
       (github.event_name != 'pull_request_target' || github.event.pull_request.merged == true) &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
       pull-requests: read
     steps:
-      # Never check out or execute a PR head. This controller comes only from
-      # the integrated main branch, even for a fork's PR-close event.
+      # Automatic events receive read-only permissions and never execute a PR head.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/main
@@ -51,13 +60,57 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - name: Verify cleanup races against an isolated Git repository
+      - name: Verify confirmation, archives and deletion races against isolated Git repositories
         run: python -m unittest discover -s tools/upstream/tests -p test_cleanup_branches.py
-      - name: Preserve main and remove only unchanged merged branches
+      - name: Prepare a read-only exact-SHA cleanup plan
         env:
           GH_TOKEN: ${{ github.token }}
-          QPET_CLEANUP_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: python tools/upstream/cleanup_branches.py --repo "$GITHUB_WORKSPACE" --plan-output "$RUNNER_TEMP/cleanup-plan.json"
+      - name: Save the reviewable plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: branch-cleanup-plan
+          path: ${{ runner.temp }}/cleanup-plan.json
+          if-no-files-found: ignore
+
+  confirmed-operation:
+    if: >-
+      github.repository == '48ytw4q7zg-sudo/Q-PET' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      (inputs.operation == 'archive' || inputs.operation == 'apply') &&
+      inputs.confirmation_plan != '' && inputs.confirmation_sha256 != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Verify the cleanup controller before using write credentials
+        run: python -m unittest discover -s tools/upstream/tests -p test_cleanup_branches.py
+      - name: Read the explicit confirmation as data
+        env:
+          QPET_CLEANUP_PLAN: ${{ inputs.confirmation_plan }}
+          QPET_CONFIRMATION_PATH: ${{ runner.temp }}/cleanup-confirmation.json
         run: |
-          args=()
-          if [ "$QPET_CLEANUP_DRY_RUN" != 'true' ]; then args+=(--apply); fi
-          python tools/upstream/cleanup_branches.py --repo "$GITHUB_WORKSPACE" "${args[@]}"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          Path(os.environ['QPET_CONFIRMATION_PATH']).write_text(os.environ['QPET_CLEANUP_PLAN'], encoding='utf-8')
+          PY
+      - name: Execute only the confirmed archive or deletion operation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QPET_CLEANUP_OPERATION: ${{ inputs.operation }}
+          QPET_CLEANUP_SHA256: ${{ inputs.confirmation_sha256 }}
+        run: |
+          python tools/upstream/cleanup_branches.py --repo "$GITHUB_WORKSPACE" \
+            --"$QPET_CLEANUP_OPERATION" --confirmation-file "$RUNNER_TEMP/cleanup-confirmation.json" \
+            --confirm-plan-sha256 "$QPET_CLEANUP_SHA256"

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -10,9 +11,9 @@ namespace QPet;
 internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? handler = null,
     Func<DateTimeOffset>? now = null) : IDisposable
 {
-    private const string Project = "48ytw4q7zg-sudo/Q-PET";
-    private const string ReportPath = "third_party/upstream-status.json";
-    private const string StatusRef = "refs/notes/qpet-upstream-status";
+    internal const string Project = "48ytw4q7zg-sudo/Q-PET";
+    internal const string ReportPath = "third_party/upstream-status.json";
+    internal const string StatusRef = "refs/notes/qpet-upstream-status";
     private const string StatusBranch = "automation/upstream-status";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(15);
@@ -25,6 +26,17 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         ["astrbot"] = ("AstrBot", "AstrBotDevs/AstrBot"),
         ["maibot"] = ("MaiBot", "Mai-with-u/MaiBot"),
         ["maiOneBot"] = ("MaiBot OneBot 适配器", "Mai-with-u/MaiBot-SnowLuma-Adapter"),
+    };
+    private static readonly Dictionary<string, (string Name, string Repository, string Kind, string Component)> WeeklySources = new(StringComparer.Ordinal)
+    {
+        ["llbot"] = ("LLBot", "LuckyLilliaDev/LuckyLilliaBot", "component", "llbot"),
+        ["ntqq"] = ("LLBot NTQQ", "LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol", "component", "ntqq"),
+        ["onebot11"] = ("LLBot OneBot11", "LuckyLilliaDev/lucky-lillia-plugin-onebot11", "component", "onebot11"),
+        ["astrbot"] = ("AstrBot", "AstrBotDevs/AstrBot", "component", "astrbot"),
+        ["maibot"] = ("MaiBot", "Mai-with-u/MaiBot", "component", "maibot"),
+        ["maiOneBot"] = ("MaiBot OneBot adapter", "Mai-with-u/MaiBot-SnowLuma-Adapter", "component", "maiOneBot"),
+        ["llbot-docs"] = ("LLBot 独立文档", "LuckyLilliaDev/LuckyLilliaDoc", "documentation", "llbot"),
+        ["maibot-docs"] = ("MaiBot 独立文档", "Mai-with-u/docs", "documentation", "maibot"),
     };
     private readonly string root = Path.GetFullPath(suiteRoot);
     private readonly HttpClient http = new(handler ?? new SocketsHttpHandler
@@ -56,7 +68,20 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
     }
     internal sealed record CheckRun(string Status, string Conclusion, string Commit, DateTimeOffset? At, string Url);
     internal sealed record PullRequest(int Number, string Commit, string Url);
-    internal sealed record ReportStatus(string AttemptStatus, DateTimeOffset? AttemptAt, DateTimeOffset? SuccessAt, string Stage, string Source, string Commit = "");
+    internal sealed record WeeklySource(string Id, string Name, string Repository, string Kind, string Component,
+        string HeadCommit, bool PotentialImpact, string Risk, bool Complete);
+    internal sealed record WeeklyReport(string Week, DateTimeOffset GeneratedAt, string BaseCommit, string ReportCommit,
+        bool PotentialImpact, string Risk, bool Complete, WeeklySource[] Sources)
+    {
+        public int SchemaVersion { get; init; } = 1;
+        public bool ModelAssisted { get; init; }
+        public string Url => Week?.Length == 8 && Regex.IsMatch(Week, "^[0-9]{4}-W[0-9]{2}$") && IsSha(ReportCommit)
+            ? $"https://github.com/{Project}/blob/{ReportCommit}/docs/upstream-reports/{Week}.md" : "";
+    }
+    internal sealed record ReportStatus(string AttemptStatus, DateTimeOffset? AttemptAt, DateTimeOffset? SuccessAt, string Stage, string Source, string Commit = "")
+    {
+        public WeeklyReport? Weekly { get; init; }
+    }
     internal sealed class Snapshot
     {
         public bool Available { get; set; }
@@ -67,7 +92,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         public string Schedule { get; set; } = "17 3 * * 1";
         public string Timezone { get; set; } = "UTC";
         public string WorkflowUrl => $"https://github.com/{Project}/actions/workflows/upstream.yml";
-        public string ReportUrl => $"https://github.com/{Project}/blob/{(Regex.IsMatch(Report?.Commit ?? "", "^[a-f0-9]{40}$") ? Report!.Commit : Report?.Source == "automation-status-branch" ? StatusBranch : "main")}/{ReportPath}";
+        public string ReportUrl => $"https://github.com/{Project}/blob/{(IsSha(Report?.Commit) ? Report!.Commit : Report?.Source == "automation-status-branch" ? StatusBranch : "main")}/{ReportPath}";
         public string PullsUrl => $"https://github.com/{Project}/pulls";
         public string InstalledAt { get; set; } = "";
         public string InstalledCommit { get; set; } = "";
@@ -96,7 +121,8 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
     private static bool Flag(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
     private static bool OptionalFixed(JsonObject value, string key, string expected) =>
         !value.TryGetPropertyValue(key, out var node) || node is JsonValue item && item.TryGetValue<string>(out var text) && text == expected;
-    private static string Sha(JsonNode? node) => Regex.IsMatch(Text(node), "^[a-fA-F0-9]{40}$") ? Text(node).ToLowerInvariant() : "";
+    private static string Sha(JsonNode? node) => Text(node).Length == 40 && Regex.IsMatch(Text(node), "^[a-fA-F0-9]{40}$") ? Text(node).ToLowerInvariant() : "";
+    private static bool IsSha(string? value) => value?.Length == 40 && Regex.IsMatch(value, "^[a-f0-9]{40}$");
     private static string Version(JsonNode? node)
     {
         var text = Text(node);
@@ -185,6 +211,13 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
             var cache = file?.Deserialize<Snapshot>(Json);
             if (cache is not null && cache.Repository == Project && cache.LastAttemptAt <= Now)
             {
+                if (cache.Report?.Weekly is { } weekly)
+                {
+                    if (cache.Report.Source != "automation-status-notes" || cache.Report.Commit != weekly.ReportCommit ||
+                        !ValidWeekly(weekly) || weekly.GeneratedAt > Now.AddMinutes(5))
+                        throw new InvalidDataException();
+                    if (weekly.Week != WeekOf(Now)) cache.Report = cache.Report with { Weekly = null };
+                }
                 state.LastAttemptAt = cache.LastAttemptAt; state.LastAttemptStatus = cache.LastAttemptStatus;
                 state.LastSuccessAt = cache.LastSuccessAt; state.NextCheckAt = cache.LastAttemptAt + CacheDuration;
                 state.Error = cache.Error; state.MainCommit = cache.MainCommit; state.MainCheck = cache.MainCheck;
@@ -396,9 +429,11 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         url = "";
         if (!Uri.TryCreate(value, UriKind.Absolute, out var target) || target.Scheme != "https" || target.Host != "github.com" ||
             target.Port != 443 || target.UserInfo.Length != 0 || target.Query.Length != 0 || target.Fragment.Length != 0) return false;
-        var match = Regex.Match(target.AbsolutePath, "^/" + Regex.Escape(Project) + "/actions/runs/([1-9][0-9]*)$", RegexOptions.CultureInvariant);
+        var match = Regex.Match(target.AbsolutePath, "^/" + Regex.Escape(Project) + "/actions/runs/([1-9][0-9]*)(?:/attempts/([1-9][0-9]*))?$", RegexOptions.CultureInvariant);
         if (!match.Success || !long.TryParse(match.Groups[1].Value, out var number)) return false;
+        if (match.Groups[2].Success && !int.TryParse(match.Groups[2].Value, out _)) return false;
         url = $"https://github.com/{Project}/actions/runs/{number}";
+        if (match.Groups[2].Success) url += "/attempts/" + match.Groups[2].Value;
         return true;
     }
 
@@ -421,16 +456,17 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
             .Select(item => new PullRequest(item.Number, item.Commit, $"https://github.com/{Project}/pull/{item.Number}")).ToArray();
     }
 
-    private static void ApplyReport(Snapshot state, JsonObject report, string source, string commit = "")
+    private void ApplyReport(Snapshot state, JsonObject report, string source, string commit = "")
     {
         if (report["schemaVersion"] is not JsonValue schema || !schema.TryGetValue<int>(out var version) || version != 1)
             throw new JsonException();
         var status = Text(report["lastAttempt"]?["status"]);
         var stage = Text(report["stage"]?["status"]);
+        var weekly = source == "automation-status-notes" ? ParseWeekly(report["weekly"], commit, Now) : null;
         state.Report = new(status is "ok" or "failed" or "blocked" or "disabled" ? status : "unknown", Date(report["lastAttempt"]?["at"]),
             Date(report["lastSuccess"]?["checkedAt"]), stage is "prepared" or "ready" or "blocked" or "unchanged" or "updated" or "failed" or
                 "testing" or "merged" or "awaiting_review" or "validation_failed" or "merge_blocked" or "identity_changed" or
-                "main_updated_pending_pr" or "needs_revalidation" ? stage : "", source, commit);
+                "main_updated_pending_pr" or "needs_revalidation" ? stage : "", source, commit) { Weekly = weekly };
         var rows = report["lastSuccess"]?["components"] as JsonArray;
         if (rows is null) return;
         foreach (var row in state.Components)
@@ -440,6 +476,77 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
             row.ReportCandidateVersion = Version(saved["candidateVersion"]);
             row.ReportCandidateCommit = Sha(saved["candidateCommit"]);
         }
+    }
+
+    internal static string WeekOf(DateTimeOffset at)
+    {
+        var local = at.ToOffset(TimeSpan.FromHours(8)).DateTime;
+        return $"{ISOWeek.GetYear(local):D4}-W{ISOWeek.GetWeekOfYear(local):D2}";
+    }
+
+    internal static string CombineRisk(params string[] risks) => risks.Contains("high") ? "high" : risks.Contains("unknown")
+        ? "unknown" : risks.Contains("medium") ? "medium" : "low";
+
+    internal static bool ValidWeekly(WeeklyReport value)
+    {
+        try
+        {
+            if (value.SchemaVersion != 1 || value.ModelAssisted || value.GeneratedAt == default || value.Week != WeekOf(value.GeneratedAt) ||
+                !IsSha(value.BaseCommit) || !IsSha(value.ReportCommit) ||
+                value.Risk is not ("low" or "medium" or "high" or "unknown") || value.Sources is null || value.Sources.Length != WeeklySources.Count)
+                return false;
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in value.Sources)
+            {
+                var id = row?.Id ?? "";
+                if (row is null || !WeeklySources.TryGetValue(id, out var source) || !ids.Add(id) ||
+                    row.Name != source.Name || row.Repository != source.Repository || row.Kind != source.Kind || row.Component != source.Component ||
+                    row.HeadCommit is null || row.HeadCommit.Length > 0 && !IsSha(row.HeadCommit) ||
+                    row.HeadCommit.Length == 0 && row.Complete ||
+                    row.Risk is not ("low" or "medium" or "high" or "unknown") ||
+                    !row.PotentialImpact && (row.Risk != "low" || !row.Complete)) return false;
+            }
+            return value.PotentialImpact == value.Sources.Any(row => row.PotentialImpact) &&
+                value.Complete == value.Sources.All(row => row.Complete) && value.Risk == CombineRisk(value.Sources.Select(row => row.Risk).ToArray());
+        }
+        catch (ArgumentException) { return false; }
+    }
+
+    internal static WeeklyReport? ParseWeekly(JsonNode? node, string reportCommit, DateTimeOffset at)
+    {
+        if (node is null) return null;
+        static void Require(bool condition) { if (!condition) throw new InvalidDataException("Q-PET 官方周报元数据无效。"); }
+        static bool Boolean(JsonNode? item)
+        {
+            if (item is JsonValue value && value.TryGetValue<bool>(out var result)) return result;
+            throw new InvalidDataException("Q-PET 官方周报元数据无效。");
+        }
+        var expected = new[] { "schemaVersion", "week", "generatedAt", "baseCommit", "modelAssisted", "potentialImpact", "risk", "complete", "sources" };
+        Require(node is JsonObject value && value.Count == expected.Length && expected.All(value.ContainsKey));
+        Require(node["schemaVersion"] is JsonValue schema && schema.TryGetValue<int>(out var version) && version == 1);
+        Require(!Boolean(node["modelAssisted"]));
+        var timestamp = Text(node["generatedAt"]);
+        Require(Regex.IsMatch(timestamp, "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,7})?(?:Z|[+-][0-9]{2}:[0-9]{2})$") &&
+            DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.None, out _));
+        var generated = DateTimeOffset.Parse(timestamp, CultureInfo.InvariantCulture);
+        Require(generated <= at.AddMinutes(5) && WeekOf(generated) == WeekOf(at));
+        Require(node["sources"] is JsonArray sources && sources.Count == WeeklySources.Count);
+        var rows = new List<WeeklySource>();
+        foreach (var item in node["sources"]!.AsArray())
+        {
+            Require(item is JsonObject && WeeklySources.ContainsKey(Text(item["id"])));
+            var source = WeeklySources[Text(item!["id"])];
+            Require(Text(item["name"]) == source.Name && Text(item["repository"]) == source.Repository && Text(item["kind"]) == source.Kind);
+            Require(item["uncertainty"] is JsonArray limits && limits.Count <= 16 && limits.All(limit =>
+                limit is JsonValue text && text.TryGetValue<string>(out var entry) && entry.Length is > 0 and <= 600 &&
+                !entry.Any(character => char.IsControl(character) && character is not ('\n' or '\t'))));
+            rows.Add(new(Text(item["id"]), source.Name, source.Repository, source.Kind, source.Component,
+                Text(item["headCommit"]), Boolean(item["potentialImpact"]), Text(item["risk"]), item["uncertainty"]!.AsArray().Count == 0));
+        }
+        var result = new WeeklyReport(Text(node["week"]), generated, Text(node["baseCommit"]), reportCommit,
+            Boolean(node["potentialImpact"]), Text(node["risk"]), Boolean(node["complete"]), rows.ToArray());
+        Require(ValidWeekly(result));
+        return result;
     }
 
     private void Save(Snapshot state)
