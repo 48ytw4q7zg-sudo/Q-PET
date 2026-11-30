@@ -145,12 +145,16 @@ def _version(tag):
     return tuple(map(int, matched.groups()[:3])) if matched else (-1, -1, -1)
 
 
-def _source(source, lock, previous, client):
+def _source(source, lock, previous, client, week):
     repository = source["repository"]
     project = "https://github.com/" + repository
     pinned = lock["components"].get(source["id"], {})
     prior = next((row for row in (previous or {}).get("sources", []) if row.get("id") == source["id"]), {})
     baseline = pinned.get("sourceCommit", "") if source["kind"] == "component" else prior.get("headCommit", "")
+    if source["kind"] != "component" and previous and previous.get("week") == week:
+        # Retain this week's original comparison instead of erasing earlier
+        # changes when a manual check observes the same default-branch tip.
+        baseline = prior.get("baseline", {}).get("commit", "")
     row = {"id": source["id"], "name": source["name"], "repository": repository, "kind": source["kind"],
            "baseline": {"commit": baseline, "version": pinned.get("version", ""), "origin": "integration-lock" if pinned else "previous-weekly-report"},
            "defaultBranch": "", "headCommit": "", "stable": None, "previews": [],
@@ -333,7 +337,7 @@ def collect(lock, client, *, base_commit, previous=None, at=None):
     generated = (at or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     year, week, _ = generated.astimezone(REPORT_TIMEZONE).isocalendar()
     with ThreadPoolExecutor(max_workers=3) as workers:
-        rows = list(workers.map(lambda source: _source(source, lock, previous, client), SOURCES))
+        rows = list(workers.map(lambda source: _source(source, lock, previous, client, f"{year:04d}-W{week:02d}"), SOURCES))
     result = {"schemaVersion": 1, "week": f"{year:04d}-W{week:02d}", "generatedAt": generated.isoformat(),
               "baseCommit": base_commit, "modelAssisted": False, "potentialImpact": any(row["potentialImpact"] for row in rows),
               "risk": "high" if any(row["risk"] == "high" for row in rows) else "unknown" if any(row["risk"] == "unknown" for row in rows)

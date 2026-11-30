@@ -486,13 +486,16 @@ class PublicationTests(unittest.TestCase):
                     self.api.calls.pop()
                     return real_request(method, path, body, **kwargs)
                 before = len(self.api.calls)
+                # Each simulated workflow step has its own GITHUB_OUTPUT file.
+                (self.directory / "outputs").unlink(missing_ok=True)
                 with patch.object(self.api, "request", side_effect=recover):
                     if mismatch:
                         with self.assertRaises(workflow.GitHubRequestError) as caught:
                             self.publish()
                         self.assertIs(caught.exception, uncertain)
                         self.assertEqual(self.api.report["stage"]["status"], "failed")
-                        self.assertFalse((self.directory / "outputs").exists())
+                        self.assertEqual((self.directory / "outputs").read_text(), "report_commit=" + self.api.ref + "\n",
+                                         "A failed candidate may publish only its immutable report, never validation/merge outputs")
                     else:
                         self.publish()
                         self.assertEqual(self.api.report["stage"]["status"], "testing")
@@ -526,7 +529,8 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("Last attempt: **failed**", text)
         self.assertIn(str(denied), text)
         self.assertIn(saved["stage"]["candidateCommit"], text)
-        self.assertFalse((self.directory / "outputs").exists())
+        self.assertEqual((self.directory / "outputs").read_text(), "report_commit=" + self.api.ref + "\n",
+                         "No candidate_sha/pr_number may escape a failed PR publication")
         self.assertEqual(len(self.pushes), 1)
         self.assertEqual(len([call for call in self.api.calls if call[:2] == ("POST", "/pulls")]), 1)
         self.assertEqual(self.run_git("rev-parse", "main"), self.base)
@@ -739,22 +743,21 @@ class AtomicFinalizationTests(unittest.TestCase):
         self.assertIsNone(self.merged_sha)
         self.assertEqual(self.run_git("rev-parse", "main", directory=self.remote), self.base)
 
-    def test_cleanup_uses_exact_confirmed_candidate_and_merge_without_hiding_merge_result(self):
+    def test_confirmed_merge_retains_candidate_until_manual_archive_and_confirmation(self):
         self.policy["cleanupMergedBranches"] = True
-        invoked = []
         actual_run = subprocess.run
+
         def worker(command, *args, **kwargs):
-            if len(command) > 1 and str(command[1]).endswith("cleanup_branches.py"):
-                invoked.append(command)
-                return SimpleNamespace(returncode=0, stdout=json.dumps({"branches": [
-                    {"name": self.branch, "sha": self.head, "status": "kept_open_pr"}]}))
+            self.assertFalse(len(command) > 1 and str(command[1]).endswith("cleanup_branches.py"))
             return actual_run(command, *args, **kwargs)
+
         with patch.object(workflow.subprocess, "run", side_effect=worker):
             self.finalize()
-        self.assertEqual(len(invoked), 1)
-        self.assertEqual(invoked[0][-6:], ["--branch", self.branch, "--expected-head", self.head, "--expected-main", self.merged_sha])
         self.assertEqual(self.stages[-1]["status"], "merged")
-        self.assertEqual(self.stages[-1]["branchCleanup"]["status"], "kept_open_pr")
+        self.assertEqual(self.stages[-1]["branchCleanup"], {
+            "status": "awaiting_manual_archive_and_confirmation",
+            "name": self.branch, "sha": self.head, "mainCommit": self.merged_sha,
+        })
 
     def test_pending_pr_confirmation_never_launches_branch_cleanup(self):
         self.policy["cleanupMergedBranches"] = True

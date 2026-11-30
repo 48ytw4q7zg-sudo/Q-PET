@@ -340,22 +340,17 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
         updated = api.request("PATCH", "/git/refs/" + reference[5:], {"sha": head, "force": False})
     if updated.get("ref") != reference or updated.get("object", {}).get("sha") != head:
         raise WorkflowError("GitHub did not confirm the upstream report reference update.")
+    output(report_commit=head)
     return head
 
 
-def publish_and_notify(api: GitHub, policy: dict, report: dict) -> str:
+def publish_summary(api: GitHub, policy: dict, report: dict) -> str:
     commit = publish_report(api, policy, report)
     weekly = report.get("weekly")
     if weekly is None:
         return ""
     report_url = "https://github.com/" + api.repository + "/blob/" + commit + "/" + weekly_report.report_path(weekly["week"])
-    try:
-        outcome = weekly_report.sync_issue(api, weekly, commit)
-    except (weekly_report.EvidenceError, WorkflowError, OSError, ValueError):
-        # The immutable report is already preserved. Do not retry a possibly
-        # completed notification write or hide a missing notification.
-        raise WorkflowError("The weekly report was published, but its conditional issue could not be confirmed; no notification write was retried.") from None
-    return " Weekly rules report: " + report_url + "." + (" Impact issue: " + outcome["url"] + "." if "url" in outcome else " No impact issue was needed.")
+    return " Weekly rules report: " + report_url + ". Conditional notification is handled by the separate least-privilege job."
 
 
 def migrate_legacy_report(api: GitHub, policy: dict, expected_head: str) -> str:
@@ -506,7 +501,7 @@ def publish(root: Path, report_path: Path, worktree: Path) -> None:
     report = load_report(report_path)
     stage = report.get("stage", {})
     if stage.get("status") != "ready" or report["lastAttempt"].get("status") not in {"ok", "success"}:
-        notification = publish_and_notify(api, policy, report)
+        notification = publish_summary(api, policy, report)
         summary(report, "No candidate PR was published. Existing source remains unchanged." + notification)
         output(candidate_sha="", pr_number="")
         return
@@ -563,7 +558,7 @@ def publish(root: Path, report_path: Path, worktree: Path) -> None:
                                  candidate=candidate, tree=tree, body=body)
         report["stage"].update({"prNumber": pr["number"], "prUrl": pr["html_url"], "status": "testing"})
         save_report(report_path, report)
-        notification = publish_and_notify(api, policy, report)
+        notification = publish_summary(api, policy, report)
     except (OSError, ValueError, WorkflowError, weekly_report.EvidenceError, subprocess.SubprocessError) as error:
         record_publication_failure(api, policy, report_path, report, error)
         raise
@@ -672,21 +667,11 @@ def finalize(root: Path, number: int, head: str, base: str, tree: str, validatio
     if policy.get("cleanupMergedBranches") is True:
         cleanup_result = {"status": "awaiting_pr_confirmation"}
         if confirmed:
-            try:
-                completed = subprocess.run([sys.executable, str(root / "tools/upstream/cleanup_branches.py"),
-                    "--repo", str(root), "--apply", "--branch", pr["head"]["ref"],
-                    "--expected-head", head, "--expected-main", merged_sha],
-                    capture_output=True, text=True, encoding="utf-8", timeout=300)
-                result = json.loads(completed.stdout) if completed.returncode == 0 and len(completed.stdout) < 64 * 1024 else None
-                rows = result.get("branches", []) if isinstance(result, dict) else []
-                if len(rows) == 1 and rows[0].get("name") == pr["head"]["ref"]:
-                    cleanup_result = rows[0]
-                else:
-                    cleanup_result = {"status": "unconfirmed"}
-            except (OSError, ValueError, subprocess.SubprocessError):
-                cleanup_result = {"status": "unconfirmed"}
-            if cleanup_result.get("status") == "unconfirmed":
-                print("Main was updated, but candidate branch cleanup was not confirmed; no deletion was retried.", file=sys.stderr)
+            # Publishing a tested merge never authorizes branch deletion.
+            # The separately run cleanup workflow produces an exact archive
+            # and confirmation plan for the maintainer.
+            cleanup_result = {"status": "awaiting_manual_archive_and_confirmation",
+                              "name": pr["head"]["ref"], "sha": head, "mainCommit": merged_sha}
     changes = {"status": "merged" if confirmed else "main_updated_pending_pr", "validation": validation,
                "mergeCommit": merged_sha}
     if cleanup_result is not None:
@@ -695,11 +680,29 @@ def finalize(root: Path, number: int, head: str, base: str, tree: str, validatio
     print(json.dumps({"mainUpdated": True, "merged": confirmed, "commit": merged_sha, "pr": number}))
 
 
+def notify_weekly(root: Path, commit: str) -> None:
+    policy = policy_at(root)
+    status_ref(policy)
+    if not policy.get("enabled"):
+        return
+    if not SHA.fullmatch(commit):
+        raise WorkflowError("Weekly notification report identity is invalid.")
+    api = GitHub(policy["repository"], os.environ.get("GH_TOKEN", ""))
+    identity = api.request("GET", "/git/commits/" + commit)
+    if not isinstance(identity, dict) or identity.get("sha") != commit:
+        raise WorkflowError("Weekly notification report commit was not confirmed.")
+    report = decode_report(api.request("GET", "/contents/" + STATUS_PATH + "?ref=" + commit))
+    if report.get("weekly") is not None:
+        outcome = weekly_report.sync_issue(api, report["weekly"], commit)
+        print(json.dumps({"reportCommit": commit, "notification": outcome}, ensure_ascii=False))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare", "publish", "finalize"))
+    parser.add_argument("command", choices=("prepare", "publish", "finalize", "notify"))
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--report-sha", default="")
     parser.add_argument("--worktree", type=Path)
     parser.add_argument("--mode", choices=("check", "update"), default="check")
     parser.add_argument("--pr", type=int)
@@ -716,6 +719,8 @@ def main() -> int:
             return prepare(args.repo.resolve(), args.report, args.worktree, args.mode)
         if args.command == "publish":
             publish(args.repo.resolve(), args.report, args.worktree)
+        elif args.command == "notify":
+            notify_weekly(args.repo.resolve(), args.report_sha)
         else:
             if not args.pr or args.pr < 1:
                 raise WorkflowError("A positive pull request number is required.")

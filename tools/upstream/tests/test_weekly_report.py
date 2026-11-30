@@ -83,6 +83,14 @@ def report(client=None, previous=None, at=NOW):
 
 
 class WeeklyRulesTests(unittest.TestCase):
+    def test_same_week_document_recheck_retains_the_week_start_comparison(self):
+        previous = report(EvidenceClient(changed=False), at=NOW-dt.timedelta(days=7))
+        first = report(previous=previous)
+        repeated = report(previous=first)
+        for before, after in zip(first['sources'], repeated['sources']):
+            self.assertEqual(after['baseline']['commit'], before['baseline']['commit'])
+        self.assertEqual([row['baseline']['commit'] for row in repeated['sources'] if row['kind'] != 'component'], [BEFORE, BEFORE])
+
     def test_iso_week_uses_singapore_monday_boundary_while_generation_time_stays_utc(self):
         before = dt.datetime(2026, 11, 29, 15, 59, tzinfo=dt.timezone.utc)
         after = before + dt.timedelta(minutes=1)
@@ -128,7 +136,7 @@ class WeeklyRulesTests(unittest.TestCase):
         self.assertIn("300", " ".join(astrbot["uncertainty"]))
 
     def test_unchanged_sources_have_no_impact_and_no_issue_api_calls(self):
-        baseline = report(EvidenceClient(changed=False))
+        baseline = report(EvidenceClient(changed=False), at=NOW-dt.timedelta(days=7))
         result = report(EvidenceClient(changed=False), previous=baseline)
         self.assertFalse(result["potentialImpact"])
         self.assertEqual(result["risk"], "low")
@@ -222,6 +230,22 @@ class IssueApi:
 
 
 class WeeklyArchiveTests(cleanup_tests.GitFixture):
+    def test_successfully_published_report_is_exposed_for_notification_even_after_pr_failure(self):
+        value = report()
+        outer = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": value,
+                 "stage": {"branch": "automation/upstream-fixture", "candidateCommit": AFTER}}
+        with patch.object(workflow, 'output') as emitted:
+            workflow.record_publication_failure(self.api, self.policy, self.directory / 'failed-report.json', outer,
+                                                workflow.WorkflowError('Candidate publication did not complete.'))
+        commit = self.reference(workflow.STATUS_REF)['object']['sha']
+        emitted.assert_any_call(report_commit=commit)
+        self.assertEqual(self.command('show', commit + ':' + weekly.report_path(value['week']), root=self.remote), weekly.render(value).strip())
+        with patch.object(workflow, 'policy_at', return_value={**self.policy, 'enabled': True}), \
+                patch.object(workflow, 'GitHub', return_value=self.api), \
+                patch.object(weekly, 'sync_issue', return_value={'status': 'created', 'number': 7}) as notify:
+            workflow.notify_weekly(self.repo, commit)
+        notify.assert_called_once_with(self.api, value, commit)
+
     advance_main_snapshot = cleanup_tests.ReportNotesTests.advance_main_snapshot
 
     def request(self, method, path, body=None, **kwargs):

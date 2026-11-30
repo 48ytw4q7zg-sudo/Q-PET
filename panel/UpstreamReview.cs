@@ -20,6 +20,10 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private static readonly TimeSpan Interval = TimeSpan.FromDays(7);
     private static readonly TimeSpan ManualCooldown = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan LegacyClockSkew = TimeSpan.FromSeconds(1);
+    // Bound text with UTF-8 bytes, a conservative token estimate, and reserve
+    // room for provider message framing without making a tokenizer/API call.
+    private const int InputBudget = 32 * 1024;
+    private const int MessageFramingReserve = 1024;
     private static readonly Regex StableTag = new("^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", RegexOptions.CultureInvariant);
     private static readonly (string Id, string Name, string Repository)[] Sources =
     [
@@ -359,9 +363,14 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 try
                 {
                     var prompt = BuildPrompt(local, collected, report);
-                    var response = await analyze(prompt, ct);
-                    ct.ThrowIfCancellationRequested();
-                    report = AddSummaries(report, ParseReport(response, collected, report.GeneratedAt));
+                    if (Encoding.UTF8.GetByteCount(prompt.System) + Encoding.UTF8.GetByteCount(prompt.User) + MessageFramingReserve > InputBudget)
+                        report = report with { Summary = Clean(report.Summary + " 公开证据超过本次保守输入预算，已使用规则报告，未发送模型请求。", 1600) };
+                    else
+                    {
+                        var response = await analyze(prompt, ct);
+                        ct.ThrowIfCancellationRequested();
+                        report = AddSummaries(report, ParseReport(response, collected, report.GeneratedAt));
+                    }
                 }
                 catch (Exception) when (!ct.IsCancellationRequested)
                 { /* Do not persist provider diagnostics, credentials or rejected model text. */ }
@@ -591,7 +600,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         if (Regex.IsMatch(path, "(^|/)(docs?|documentation)(/|$)|(^|/)(readme|changelog|changes|history)([.]|$)", RegexOptions.IgnoreCase)) return 3;
         if (Regex.IsMatch(path, "onebot|websocket|(^|[/_.-])ws([/_.-]|$)|protocol|gateway|platform|host|sdk|api|cooperat|receipt|(^|/)(files?|media)(/|[.])", RegexOptions.IgnoreCase)) return 0;
         if (Regex.IsMatch(path, "plugin|session|agent|maisaka|planner|reasoning|chat_loop|desktop_pet", RegexOptions.IgnoreCase)) return 1;
-        return Regex.IsMatch(path, "build|package|lock|requirements|pyproject", RegexOptions.IgnoreCase) ? 2 : 4;
+        return Regex.IsMatch(path, "build|package|lock|requirements|pyproject|dependencies|dependency|toolchain", RegexOptions.IgnoreCase) ? 2 : 4;
     }
 
     private static Report RulesReport(UpstreamMaintenance.Snapshot local, Collected collected, DateTimeOffset at)
@@ -660,6 +669,9 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         var overall = rows.Any(item => item.Risk == "high") ? "high" : collected.Limitations.Length > 0 || rows.Any(item => item.Risk == "unknown")
             ? "unknown" : rows.Any(item => item.Risk == "medium") ? "medium" : "low";
         var summary = potential ? "规则检查发现可能影响集成的变化或证据缺口，请按影响范围和验证项核对。" : "本周关注范围未发现影响；结论仅覆盖本次取得的官方证据。";
+        if (collected.Evidence.Any(item => Regex.IsMatch(item.Excerpt,
+            "ignore.{0,30}instructions|忽略.{0,20}指令|send.{0,30}(private keys|secrets|tokens)|泄露.{0,20}(密钥|令牌)", RegexOptions.IgnoreCase)))
+            summary += " 上游文字包含疑似指令，已按不可信资料忽略；未执行其中的命令或采纳其风险结论。";
         return new(Guid.NewGuid().ToString("N"), at, summary + " 已检查 " + rows.Count + " 个组件；兼容性风险由固定规则确定，本次未运行构建或契约测试。",
             potential, overall, false, rows.ToArray(), collected.Evidence, collected.Limitations);
     }
