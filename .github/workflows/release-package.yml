@@ -1,6 +1,13 @@
 name: Q-PET Suite release package
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/release-package.yml'
+      - 'tools/New-QPetReleasePackage.ps1'
+      - 'tools/suite/release_package.py'
+      - 'tools/tests/test_suite_release_package.py'
+      - 'RELEASE-PACKAGE.md'
   workflow_dispatch:
     inputs:
       version:
@@ -45,19 +52,6 @@ jobs:
       - name: Verify committed source resources
         run: python tools/file-checksums.py
 
-      - name: Build all integrated components from vendored source
-        shell: powershell
-        run: |
-          ./tools/Install-QPetSuite.ps1 -Root "$env:RUNNER_TEMP/qpet-validation/suite" -QPetHome "$env:RUNNER_TEMP/qpet-validation/qpet" -SourceMode Vendor -NoStart
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $state = Get-Content -LiteralPath "$env:RUNNER_TEMP/qpet-validation/suite/state/install.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-          if ($state.sourceMode -cne 'Vendor' -or !$state.sourceBuild.buildId) { throw 'Vendor source build provenance is missing.' }
-          foreach ($name in @('llbot', 'astrbot', 'maibot')) {
-            if (!(Test-Path -LiteralPath $state.paths.$name -PathType Leaf)) { throw "Missing installed component: $name" }
-          }
-          & $state.paths.python ./tools/suite/source_build.py verify $state.sourceBuild.artifactDirectory $state.sourceBuild.checksums
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Create verified source installer ZIP
         shell: powershell
         env:
@@ -69,6 +63,53 @@ jobs:
           $params = @{ OutputDirectory = $env:OUTPUT_DIR }
           if (![string]::IsNullOrWhiteSpace($version)) { $params.Version = $version }
           ./tools/New-QPetReleasePackage.ps1 @params
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Extract and verify the actual release ZIP
+        shell: powershell
+        run: |
+          $archive = @(Get-ChildItem "$env:RUNNER_TEMP/qpet-release" -Filter '*.zip')
+          if ($archive.Count -ne 1) { throw 'Expected exactly one source installer ZIP.' }
+          $checksum = Get-Content -LiteralPath ($archive[0].FullName -replace '\.zip$', '.sha256') -Raw
+          $actual = (Get-FileHash -LiteralPath $archive[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($checksum.Trim() -cne "$actual  $($archive[0].Name)") { throw 'Release ZIP checksum mismatch.' }
+          Expand-Archive -LiteralPath $archive[0].FullName -DestinationPath "$env:RUNNER_TEMP/qpr"
+          $source = "$env:RUNNER_TEMP/qpr/Q-PET-Suite"
+          if (Test-Path -LiteralPath "$source/.git") { throw 'Package validation must run without a Git checkout.' }
+          $manifest = Get-Content -LiteralPath "$source/RELEASE-MANIFEST.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          $commit = (& git rev-parse --verify 'HEAD^{commit}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $manifest.commit -cne $commit) { throw 'The ZIP commit differs from the release checkout.' }
+          python "$source/tools/file-checksums.py"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "QPET_RELEASE_SOURCE=$source" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install all four components from the extracted release ZIP
+        shell: powershell
+        run: |
+          & "$env:QPET_RELEASE_SOURCE/tools/Install-QPetSuite.ps1" -Root "$env:QPET_RELEASE_SOURCE/.runtime/suite" -QPetHome "$env:QPET_RELEASE_SOURCE/.runtime/qpet" -SourceMode Vendor -NoStart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $state = Get-Content -LiteralPath "$env:QPET_RELEASE_SOURCE/.runtime/suite/state/install.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($state.sourceMode -cne 'Vendor' -or !$state.sourceBuild.buildId) { throw 'Vendor source build provenance is missing.' }
+          foreach ($name in @('llbot', 'astrbot', 'maibot')) {
+            if (!(Test-Path -LiteralPath $state.paths.$name -PathType Leaf)) { throw "Missing installed component: $name" }
+          }
+          & $state.paths.python "$env:QPET_RELEASE_SOURCE/tools/suite/source_build.py" verify $state.sourceBuild.artifactDirectory $state.sourceBuild.checksums
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Exercise the installed components without real accounts
+        shell: powershell
+        timeout-minutes: 15
+        run: |
+          Set-Location $env:QPET_RELEASE_SOURCE
+          $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $desktop = Get-Content -LiteralPath .runtime/qpet/desktop/runtime.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          & $state.paths.python ./tools/suite/tests/smoke_llbot_runtime.py --node $state.paths.llbotExecutable --core (Split-Path -Parent $state.paths.llbot)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $state.paths.python ./tools/suite/tests/smoke_native_runtimes.py --suite-root .runtime/suite
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $maibotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/maibot/Scripts/python.exe'
+          $astrbotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/astrbot/Scripts/python.exe'
+          & $state.paths.python ./tools/suite/tests/smoke_cooperative_runtime.py --maibot-python $maibotPython --astrbot-python $astrbotPython --qpet-dll $desktop.assembly --dotnet $desktop.dotnet
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload package artifact
@@ -90,3 +131,4 @@ jobs:
           $notes = Get-ChildItem "$env:RUNNER_TEMP/qpet-release" -Filter '*-RELEASE-NOTES.md' | Select-Object -First 1
           if (!$notes) { throw 'Release notes are missing.' }
           gh release create "$env:GITHUB_REF_NAME" $files --verify-tag --title "Q-PET Suite $env:GITHUB_REF_NAME" --notes-file $notes.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

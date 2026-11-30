@@ -1,0 +1,156 @@
+"""Release corruption checks and real PowerShell packaging of an isolated fixture."""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import warnings
+import zipfile
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("release_package", REPOSITORY / "tools/suite/release_package.py")
+PACKAGE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PACKAGE)
+COMMIT = "a" * 40
+VERSION = "q-pet-suite-fixture"
+POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
+
+
+def fixture_files() -> dict[str, bytes]:
+    files = {name: b"source fixture\n" for name in PACKAGE.REQUIRED}
+    files.update({f"vendor/{vendor}/source.txt": b"vendored source\n" for vendor in PACKAGE.VENDORS})
+    files["SHA256SUMS.txt"] = "".join(
+        f"{hashlib.sha256(content).hexdigest()}  {name}\n" for name, content in sorted(files.items())
+    ).encode()
+    files["RELEASE-MANIFEST.json"] = json.dumps({
+        "commit": COMMIT, "version": VERSION, "sourceMode": "Vendor", "target": "Windows x64",
+    }).encode()
+    files["START-HERE.txt"] = b"Extract and run Install-QPetSuite.cmd\n"
+    return files
+
+
+class PackageIntegrityTests(unittest.TestCase):
+    def verify(self, files, *, extra=None):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = Path(temporary) / "suite.zip"
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
+                for name, content in files.items():
+                    package.writestr(PACKAGE.PREFIX + name, content)
+                if extra:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", UserWarning)
+                        package.writestr(*extra)
+            return PACKAGE.verify(archive, COMMIT, VERSION)
+
+    def test_complete_source_installer_verifies_without_git(self):
+        files = fixture_files()
+        self.assertEqual(self.verify(files), len(files) - 3)
+
+    def test_corrupted_source_rejected(self):
+        files = fixture_files()
+        files["Install-QPetSuite.cmd"] += b"changed"
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            self.verify(files)
+
+    def test_omitted_vendored_file_rejected(self):
+        files = fixture_files()
+        del files["vendor/astrbot/source.txt"]
+        with self.assertRaisesRegex(ValueError, "Missing vendored source"):
+            self.verify(files)
+
+    def test_added_runtime_or_unlisted_file_rejected(self):
+        for name in (".runtime/credentials.json", ".git/config", "extra.txt"):
+            with self.subTest(name=name):
+                files = fixture_files()
+                files[name] = b"must not ship"
+                with self.assertRaises(ValueError):
+                    self.verify(files)
+
+    def test_duplicate_case_collision_and_escaping_entries_rejected(self):
+        for name in ("Q-PET-Suite/Install-QPetSuite.cmd", "Q-PET-Suite/install-qpetsuite.cmd",
+                     "Q-PET-Suite/../outside", "outside", "Q-PET-Suite/C:/outside"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.verify(fixture_files(), extra=(name, b"unexpected"))
+
+    def test_wrong_commit_or_version_rejected(self):
+        for key, value in (("commit", "b" * 40), ("version", "old-release"), ("sourceMode", "Release")):
+            with self.subTest(key=key):
+                files = fixture_files()
+                manifest = json.loads(files["RELEASE-MANIFEST.json"])
+                manifest[key] = value
+                files["RELEASE-MANIFEST.json"] = json.dumps(manifest).encode()
+                with self.assertRaisesRegex(ValueError, "selected commit/version"):
+                    self.verify(files)
+
+
+@unittest.skipUnless(POWERSHELL and shutil.which("git"), "Requires PowerShell and Git")
+class PackageScriptTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.parent = Path(self.temporary.name)
+        self.root = self.parent / "repository"
+        self.root.mkdir()
+        for name, content in fixture_files().items():
+            if name in PACKAGE.GENERATED or name == "SHA256SUMS.txt":
+                continue
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        for name in ("tools/New-QPetReleasePackage.ps1", "tools/file-checksums.py", "tools/suite/release_package.py"):
+            shutil.copyfile(REPOSITORY / name, self.root / name)
+        (self.root / ".gitignore").write_text(".runtime/\n")
+        self.git("init", "--quiet")
+        self.git("add", ".")
+        subprocess.run([sys.executable, str(self.root / "tools/file-checksums.py"), "--write"], check=True,
+                       capture_output=True)
+        self.git("add", "SHA256SUMS.txt")
+        self.git("-c", "user.name=Q-PET test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "Fixture")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.root), *args]).decode().strip()
+
+    def package(self, output=None):
+        return subprocess.run([
+            POWERSHELL, "-NoProfile", "-NonInteractive", "-File", str(self.root / "tools/New-QPetReleasePackage.ps1"),
+            "-Version", VERSION, "-OutputDirectory", str(output or self.parent / "artifacts"),
+        ], capture_output=True, text=True, timeout=60)
+
+    def test_package_records_the_exact_commit_and_excludes_ignored_runtime(self):
+        (self.root / ".runtime").mkdir()
+        (self.root / ".runtime/secret.json").write_text('{"fixture":"not for release"}')
+        result = self.package()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        output = self.parent / "artifacts"
+        archive, = output.glob("*.zip")
+        manifest, = output.glob("*.manifest.json")
+        metadata = json.loads(manifest.read_text("utf-8-sig"))
+        self.assertEqual(metadata["commit"], self.git("rev-parse", "HEAD"))
+        PACKAGE.verify(archive, metadata["commit"], VERSION)
+        checksum, = output.glob("*.sha256")
+        self.assertEqual(checksum.read_text().strip(), f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        repeat = self.package()
+        self.assertNotEqual(repeat.returncode, 0)
+        self.assertIn("already exists", repeat.stdout + repeat.stderr)
+
+    def test_dirty_source_and_repository_output_rejected(self):
+        result = self.package(self.root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("outside the repository", result.stdout + result.stderr)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        (self.root / "Install-QPetSuite.cmd").write_bytes(b"uncommitted change")
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("clean working tree", result.stdout + result.stderr)
+        self.assertFalse((self.parent / "artifacts").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

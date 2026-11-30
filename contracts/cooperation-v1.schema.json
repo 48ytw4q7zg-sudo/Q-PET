@@ -62,7 +62,21 @@
     "astrDeliveryReceipt": {
       "type": "object", "required": ["ok", "status"], "additionalProperties": false,
       "properties": {"ok": {"type": "boolean"}, "status": {"enum": ["sent", "failed", "uncertain", "not_found", "pending"]},
-        "receipt": {"type": ["integer", "null"]}, "error": {"type": ["string", "null"]}}
+        "receipt": {"type": ["integer", "null"]}, "receipts": {"$ref": "#/$defs/actionReceipts"}, "error": {"type": ["string", "null"]}}
+    },
+    "actionReceipts": {
+      "type": ["array", "null"], "maxItems": 64,
+      "description": "Ordered actual OneBot action receipts. File IDs are never QQ message IDs; a partial or uncertain batch must not be replayed.",
+      "items": {
+        "type": "object", "required": ["action", "status"], "additionalProperties": false,
+        "properties": {
+          "action": {"enum": ["send_group_msg", "send_private_msg", "upload_group_file", "upload_private_file"]},
+          "status": {"enum": ["sent", "failed", "unknown"]},
+          "messageId": {"type": ["string", "null"]},
+          "fileId": {"type": ["string", "null"], "maxLength": 512},
+          "name": {"type": ["string", "null"], "maxLength": 120}
+        }
+      }
     },
     "action": {
       "type": "object", "required": ["protocol", "sessionId", "action"], "additionalProperties": false,
@@ -72,7 +86,7 @@
     "deliveryReceipt": {
       "type": "object", "required": ["status"], "additionalProperties": false,
       "properties": {"status": {"enum": ["sent", "failed", "uncertain", "unknown", "sending"]},
-        "qqMessageId": {"type": ["integer", "null"]}, "error": {"type": ["string", "null"]}}
+        "qqMessageId": {"type": ["integer", "null"]}, "receipts": {"$ref": "#/$defs/actionReceipts"}, "error": {"type": ["string", "null"]}}
     }
   }
 }

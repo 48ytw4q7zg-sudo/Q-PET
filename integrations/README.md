@@ -12,7 +12,7 @@
 4. MaiBot 按完整的 Maisaka 流程决定何时回复、是否调用工具和如何分句。`qpet_lookup` 只有 `query` 一个模型参数；它按上游机制作为延迟工具，通过 `tool_search` 发现并加载定义，再由 Planner 调用。会话信息由本仓库的 Host 补丁强制注入，插件不相信模型填写的群号或会话号。
 5. 查询工具通过 Q-PET 调用 AstrBot `POST /api/v1/chat`，经过 AstrBot 的完整 Agent 和已配置的插件工具。客户端按 SSE 事件读取正文，排除推理、工具参数和结果控制事件。
 6. 工具资料返回 MaiBot，之后通过注册的双工 `MessageGateway` 提交最终消息。
-7. Q-PET 的发送队列先持久化投递记录，再调用真正的 OneBot 发送器。只有收到实际 QQ 消息 ID 才记录 `sent`。MaiBot 收到同一个实际消息 ID，并通过 `message_id_echo` 更新它自己的引用映射。
+7. Q-PET 的发送队列先持久化投递记录，再调用真正的 OneBot 发送器。普通消息验证 `message_id`，普通文件通过 `upload_group_file` / `upload_private_file` 验证 `file_id`；全部动作确认后才记录 `sent`。MaiBot 仅用真实消息 ID 触发 `message_id_echo`，文件 ID 放在 `qpet_receipts`，不会写入消息引用映射。
 
 选择 **AstrBot** 对话引擎时，Q-PET 直接调用同一完整 Agent API，最终仍通过统一发送队列。选择 **Q-PET** 时使用 Q-PET 既有的本机代理 / pi / Codex 路线；该路线没有额外的 `qpet_lookup` 工具链。
 
@@ -50,11 +50,11 @@ AstrBot 使用 `username=api_key:<key_id>` 对齐 API Key 身份与停止接口�
 
 ## 消息格式和当前范围
 
-MaiBot 的入站转换保留文本、@、引用消息 ID、QQ 表情描述、图片和语音二进制。图片/语音读取限于受限大小的内联 base64 或 QQ CDN，不读取任意本地文件。出站支持文本、单独 @、引用、图片、动画表情、原生 QQ 表情，以及 Host 提供的语音和 HTTP(S) 媒体 URL；最终仍由 OneBot 校验与发送。`@全体` 被拒绝。
+MaiBot 的入站转换保留文本、@、引用消息 ID、QQ 表情描述、图片和语音二进制。图片/语音读取限于受限大小的内联 base64 或 QQ CDN，不读取任意本地文件。出站支持文本、单独 @、引用、图片、动画表情、原生 QQ 表情、语音、视频和普通文件。文件可来自有界 base64、公开 HTTP(S)，或 Host 已按真实会话授权的 `file_ref` 下载票据；后者只读取受管 MaiBot 本机端口的专用传输路径，核对大小与 SHA-256 后转为内联字节，不开放任意本地 URL。`@全体` 被拒绝。
 
-转发合集、QQ 普通文件上传、群管理及上游特有消息操作没有被冒充为已完成的统一桥能力。未知入站段会明确显示类型说明，未知出站段会报告失败。视觉/STT/TTS/embedding 可在统一页显式选择，默认保留原生；模型能否处理这些类型取决于实际服务。
+转发合集、群管理及上游特有消息操作仍使用原生平台能力。未知入站段会明确显示类型说明，未知出站段会报告失败。视觉/STT/TTS/embedding 可在统一页显式选择，默认保留原生；模型能否处理这些类型取决于实际服务。
 
-直接 AstrBot 对话支持文字和附件输入、SSE 正文及附件输出；图片/语音/视频可回到桌面及 QQ 消息出口，普通文件支持桌面下载。只有媒体的回复也有效。MaiBot 工具链中的 AstrBot 附件先经过 Q-PET 实际投递，再将结果交还 MaiBot。媒体单个最大 4 MiB、合计 5 MiB；输出不接受任意本地路径。公开地址下载做 DNS/IP 校验并直接连接已验证 IP，重定向逐跳复验。
+直接 AstrBot 对话支持文字和附件输入、SSE 正文及附件输出；图片/语音/视频可回到桌面及 QQ 消息出口，普通文件可在桌面下载或发送到授权 QQ 群聊、主人私聊。即时与延迟结果共用出口，只有媒体的回复也有效。MaiBot 工具链中的 AstrBot 附件先经过 Q-PET 实际投递，再将结果交还 MaiBot。媒体单个最大 4 MiB、合计 5 MiB；输出不接受任意本地路径。公开地址下载做 DNS/IP 校验并直接连接已验证 IP，重定向逐跳复验。
 
 `qpet_read_url` 是默认启用的公开网址读取工具，使用相同可信会话边界；具体限制与模型配置见 [CAPABILITIES](../CAPABILITIES.md)。AstrBot 原生 Cron/插件在活动 SSE 结束后通过 WebChat `send_by_session` 输出时，最小上游 observer 补丁通知插件的持久队列。插件仅接管 Q-PET Key 下的 `qpet-` 会话，保留其他会话的原生行为。超时后查询原投递 ID，`uncertain` 不自动重试。
 
@@ -69,7 +69,7 @@ MaiBot 的入站转换保留文本、@、引用消息 ID、QQ 表情描述、图
 - 发送中断或程序在等待回执时退出，记录为 `uncertain`，不会盲目重发。
 - 工具执行开始前先写记录；崩溃后的不确定工具任务不会自动再次执行。
 - 记录采用有界的滚动窗口：入站和出站各最多 4096 项，工具最多 512 项；达到上限时淘汰最早的已完成项，保留运行中和不确定项。窗口以外的历史 ID 不提供无限期去重保证。
-- 统一状态显示 `ingress`、`tool`、`delivery`，区分 `accepted`、`tool_completed` 和带实际消息 ID 的 `sent`。
+- 统一状态显示 `ingress`、`tool`、`delivery`，区分 `accepted`、`tool_completed` 和带实际消息或文件回执的 `sent`。混合内容按顺序拆成独立动作；部分完成、取消或超时保留逐项回执，不自动重投整批。
 
 Q-PET 是受管会话的主动发言调度者。插件收到 `proactive` 事件时调用 `ctx.maisaka.proactive.trigger`，不会把主动任务伪装成一条用户聊天。对 `qpet-cooperation` 会话，本仓库补丁禁止 MaiBot 自己的静默/空等待定时器再次开口，也禁止其他插件绕过 Q-PET 发起主动任务。普通消息、已有消息的接续和 Q-PET 明确请求的主动任务仍进入完整的 MaiBot 流程。其他独立 MaiBot 会话保持上游行为。
 

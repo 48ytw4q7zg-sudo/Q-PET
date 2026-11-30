@@ -11,7 +11,12 @@ using System.Threading.Channels;
 
 namespace QPet.Social;
 
-internal sealed record QqSendResult(bool Sent,string? MessageId,string Status);
+internal sealed record QqActionReceipt(string Action,string Status,string? MessageId=null,string? FileId=null,string? Name=null)
+{
+    internal bool Confirmed=>Status=="sent"&&(Action is "upload_group_file" or "upload_private_file"?
+        QqBridge.FileReceiptId(FileId):Action is "send_group_msg" or "send_private_msg"&&QqBridge.MessageReceiptId(MessageId));
+}
+internal sealed record QqSendResult(bool Sent,string? MessageId,string Status,IReadOnlyList<QqActionReceipt>? Receipts=null);
 internal sealed record QqSendReceipt(string AccountId,string TargetId,bool Direct,string Scope,string MessageId,string Text);
 
 internal sealed class QqBridge : IAsyncDisposable
@@ -28,7 +33,8 @@ internal sealed class QqBridge : IAsyncDisposable
     private readonly SemaphoreSlim send=new(1,1);
     private readonly object gate=new();
     // Guarded by gate: accepting is false once a socket goes down, so no new request outlives its fail-fast sweep.
-    private readonly ConcurrentDictionary<string,(string Scope,string Text,string AccountId,string TargetId,bool Direct,TaskCompletionSource<QqSendResult> Ack)> pending=new();
+    private sealed record Pending(string Scope,string Text,string AccountId,string TargetId,bool Direct,string Action,string? FileName,TaskCompletionSource<QqSendResult> Ack);
+    private readonly ConcurrentDictionary<string,Pending> pending=new();
     private bool accepting;
     // One bounded sequential lane per scope: a slow group never delays another scope.
     private readonly ConcurrentDictionary<string,Lane> lanes=new();
@@ -64,6 +70,8 @@ internal sealed class QqBridge : IAsyncDisposable
     internal void Reconnect(){try{current?.Cancel();}catch(ObjectDisposedException){}}
     internal static bool ValidEndpoint(string value)=>Uri.TryCreate(value,UriKind.Absolute,out var u)&&u.Scheme is "ws" or "wss"&&u.IdnHost is "127.0.0.1" or "[::1]" or "::1"&&u.Port>0&&u.UserInfo.Length==0&&u.Query.Length==0&&u.Fragment.Length==0;
     internal static bool AccountId(string? id)=>id is {Length:>=1 and <=20}&&id.All(char.IsAsciiDigit)&&id!="0";
+    internal static bool MessageReceiptId(string? id)=>long.TryParse(id,out var number)&&number!=0;
+    internal static bool FileReceiptId(string? id)=>id is {Length:>0 and <=512}&&!string.IsNullOrWhiteSpace(id)&&!id.Any(char.IsControl);
     private static string Id(JsonElement obj,string name)=>obj.ValueKind==JsonValueKind.Object&&obj.TryGetProperty(name,out var v)&&v.ValueKind is JsonValueKind.Number or JsonValueKind.String ? v.ToString() : "";
 
     private sealed class GatewayConfigurationException(string message):IOException(message);
@@ -237,13 +245,21 @@ internal sealed class QqBridge : IAsyncDisposable
         string echo=Id(e,"echo");
         if(echo.Length>0&&pending.TryRemove(echo,out var request)){
             bool ok=Id(e,"status")=="ok"&&Id(e,"retcode")=="0";
-            string sent="";
-            if(ok&&e.TryGetProperty("data",out var data)&&data.ValueKind==JsonValueKind.Object)sent=Id(data,"message_id");
-            if(sent.Length>0){
+            bool upload=request.Action is "upload_group_file" or "upload_private_file";
+            string? sent=null,fileId=null;
+            if(ok&&e.TryGetProperty("data",out var data)&&data.ValueKind==JsonValueKind.Object){
+                if(upload&&FileReceiptId(Id(data,"file_id")))fileId=Id(data,"file_id");
+                if(!upload&&MessageReceiptId(Id(data,"message_id")))sent=Id(data,"message_id");
+            }
+            if(sent is not null){
                 acknowledge(request.Scope,sent,request.Text);
                 confirmed?.Invoke(new(request.AccountId,request.TargetId,request.Direct,request.Scope,sent,request.Text));
             }
-            request.Ack.TrySetResult(new(ok&&sent.Length>0,sent.Length>0?sent:null,!ok?"failed":sent.Length>0?"sent":"unknown"));return null;
+            bool delivered=upload?fileId is not null:sent is not null;
+            // Async acceptance and malformed/empty acknowledgements are not proof
+            // of either delivery or failure. Never retry them as a new send.
+            string outcome=delivered?"sent":Id(e,"status")=="failed"?"failed":"unknown";
+            request.Ack.TrySetResult(new(delivered,sent,outcome,[new(request.Action,outcome,sent,fileId,request.FileName)]));return null;
         }
         string self=Id(e,"self_id"),who=Id(e,"user_id"),group=Id(e,"group_id");
         if(who==self||!AccountId(who)||!AccountId(self))return null;   // own account and anything it sent
@@ -363,17 +379,47 @@ internal sealed class QqBridge : IAsyncDisposable
     // Cooperative output still uses the same authenticated connection and scope checks.
     // Filesystem paths are not a transport format: a plugin can send bounded inline
     // media or a web URL, but cannot make the QQ gateway upload arbitrary local files.
-    internal async Task<QqSendResult> SendSegmentsAsync(string scope,JsonArray segments,string expectedAccount,CancellationToken ct,string? expectedTarget=null)
+    internal async Task<QqSendResult> SendSegmentsAsync(string scope,JsonArray segments,string expectedAccount,CancellationToken ct,string? expectedTarget=null,Func<bool>? stillAllowed=null)
     {
         var cfg=settings();var ws=socket;
         string target=Target(scope,cfg,out bool dm);
         if(!Ready||ws?.State!=WebSocketState.Open||!ScopeAllowed(cfg,target,dm)||
             !AccountId(expectedAccount)||connectedAccount!=expectedAccount||expectedTarget is not null&&target!=expectedTarget)return new(false,null,"failed");
-        if(!ValidSegments(segments))return new(false,null,"failed");
-        var label=string.Concat(segments.Select(segment=>segment?["type"]?.GetValue<string>()=="text"?
-            segment?["data"]?["text"]?.ToString():"["+segment?["type"]?.GetValue<string>()+"]"));
-        var args=new Dictionary<string,object>{{dm?"user_id":"group_id",target},{"message",segments}};
-        return await DispatchAsync(dm,args,label,scope,ws,cfg,ct,expectedAccount);
+        if(!ValidSegments(segments,allowFiles:true))return new(false,null,"failed");
+        var actions=new List<(string Action,Dictionary<string,object> Args,string Label,string? Name)>();
+        var chain=new JsonArray();
+        void Flush(){
+            if(chain.Count==0)return;
+            var label=string.Concat(chain.Select(s=>s?["type"]?.ToString()=="text"?s?["data"]?["text"]?.ToString():"["+s?["type"]?.ToString()+"]"));
+            actions.Add((dm?"send_private_msg":"send_group_msg",new(){{dm?"user_id":"group_id",target},{"message",chain}},label,null));
+            chain=new();
+        }
+        int total=0;
+        // Validate the entire batch before any side effect. The orchestrator has
+        // already downloaded public URLs safely; file actions only get bytes.
+        foreach(var segment in segments){
+            var type=segment!["type"]!.GetValue<string>();
+            var payload=segment["data"]?["file"]?.ToString()??"";
+            if(type is "image" or "record" or "video" or "file"&&payload.StartsWith("base64://",StringComparison.Ordinal)){
+                var size=Convert.FromBase64String(payload[9..]).Length;
+                if(size is <1 or >QPet.Integration.CooperationMedia.MaxBytes||(total+=size)>QPet.Integration.CooperationMedia.MaxTotalBytes)return new(false,null,"failed");
+            }
+            if(type!="file"){chain.Add(segment.DeepClone());continue;}
+            if(!payload.StartsWith("base64://",StringComparison.Ordinal))return new(false,null,"failed");
+            Flush();
+            var name=QPet.Integration.CooperationMedia.Name(segment["data"]?["name"]?.GetValue<string>(),"file");
+            actions.Add((dm?"upload_private_file":"upload_group_file",new(){{dm?"user_id":"group_id",target},{"file",payload},{"name",name}},"[file:"+name+"]",name));
+        }
+        Flush();
+        var receipts=new List<QqActionReceipt>();
+        string? lastMessage=null;
+        foreach(var action in actions){
+            var result=await DispatchAsync(dm,action.Args,action.Label,scope,ws,cfg,ct,expectedAccount,action.Action,action.Name,stillAllowed);
+            receipts.AddRange(result.Receipts??[new(action.Action,result.Status,Name:action.Name)]);
+            lastMessage=result.MessageId??lastMessage;
+            if(!result.Sent)return new(false,lastMessage,receipts.Any(r=>r.Confirmed)?"unknown":result.Status,receipts.ToArray());
+        }
+        return new(true,lastMessage,"sent",receipts.ToArray());
     }
 
     internal static bool ValidSegments(JsonArray segments,bool allowFiles=false)
@@ -392,6 +438,7 @@ internal sealed class QqBridge : IAsyncDisposable
                     case "face":if(!int.TryParse(Field("id"),out var face)||face<0||face>100000)return false;break;
                     case "file" when allowFiles:
                     case "image":case "record":case "video":
+                        if(type=="file"&&data["name"] is not null)_=data["name"]!.GetValue<string>();
                         var file=Field("file");
                         if(file.StartsWith("base64://",StringComparison.Ordinal)){
                             var body=file[9..];if(body.Length is <4 or >8000000)return false;
@@ -408,32 +455,38 @@ internal sealed class QqBridge : IAsyncDisposable
         }catch(InvalidOperationException){return false;}
     }
 
-    private async Task<QqSendResult> DispatchAsync(bool dm,Dictionary<string,object> args,string label,string scope,WebSocket ws,SocialSettings cfg,CancellationToken ct,string? expectedAccount=null)
+    private async Task<QqSendResult> DispatchAsync(bool dm,Dictionary<string,object> args,string label,string scope,WebSocket ws,SocialSettings cfg,CancellationToken ct,string? expectedAccount=null,string? action=null,string? fileName=null,Func<bool>? stillAllowed=null)
     {
         if(ct.IsCancellationRequested)return new(false,null,"failed");
         var account=expectedAccount??connectedAccount;
         if(!AccountId(account)||account!=connectedAccount)return new(false,null,"failed");
         var target=Target(scope,cfg,out _);
+        action??=dm?"send_private_msg":"send_group_msg";
+        bool upload=action is "upload_group_file" or "upload_private_file";
+        QqSendResult Unconfirmed(string outcome)=>new(false,null,outcome,[new(action,outcome,Name:fileName)]);
         var ack=new TaskCompletionSource<QqSendResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         string echo;
         lock(gate){
             if(!accepting||ws!=socket)return new(false,null,"failed");
-            echo=Guid.NewGuid().ToString("N");pending[echo]=(scope,label,account,target,dm,ack);
+            echo=Guid.NewGuid().ToString("N");pending[echo]=new(scope,label,account,target,dm,action,fileName,ack);
         }
         bool attempted=false;
         try{
-            var pkt=JsonSerializer.SerializeToUtf8Bytes(new{action=dm?"send_private_msg":"send_group_msg",@params=args,echo});
+            var pkt=JsonSerializer.SerializeToUtf8Bytes(new{action,@params=args,echo});
             await send.WaitAsync(ct);try{
                 var live=settings();var original=Target(scope,cfg,out _);
                 if(!Ready||!ScopeAllowed(live,original,dm)||Target(scope,live,out _)!=original||ws!=socket||ct.IsCancellationRequested||
-                    connectedAccount!=account)return new(false,null,"failed");
+                    connectedAccount!=account||stillAllowed?.Invoke()==false)return Unconfirmed("failed");
                 attempted=true;
                 await ws.SendAsync(pkt.AsMemory(),WebSocketMessageType.Text,true,ct);
             }finally{send.Release();}
-            try{return await ack.Task.WaitAsync(TimeSpan.FromSeconds(6),ct);}
-            catch(TimeoutException){status="发送未获确认";return new(false,null,"unknown");}   // never blindly resend
-        }catch(Exception e)when(e is WebSocketException or OperationCanceledException){return new(false,null,attempted?"unknown":"failed");}
-        finally{if(pending.TryRemove(echo,out var gone))gone.Ack.TrySetResult(new(false,null,attempted?"unknown":"failed"));}
+            try{
+                var result=await ack.Task.WaitAsync(TimeSpan.FromSeconds(upload?60:6),ct);
+                return result.Receipts is null?Unconfirmed(result.Status):result;
+            }
+            catch(TimeoutException){status="发送未获确认";return Unconfirmed("unknown");}   // never blindly resend
+        }catch(Exception e)when(e is WebSocketException or OperationCanceledException){return Unconfirmed(attempted?"unknown":"failed");}
+        finally{if(pending.TryRemove(echo,out var gone))gone.Ack.TrySetResult(Unconfirmed(attempted?"unknown":"failed"));}
     }
 
     public async ValueTask DisposeAsync(){stop.Cancel();Reconnect();try{await runner;}catch(OperationCanceledException){}catch(Exception){status="QQ 网关已停止";}stop.Dispose();send.Dispose();}

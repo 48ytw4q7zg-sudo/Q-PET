@@ -4,15 +4,17 @@
 
 ## 本地打包
 
-在干净的 Git 工作区、仓库根目录执行：
+维护者需要 Git、Python 3.11 或更新版本，以及 Windows 自带的 PowerShell 5.1 或 PowerShell 7。在干净的 Git 工作区、仓库根目录执行：
 
 ~~~powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\tools\New-QPetReleasePackage.ps1 -Version q-pet-suite-2026.11.30
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\New-QPetReleasePackage.ps1 -Version q-pet-suite-2026.11.30
 ~~~
 
-默认输出到仓库同级 Q-PET-release 文件夹。也可指定 OutputDirectory。
+默认输出到仓库同级 `Q-PET-release` 文件夹。也可指定 `-OutputDirectory D:\Q-PET-packages`。输出位置必须在仓库之外；同名产物已存在时脚本拒绝覆盖，应选择新版本或新目录。
 
-脚本核对安装入口和六份 vendor 源码、运行 tools/file-checksums.py、按当前已提交的 Git HEAD 生成 ZIP、在 ZIP 内写入 manifest 和 START-HERE.txt、重新验证压缩包内容，并生成 SHA-256 校验文件和发布说明。它不会打入 .git、.runtime、API Key、QQ 登录状态、数据库或日志。工作区不干净时拒绝打包，避免混合提交版本。
+脚本固定当前提交的完整 SHA，核对安装入口和六份 `vendor` 源码，运行 `tools/file-checksums.py`，再按该 SHA 生成 ZIP。包内的 `RELEASE-MANIFEST.json` 记录版本、源提交和安装方式；`START-HERE.txt` 给出安装入口。`tools/suite/release_package.py` 随后逐文件验证 ZIP 中的 `SHA256SUMS.txt`，并核对实际文件集合，拒绝缺失、篡改、重复路径或额外文件。只有通过验证才会生成对外的 SHA-256、manifest 和发布说明。
+
+发行包只包含该提交的源码与两份生成的说明；`.git` 和 `.runtime` 不得进入包。个人 API Key、QQ 登录状态、数据库和日志保存在本地 `.runtime`，不会跟随发行包分发。工作区存在未提交或未跟踪改动时拒绝打包，已忽略的 `.runtime` 不影响打包。
 
 这是完整源码一键安装包，不是离线预编译运行时。用户解压后双击 Install-QPetSuite.cmd，首次安装仍需联网下载/构建受管运行时和组件依赖；随后在统一组件页填写模型 API。QQ 登录为可选步骤。
 
@@ -20,20 +22,27 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\tools\New-QPetReleasePackage.ps1
 
 工作流位于 .github/workflows/release-package.yml。
 
-- Actions → Q-PET Suite release package → Run workflow：执行 Windows Vendor 源码安装验证，生成 ZIP、manifest、SHA-256 和发布说明，作为 30 天 artifact 保存；不创建 Release。
-- 推送新的 q-pet-suite-* 标签：先在 Windows runner 上安装并验证融合源码，再生成发行包并创建新的 GitHub Release。
+- 修改发行脚本、校验器、发行文档或此工作流的 PR：自动验证最终 ZIP 的解压安装，并上传同样的构建产物供下载检查。
+- Actions → Q-PET Suite release package → Run workflow：生成 ZIP，核对 SHA-256，再将这个 ZIP 解压到不含 `.git` 的独立目录；从解压目录执行完整 Vendor 源码安装，验证真实安装产物、LLBot 管理与插件、Git/FFmpeg/ffprobe，以及 Q-PET → MaiBot → AstrBot → MaiBot → Q-PET 桌面协作。QQ 账号和真实模型服务不会在验证中启动。全部通过后，ZIP、manifest、SHA-256 和发布说明作为 30 天 artifact 保存；手动运行不创建 Release。
+- 推送新的 `q-pet-suite-*` 标签：执行相同的最终 ZIP 解压安装验证，通过后才创建新的 GitHub Release 并上传这些产物。工作流使用 `--verify-tag`，不会悄悄创建或改写标签；已有同名 Release 会导致发布失败。
 - 旧版 q-pet-2026.11.29 不会被覆盖、删除或改写。
 
-建议先手动运行工作流并确认源码构建成功，再创建唯一的新标签：
+先确认 PR 的发行包检查通过；合并后手动运行工作流，确认 **目标提交** 的 ZIP 解压安装成功，再在该提交创建唯一的新标签。例如，确认当前工作区已经切换到要发布的提交之后：
 
 ~~~powershell
 git tag q-pet-suite-2026.11.30
 git push origin q-pet-suite-2026.11.30
 ~~~
 
+`RELEASE-MANIFEST.json` 中的 `commit` 应与标签对应的提交一致。新增脚本或合并 PR 本身不会更新现有 Release；只有新版本标签工作流成功后，Releases 页面才会出现新包。
+
+## 回归检查
+
+`tools/tests/test_suite_release_package.py` 覆盖 ZIP 内容校验、文件篡改和遗漏、运行时文件混入、重复及越界路径、版本/提交不匹配。在安装了 PowerShell 的环境中还会建立独立 Git 样例仓库，实际执行打包脚本，验证忽略本地运行时、干净工作区要求、输出目录边界和同名产物保护。这些检查随 `suite.yml` 在 Ubuntu PowerShell 7 和 Windows PowerShell 5.1 中运行。
+
 ## 用户安装
 
-1. 下载 Release 的 Q-PET-Suite-*.zip 并完整解压到可写目录（建议 D:\Q-PET）。
+1. 下载目标 Release 的 `Q-PET-Suite-*.zip` 及同名 `.sha256`。用 `Get-FileHash -Algorithm SHA256` 核对 ZIP 与 `.sha256` 中的值一致，再完整解压到可写目录（建议 `D:\Q-PET`）。
 2. 进入 Q-PET-Suite 文件夹，双击 Install-QPetSuite.cmd。
 3. 等待源码构建、受管运行时和依赖安装完成。
 4. 在 Q-PET 统一组件页填写模型 API 根地址、API Key 和模型 ID。

@@ -198,7 +198,7 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
     }
     internal async Task<OutboxResult> AcceptAstrReplyAsync(JsonObject body, CancellationToken ct)
     {
-        if (body.ContainsKey("status") || body.ContainsKey("qqMessageId")) throw new InvalidDataException("插件不能声明发送成功。");
+        RejectReceiptClaims(body);
         var sessionId = Required(body, "sessionId", 128);
         var scope = AstrScope(sessionId);
         var segments = body["segments"] as JsonArray ?? throw new InvalidDataException("缺少延迟任务消息段。");
@@ -208,7 +208,7 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
     internal async Task<OutboxResult> AcceptReplyAsync(JsonObject body, CancellationToken cancellationToken)
     {
         if (options().DialogueAgent != "maibot") throw new InvalidDataException("当前对话引擎不是 MaiBot。");
-        if (body.ContainsKey("status") || body.ContainsKey("qqMessageId")) throw new InvalidDataException("桥接插件不能声明 QQ 已发送。");
+        RejectReceiptClaims(body);
         var scope = scopes.ForMaiStream(Required(body, "streamId", 128));
         var segments = body["segments"] as JsonArray ?? throw new InvalidDataException("缺少 OneBot 消息段。");
         return await DeliverAsync("mai-" + Required(body, "deliveryId", 128), scope, segments, cancellationToken);
@@ -217,8 +217,8 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
     private async Task<OutboxResult> DeliverAsync(string id, CooperationScope scope, JsonArray segments, CancellationToken cancellationToken)
     {
         RequireAllowed(scope);
-        if (!QPet.Social.QqBridge.ValidSegments(segments, allowFiles: scope.Kind == "desktop"))
-            throw new InvalidDataException(scope.Kind == "desktop" ? "协作消息段无效或过大。" : "QQ 输出包含不支持的消息段或过大的附件；普通文件请在桌面对话下载。");
+        if (!QPet.Social.QqBridge.ValidSegments(segments, allowFiles: true))
+            throw new InvalidDataException("协作消息段无效或附件过大。");
         var result = await outbox.DeliverAsync(id, Hash(scope.Key + "\n" + segments.ToJsonString()), async ct =>
         {
             // Recheck immediately before the side effect, including when this
@@ -235,12 +235,37 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
                 return new("failed", Error: error is InvalidDataException ? error.Message : "媒体准备失败，尚未发送到目标会话。");
             }
             var receipt = await send(scope, normalized, ct);
-            if (scope.Kind != "desktop" && receipt.Status == "sent" && receipt.QqMessageId is null)
-                return new("uncertain", Error: "OneBot 未返回实际 QQ 消息 ID。");
+            if (scope.Kind != "desktop" && receipt.Status == "sent" && !ConfirmedDelivery(scope, normalized, receipt))
+                return receipt with { Status = "uncertain", Error = "OneBot 未返回完整且匹配的消息或文件回执；不会自动重发。" };
             return receipt;
         }, cancellationToken);
         UpdateNotice(result.Error ?? "协作消息：" + result.Status);
         return result;
+    }
+
+    private static void RejectReceiptClaims(JsonObject body)
+    {
+        if (body.Any(field => field.Key is "status" or "qqMessageId" or "fileId" or "qqFileId" or "receipt" or "receipts"))
+            throw new InvalidDataException("插件不能声明发送成功或提供 QQ 回执。");
+    }
+
+    private static bool ConfirmedDelivery(CooperationScope scope, JsonArray segments, OutboxResult result)
+    {
+        if (result.Receipts is not { Count: > 0 } receipts)
+            return !segments.Any(s => s?["type"]?.ToString() == "file") && result.QqMessageId is not null and not 0;
+        var message = scope.Kind == "private" ? "send_private_msg" : "send_group_msg";
+        var file = scope.Kind == "private" ? "upload_private_file" : "upload_group_file";
+        var expected = new List<string>();
+        bool pendingMessage = false;
+        foreach (var segment in segments)
+        {
+            if (segment?["type"]?.ToString() != "file") { pendingMessage = true; continue; }
+            if (pendingMessage) expected.Add(message);
+            pendingMessage = false;
+            expected.Add(file);
+        }
+        if (pendingMessage) expected.Add(message);
+        return receipts.Count == expected.Count && receipts.Zip(expected).All(pair => pair.First.Action == pair.Second && pair.First.Confirmed);
     }
 
     internal async Task<AstrBotToolResult> RunAstrToolAsync(JsonObject body, CancellationToken cancellationToken)

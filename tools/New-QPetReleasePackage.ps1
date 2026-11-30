@@ -9,34 +9,38 @@ if ($LASTEXITCODE -ne 0 -or [IO.Path]::GetFullPath($repoRoot) -ne [IO.Path]::Get
 $dirty=@(& git -C $root status --porcelain)
 if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect Git status.' }
 if ($dirty.Count) { throw 'Release packaging requires a clean working tree. Commit source changes first; ignored .runtime data is excluded.' }
-$required=@('Install-QPetSuite.cmd','Start-QPetSuite.cmd','tools/Install-QPetSuite.ps1','tools/Start-QPetSuite.ps1','tools/Stop-QPetSuite.ps1','tools/suite/source_build.py','deploy/components.lock.json','vendor/llbot-core','vendor/llbot-ntqq','vendor/llbot-onebot11','vendor/astrbot','vendor/maibot','vendor/maibot-onebot')
+$required=@('Install-QPetSuite.cmd','Start-QPetSuite.cmd','tools/Install-QPetSuite.ps1','tools/Start-QPetSuite.ps1','tools/Stop-QPetSuite.ps1','tools/suite/source_build.py','tools/suite/release_package.py','deploy/components.lock.json','vendor/llbot-core','vendor/llbot-ntqq','vendor/llbot-onebot11','vendor/astrbot','vendor/maibot','vendor/maibot-onebot')
 foreach($item in $required){if(!(Test-Path -LiteralPath (Join-Path $root $item))){throw "Required integrated source is missing: $item"}}
 $py=Get-Command python -ErrorAction SilentlyContinue
 if(!$py){$py=Get-Command py -ErrorAction SilentlyContinue}
-if(!$py){throw 'Python 3 is required to verify SHA256SUMS.txt.'}
-if($py.Name -eq 'py.exe' -or $py.Name -eq 'py'){& $py.Source -3 (Join-Path $root 'tools/file-checksums.py')}else{& $py.Source (Join-Path $root 'tools/file-checksums.py')}
-if($LASTEXITCODE -ne 0){throw 'Source checksum verification failed.'}
-$commit=(& git -C $root rev-parse HEAD).Trim()
+if(!$py){throw 'Python 3.11 or newer is required to verify the package.'}
+function Invoke-ReleasePython {
+ param([string[]]$Arguments)
+ if($py.Name -eq 'py.exe' -or $py.Name -eq 'py'){& $py.Source -3 @Arguments}else{& $py.Source @Arguments}
+ if($LASTEXITCODE -ne 0){throw 'Release verification failed.'}
+}
+$commit=(& git -C $root rev-parse --verify 'HEAD^{commit}').Trim()
 if($LASTEXITCODE -ne 0){throw 'Unable to resolve source commit.'}
+Invoke-ReleasePython -Arguments @((Join-Path $root 'tools/file-checksums.py'))
 $branch=(& git -C $root branch --show-current).Trim()
 if([string]::IsNullOrWhiteSpace($Version)){$Version='q-pet-suite-'+(Get-Date -Format 'yyyy.MM.dd')+'-'+$commit.Substring(0,7)}
 if($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'){throw 'Invalid version string.'}
 if([string]::IsNullOrWhiteSpace($OutputDirectory)){if($env:RUNNER_TEMP){$OutputDirectory=Join-Path $env:RUNNER_TEMP 'qpet-release'}else{$OutputDirectory=Join-Path (Split-Path -Parent $root) 'Q-PET-release'}}
 $out=[IO.Path]::GetFullPath($OutputDirectory)
-if($out.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'OutputDirectory must be outside the repository.'}
+if($out.TrimEnd([IO.Path]::DirectorySeparatorChar,[IO.Path]::AltDirectorySeparatorChar) -eq $root -or $out.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'OutputDirectory must be outside the repository.'}
 New-Item -ItemType Directory -Force -Path $out|Out-Null
 $base="Q-PET-Suite-$Version-Windows-x64"
 $archive=Join-Path $out "$base.zip"
 $manifestPath=Join-Path $out "$base.manifest.json"
 $checksumPath=Join-Path $out "$base.sha256"
 $notesPath=Join-Path $out "$base-RELEASE-NOTES.md"
-Remove-Item -LiteralPath $archive,$manifestPath,$checksumPath,$notesPath -Force -ErrorAction SilentlyContinue
-& git -C $root archive --format=zip --prefix='Q-PET-Suite/' HEAD "--output=$archive"
+foreach($path in @($archive,$manifestPath,$checksumPath,$notesPath)){if(Test-Path -LiteralPath $path){throw "Package output already exists; use a new version or output directory: $path"}}
+& git -C $root archive --format=zip --prefix='Q-PET-Suite/' $commit "--output=$archive"
 if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $archive -PathType Leaf)){throw 'git archive failed.'}
-$manifest=[ordered]@{product='Q-PET Suite';version=$Version;target='Windows x64';packageType='Integrated source installer';sourceMode='Vendor';commit=$commit;branch=$branch;createdUtc=[DateTime]::UtcNow.ToString('o');components=@('Q-PET','LLBot','AstrBot','MaiBot');vendoredSources=@('llbot-core','llbot-ntqq','llbot-onebot11','astrbot','maibot','maibot-onebot');firstRun='Extract the ZIP and run Install-QPetSuite.cmd. The installer builds the vendored sources and prepares private runtimes.';credentials='No API keys, QQ login state, databases, logs, or local runtime state are included.'}
+$manifest=[ordered]@{schemaVersion=1;product='Q-PET Suite';version=$Version;target='Windows x64';packageType='Integrated source installer';sourceMode='Vendor';commit=$commit;branch=$branch;createdUtc=[DateTime]::UtcNow.ToString('o');components=@('Q-PET','LLBot','AstrBot','MaiBot');vendoredSources=@('llbot-core','llbot-ntqq','llbot-onebot11','astrbot','maibot','maibot-onebot');firstRun='Extract the ZIP and run Install-QPetSuite.cmd. The installer builds the vendored sources and prepares private runtimes.';credentials='No API keys, QQ login state, databases, logs, or local runtime state are included.'}
 $manifestJson=$manifest|ConvertTo-Json -Depth 8
 $startHere=@'
-Q-PET Suite — Windows x64
+Q-PET Suite - Windows x64
 
 1. Extract this complete ZIP to a writable folder (for example D:\Q-PET).
 2. Open Q-PET-Suite and double-click Install-QPetSuite.cmd.
@@ -72,13 +76,8 @@ try{
   try{$writer=[IO.StreamWriter]::new($stream,$utf8);try{$writer.Write($pair.Content)}finally{$writer.Dispose()}}finally{$stream.Dispose()}
  }
 }finally{$zip.Dispose()}
-$check=[IO.Compression.ZipFile]::OpenRead($archive)
-try{
- $names=@($check.Entries|ForEach-Object{$_.FullName})
- foreach($name in @('Q-PET-Suite/Install-QPetSuite.cmd','Q-PET-Suite/Start-QPetSuite.cmd','Q-PET-Suite/INSTALL-WINDOWS.md','Q-PET-Suite/RELEASE-MANIFEST.json','Q-PET-Suite/START-HERE.txt')){if($names -notcontains $name){throw "Missing package entry: $name"}}
- foreach($name in @('astrbot','llbot-core','llbot-ntqq','llbot-onebot11','maibot','maibot-onebot')){if(!($names|Where-Object{$_ -like "Q-PET-Suite/vendor/$name/*"}|Select-Object -First 1)){throw "Missing vendor source: $name"}}
- if($names|Where-Object{$_ -match '^Q-PET-Suite/(\.git|\.runtime)(/|$)'}){throw 'Private Git/runtime data must not be packaged.'}
-}finally{$check.Dispose()}
+try{Invoke-ReleasePython -Arguments @((Join-Path $root 'tools/suite/release_package.py'),$archive,'--commit',$commit,'--version',$Version)}
+catch{Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue;throw}
 $manifestJson|Set-Content -LiteralPath $manifestPath -Encoding UTF8
 $notes|Set-Content -LiteralPath $notesPath -Encoding UTF8
 $hash=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
