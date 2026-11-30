@@ -151,6 +151,14 @@ class ApiErrorDiagnosticsTests(unittest.TestCase):
             opened.assert_called_once()
         return result, stream.tell()
 
+    def test_actions_pr_restriction_is_explicit_without_reflecting_response(self):
+        for code in (403, 422):
+            result, _ = self.failed_request(json.dumps({
+                "message": "GitHub Actions is not permitted to create or approve pull requests. " + self.token
+            }).encode(), code=code)
+            self.assertIn("actions-pr-creation-disabled", result)
+            self.assertNotIn(self.token, result)
+
     def test_workflow_permission_denial_has_only_fixed_reason_and_validated_headers(self):
         headers = {"X-Accepted-GitHub-Permissions": "contents=write; workflows=write",
                    "X-GitHub-Request-Id": "ABCD:123:456:789:ABCDEF12",
@@ -351,6 +359,49 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.api.report["stage"]["status"], "testing")
         self.assertEqual(self.run_git("rev-parse", "main"), self.base)
         subprocess.run([os.sys.executable, str(self.worktree / "tools/file-checksums.py")], capture_output=True, check=True)
+
+    def test_lost_pr_acknowledgement_adopts_only_the_unique_exact_candidate(self):
+        for mismatch in ("wrong-tree", "wrong-branch", "ambiguous", "base-moved", None):
+            with self.subTest(mismatch=mismatch):
+                # Rebuild the real local candidate for each scenario.
+                workflow.git(self.worktree, "reset", "--soft", self.base)
+                workflow.save_report(self.report_path, copy.deepcopy(self.report))
+                real_request = self.api.request
+                uncertain = workflow.GitHubRequestError("GitHub API did not confirm POST /pulls.", uncertain=True)
+                def recover(method, path, body=None, **kwargs):
+                    self.api.calls.append((method, path, body))
+                    if (method, path) == ("POST", "/pulls"):
+                        raise uncertain
+                    saved = workflow.load_report(self.report_path)["stage"]
+                    if method == "GET" and path.startswith("/pulls?"):
+                        self.assertIn("state=open", path)
+                        self.assertIn("head=48ytw4q7zg-sudo%3Aautomation%2F", path)
+                        self.assertIn("base=main", path)
+                        pr = {"number": 432, "html_url": "https://untrusted.invalid/",
+                              "state": "open", "draft": False, "body": workflow.MARKER,
+                              "base": {"ref": "main", "sha": self.base, "repo": {"full_name": self.api.repository}},
+                              "head": {"ref": self.branch if mismatch != "wrong-branch" else "automation/upstream-other",
+                                       "sha": saved["candidateCommit"], "repo": {"full_name": self.api.repository}}}
+                        return [pr, pr] if mismatch == "ambiguous" else [pr]
+                    if method == "GET" and path == "/git/ref/heads/main" and "candidateCommit" in saved:
+                        return {"object": {"sha": ("f" * 40 if mismatch == "base-moved" else self.base)}}
+                    if method == "GET" and path == "/git/commits/" + saved.get("candidateCommit", ""):
+                        return {"tree": {"sha": ("e" * 40 if mismatch == "wrong-tree" else saved["candidateTree"])}}
+                    self.api.calls.pop()
+                    return real_request(method, path, body, **kwargs)
+                before = len(self.api.calls)
+                with patch.object(self.api, "request", side_effect=recover):
+                    if mismatch:
+                        with self.assertRaises(workflow.GitHubRequestError) as caught:
+                            self.publish()
+                        self.assertIs(caught.exception, uncertain)
+                        self.assertEqual(self.api.report["stage"]["status"], "failed")
+                        self.assertFalse((self.directory / "outputs").exists())
+                    else:
+                        self.publish()
+                        self.assertEqual(self.api.report["stage"]["status"], "testing")
+                        self.assertEqual(self.api.report["stage"]["prUrl"], "https://github.com/" + self.api.repository + "/pull/432")
+                self.assertEqual(sum(call[:2] == ("POST", "/pulls") for call in self.api.calls[before:]), 1)
 
     def test_rejected_pr_creation_persists_the_exact_candidate_and_failure_report(self):
         denied = workflow.WorkflowError("GitHub API returned HTTP 403 for POST /pulls.")
