@@ -103,10 +103,13 @@ class PackageScriptTests(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
-        for name in ("tools/New-QPetReleasePackage.ps1", "tools/file-checksums.py", "tools/suite/release_package.py"):
+        for name in (".gitattributes", "tools/New-QPetReleasePackage.ps1", "tools/file-checksums.py", "tools/suite/release_package.py"):
             shutil.copyfile(REPOSITORY / name, self.root / name)
         (self.root / ".gitignore").write_text(".runtime/\n")
         self.git("init", "--quiet")
+        # Exercise the Windows Git default with the same byte-preserving
+        # attributes as the actual release repository.
+        self.git("config", "core.autocrlf", "true")
         self.git("add", ".")
         subprocess.run([sys.executable, str(self.root / "tools/file-checksums.py"), "--write"], check=True,
                        capture_output=True)
