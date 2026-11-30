@@ -13,8 +13,10 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import traceback
 from types import SimpleNamespace
 import unittest
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from unittest.mock import patch
@@ -133,6 +135,100 @@ class MergeGateTests(unittest.TestCase):
         self.assertNotIn("secrets: inherit", text)
 
 
+class ApiErrorDiagnosticsTests(unittest.TestCase):
+    token = "github_pat_FAKE_PRIVATE_FIXTURE_DO_NOT_PRINT"
+
+    def failed_request(self, body, headers=None, *, code=403, missing=False):
+        stream = io.BytesIO(body)
+        error = HTTPError("https://api.github.com/private?token=" + self.token,
+                          code, "untrusted error text " + self.token, headers or {}, stream)
+        api = workflow.GitHub("48ytw4q7zg-sudo/Q-PET", self.token)
+        with patch.object(api.opener, "open", side_effect=error) as opened:
+            if missing:
+                result = api.request("GET", "/git/ref/notes/qpet-upstream-status", missing=True)
+            else:
+                with self.assertRaises(workflow.WorkflowError) as caught:
+                    api.request("PATCH", "/git/refs/notes/qpet-upstream-status?secret=" + self.token)
+                result = str(caught.exception)
+            opened.assert_called_once()
+        return result, stream.tell()
+
+    def test_actions_pr_restriction_is_explicit_without_reflecting_response(self):
+        for code in (403, 422):
+            result, _ = self.failed_request(json.dumps({
+                "message": "GitHub Actions is not permitted to create or approve pull requests. " + self.token
+            }).encode(), code=code)
+            self.assertIn("actions-pr-creation-disabled", result)
+            self.assertNotIn(self.token, result)
+
+    def test_workflow_permission_denial_has_only_fixed_reason_and_validated_headers(self):
+        headers = {"X-Accepted-GitHub-Permissions": "contents=write; workflows=write",
+                   "X-GitHub-Request-Id": "ABCD:123:456:789:ABCDEF12",
+                   "Retry-After": "60", "X-RateLimit-Remaining": "4999", "X-RateLimit-Reset": "1796040000"}
+        for scope in ("`workflows` permission", "`workflow` scope"):
+            with self.subTest(scope=scope):
+                body = json.dumps({"message": "Refusing to allow a GitHub App to create or update workflow "
+                    "`.github/workflows/private.yml` without " + scope,
+                    "documentation_url": "https://untrusted.invalid/" + self.token}).encode()
+                message, _ = self.failed_request(body, headers)
+                details = json.loads(message.split(" Diagnostics: ", 1)[1])
+                self.assertEqual(details, {"reason": "workflow-write-restricted", **headers})
+                self.assertNotIn(self.token, message)
+                self.assertNotIn("private.yml", message)
+                self.assertNotIn("untrusted.invalid", message)
+
+    def test_malicious_response_text_and_headers_cannot_disclose_tokens(self):
+        headers = {"X-Accepted-GitHub-Permissions": "contents=write; " + self.token + "=write",
+                   "X-GitHub-Request-Id": self.token, "Retry-After": "1\n" + self.token,
+                   "X-RateLimit-Remaining": "0" + self.token, "X-RateLimit-Reset": self.token,
+                   "Authorization": "Bearer " + self.token, "Location": "https://untrusted.invalid/" + self.token}
+        body = json.dumps({"message": "Forbidden: " + self.token,
+                           "errors": [{"message": self.token}], "documentation_url": self.token}).encode()
+        for permission in (headers["X-Accepted-GitHub-Permissions"], "contents=write\r\n" + self.token,
+                           "contents=write;" * 30):
+            with self.subTest(permission=permission):
+                selected = {**headers, "X-Accepted-GitHub-Permissions": permission}
+                message, _ = self.failed_request(body, selected)
+                self.assertEqual(json.loads(message.split(" Diagnostics: ", 1)[1]), {"reason": "unknown"})
+                self.assertNotIn(self.token, message)
+                self.assertNotIn("untrusted.invalid", message)
+                self.assertNotIn("Authorization", message)
+                self.assertNotIn("\n", message)
+
+    def test_oversized_and_non_json_error_bodies_remain_unknown_and_bounded(self):
+        prefix = json.dumps({"message": "Refusing to allow an app to create workflow without workflows permission"}).encode()
+        for body in (prefix + b" " * (16 * 1024), b"not JSON " + self.token.encode(), b"\xff\xfe"):
+            with self.subTest(size=len(body)):
+                message, consumed = self.failed_request(body)
+                self.assertEqual(json.loads(message.split(" Diagnostics: ", 1)[1]), {"reason": "unknown"})
+                self.assertLessEqual(consumed, 16 * 1024)
+                self.assertNotIn(self.token, message)
+
+    def test_missing_404_still_returns_none_without_reading_the_error_body(self):
+        value, consumed = self.failed_request(self.token.encode(), code=404, missing=True)
+        self.assertIsNone(value)
+        self.assertEqual(consumed, 0)
+
+
+    def test_interrupted_error_body_cannot_expose_the_original_http_error(self):
+        secret = self.token
+        class InterruptedBody(io.BytesIO):
+            def read(self, *_args):
+                raise IncompleteRead(secret.encode(), 100)
+        error = HTTPError("https://untrusted.invalid/" + secret, 403,
+                          "untrusted original reason " + secret, {}, InterruptedBody())
+        api = workflow.GitHub("48ytw4q7zg-sudo/Q-PET", secret)
+        with patch.object(api.opener, "open", side_effect=error) as opened, \
+                self.assertRaises(workflow.WorkflowError) as caught:
+            api.request("PATCH", "/git/refs/notes/qpet-upstream-status")
+        opened.assert_called_once()
+        self.assertEqual(json.loads(str(caught.exception).split(" Diagnostics: ", 1)[1]), {"reason": "unknown"})
+        rendered = "".join(traceback.format_exception(caught.exception))
+        self.assertNotIn(secret, rendered)
+        self.assertNotIn("untrusted original reason", rendered)
+        self.assertNotIn("IncompleteRead", rendered)
+
+
 class FakeGitHub:
     def __init__(self, base):
         self.repository = "48ytw4q7zg-sudo/Q-PET"
@@ -141,7 +237,13 @@ class FakeGitHub:
         self.calls = []
         self.report = None
         self.ref = None
-        self.blobs, self.trees, self.commits = {}, {}, {}
+        main_blob = hashlib.sha1(b"trusted main contents\n").hexdigest()
+        self.blobs = {main_blob: "trusted main contents\n"}
+        main_entries = [{"path": "source.txt", "mode": "100644", "type": "blob", "sha": main_blob},
+                        {"path": ".github/workflows/suite.yml", "mode": "100644", "type": "blob", "sha": main_blob}]
+        self.main_tree = hashlib.sha1(json.dumps(main_entries).encode()).hexdigest()
+        self.trees = {self.main_tree: main_entries}
+        self.commits = {base: {"sha": base, "tree": {"sha": self.main_tree}, "parents": []}}
 
     def reference(self):
         return {"ref": workflow.STATUS_REF, "object": {"type": "commit", "sha": self.ref}} if self.ref else None
@@ -149,7 +251,7 @@ class FakeGitHub:
     def request(self, method, path, body=None, **_kwargs):
         self.calls.append((method, path, body))
         if method == "GET" and path == "/git/ref/heads/main":
-            return {"object": {"sha": self.base}}
+            return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": self.base}}
         if path == "/git/ref/heads/automation/upstream-status":
             return None
         if path == "/git/ref/notes/qpet-upstream-status":
@@ -176,14 +278,16 @@ class FakeGitHub:
                 raise AssertionError((method, path, body))
             self.ref = body["sha"]
             tree = self.trees[self.commits[self.ref]["tree"]["sha"]]
-            self.report = json.loads(self.blobs[tree[0]["sha"]])
+            entry = next(item for item in tree if item["path"] == workflow.STATUS_PATH)
+            self.report = json.loads(self.blobs[entry["sha"]])
             return self.reference()
         if method == "PATCH" and path == "/git/refs/notes/qpet-upstream-status":
             if body.get("force") is not False or self.commits[body["sha"]]["parents"] != [{"sha": self.ref}]:
                 raise workflow.WorkflowError("Report reference refused a non-fast-forward update.")
             self.ref = body["sha"]
             tree = self.trees[self.commits[self.ref]["tree"]["sha"]]
-            self.report = json.loads(self.blobs[tree[0]["sha"]])
+            entry = next(item for item in tree if item["path"] == workflow.STATUS_PATH)
+            self.report = json.loads(self.blobs[entry["sha"]])
             return self.reference()
         if path.startswith("/contents/third_party/upstream-status.json"):
             if method == "GET":
@@ -196,6 +300,64 @@ class FakeGitHub:
 
 
 class ReportTreeIdentityTests(unittest.TestCase):
+    def test_report_cannot_select_a_different_source_branch(self):
+        api = FakeGitHub("b" * 40)
+        with self.assertRaisesRegex(workflow.WorkflowError, "fixed main branch"):
+            workflow.publish_report(api, {"defaultBranch": "untrusted"}, {"schemaVersion": 1, "lastAttempt": {"status": "ok"}})
+        self.assertEqual(api.calls, [])
+
+    def test_invalid_main_reference_or_tree_stops_before_any_report_write(self):
+        report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
+        base = "b" * 40
+        cases = [("/git/ref/heads/main", value) for value in (
+            None, [], {"ref": "refs/heads/main", "object": None}, {"ref": "refs/heads/main", "object": []},
+            {"ref": "refs/heads/other", "object": {"type": "commit", "sha": base}},
+            {"ref": "refs/heads/main", "object": {"type": "blob", "sha": base}},
+            {"ref": "refs/heads/main", "object": {"type": "commit", "sha": 123}})]
+        cases += [("/git/commits/" + base, value) for value in (
+            None, [], {"sha": "f" * 40, "tree": {"sha": "a" * 40}}, {"sha": base, "tree": None},
+            {"sha": base, "tree": {"sha": None}}, {"sha": base, "tree": {"sha": "invalid"}})]
+        for endpoint, replacement in cases:
+            with self.subTest(endpoint=endpoint, replacement=replacement):
+                api = FakeGitHub(base)
+                actual = api.request
+                def broken_main(method, path, body=None, **kwargs):
+                    if (method, path) == ("GET", endpoint):
+                        api.calls.append((method, path, body))
+                        return replacement
+                    return actual(method, path, body, **kwargs)
+                with patch.object(api, "request", side_effect=broken_main), \
+                        self.assertRaisesRegex(workflow.WorkflowError, "invalid .* identity"):
+                    workflow.publish_report(api, {}, report)
+                self.assertIsNone(api.ref)
+                self.assertFalse(any(method != "GET" for method, _path, _body in api.calls))
+
+    def test_main_change_or_invalid_identity_before_ref_write_keeps_previous_notes(self):
+        report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
+        for changed in (True, False):
+            with self.subTest(changed=changed):
+                api = FakeGitHub("b" * 40)
+                original = workflow.publish_report(api, {}, report)
+                api.calls.clear()
+                actual, reads = api.request, 0
+                def raced_main(method, path, body=None, **kwargs):
+                    nonlocal reads
+                    if (method, path) == ("GET", "/git/ref/heads/main"):
+                        reads += 1
+                        if reads == 2:
+                            if changed:
+                                api.base = "e" * 40
+                            else:
+                                api.calls.append((method, path, body))
+                                return {"ref": "refs/heads/main", "object": None}
+                    return actual(method, path, body, **kwargs)
+                with patch.object(api, "request", side_effect=raced_main), self.assertRaises(workflow.WorkflowError):
+                    workflow.publish_report(api, {}, report)
+                self.assertEqual(api.ref, original)
+                self.assertEqual(reads, 2)
+                self.assertFalse(any(method in {"POST", "PATCH"} and path.startswith("/git/refs")
+                                     for method, path, _body in api.calls))
+
     def test_invalid_parent_identity_stops_before_any_report_or_reference_write(self):
         report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
         for replacement in (None, {"sha": "f" * 40, "tree": {"sha": "a" * 40}},
@@ -284,6 +446,55 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.api.report["stage"]["status"], "testing")
         self.assertEqual(self.run_git("rev-parse", "main"), self.base)
         subprocess.run([os.sys.executable, str(self.worktree / "tools/file-checksums.py")], capture_output=True, check=True)
+
+    def test_lost_pr_acknowledgement_adopts_only_the_unique_exact_candidate(self):
+        for mismatch in ("wrong-tree", "wrong-branch", "ambiguous", "base-moved", None):
+            with self.subTest(mismatch=mismatch):
+                # Rebuild the real local candidate for each scenario.
+                workflow.git(self.worktree, "reset", "--soft", self.base)
+                workflow.save_report(self.report_path, copy.deepcopy(self.report))
+                self.api.base = self.base
+                real_request = self.api.request
+                uncertain = workflow.GitHubRequestError("GitHub API did not confirm POST /pulls.", uncertain=True)
+                def recover(method, path, body=None, **kwargs):
+                    self.api.calls.append((method, path, body))
+                    if (method, path) == ("POST", "/pulls"):
+                        raise uncertain
+                    saved = workflow.load_report(self.report_path)["stage"]
+                    if method == "GET" and path.startswith("/pulls?"):
+                        self.assertIn("state=open", path)
+                        self.assertIn("head=48ytw4q7zg-sudo%3Aautomation%2F", path)
+                        self.assertIn("base=main", path)
+                        pr = {"number": 432, "html_url": "https://untrusted.invalid/",
+                              "state": "open", "draft": False, "body": workflow.MARKER,
+                              "base": {"ref": "main", "sha": self.base, "repo": {"full_name": self.api.repository}},
+                              "head": {"ref": self.branch if mismatch != "wrong-branch" else "automation/upstream-other",
+                                       "sha": saved["candidateCommit"], "repo": {"full_name": self.api.repository}}}
+                        if mismatch == "base-moved":
+                            # Advance the simulated main with a complete commit
+                            # identity so the failure report can still publish
+                            # from its trusted current tree after recovery stops.
+                            self.api.base = "f" * 40
+                            self.api.commits[self.api.base] = {"sha": self.api.base,
+                                "tree": {"sha": self.api.main_tree}, "parents": [{"sha": self.base}]}
+                        return [pr, pr] if mismatch == "ambiguous" else [pr]
+                    if method == "GET" and path == "/git/commits/" + saved.get("candidateCommit", ""):
+                        return {"tree": {"sha": ("e" * 40 if mismatch == "wrong-tree" else saved["candidateTree"])}}
+                    self.api.calls.pop()
+                    return real_request(method, path, body, **kwargs)
+                before = len(self.api.calls)
+                with patch.object(self.api, "request", side_effect=recover):
+                    if mismatch:
+                        with self.assertRaises(workflow.GitHubRequestError) as caught:
+                            self.publish()
+                        self.assertIs(caught.exception, uncertain)
+                        self.assertEqual(self.api.report["stage"]["status"], "failed")
+                        self.assertFalse((self.directory / "outputs").exists())
+                    else:
+                        self.publish()
+                        self.assertEqual(self.api.report["stage"]["status"], "testing")
+                        self.assertEqual(self.api.report["stage"]["prUrl"], "https://github.com/" + self.api.repository + "/pull/432")
+                self.assertEqual(sum(call[:2] == ("POST", "/pulls") for call in self.api.calls[before:]), 1)
 
     def test_rejected_pr_creation_persists_the_exact_candidate_and_failure_report(self):
         denied = workflow.WorkflowError("GitHub API returned HTTP 403 for POST /pulls.")
