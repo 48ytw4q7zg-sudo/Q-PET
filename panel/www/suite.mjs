@@ -87,10 +87,18 @@ export function upstreamMainDescription(value) {
   return `${label} ${sha}：此提交的 CI 未通过（${run.conclusion || '结果未知'}）。`;
 }
 
+export function upstreamMainLink(value) {
+  if (!/^[a-f0-9]{40}$/i.test(value?.mainCommit || '') || value?.mainCheck?.commit !== value.mainCommit) return null;
+  const url = safeUpstreamLink(value.mainCheck.url);
+  return url ? { label: value.mainValidationSource === 'upstream-integration' ? '当前 main 的上游整套验证' : '当前 main 的 CI', url } : null;
+}
+
 export function cooperationReceiptDescription(task) {
-  const parts = task.messageId ? [`消息回执 ${task.messageId}`] : [];
-  const files = (Array.isArray(task.receipts) ? task.receipts : []).filter(receipt => receipt.kind === 'file' && receipt.fileId);
-  if (files.length) parts.push(`${files.length} 个文件已有实际回执`);
+  const confirmed = (Array.isArray(task.receipts) ? task.receipts : []).filter(receipt => receipt.status === 'sent');
+  const parts = confirmed.map(receipt =>
+    ['upload_group_file', 'upload_private_file'].includes(receipt.action) && receipt.fileId ? `文件 ${receipt.name || '附件'}：${receipt.fileId}`
+      : ['send_group_msg', 'send_private_msg'].includes(receipt.action) && receipt.messageId ? `消息回执 ${receipt.messageId}` : '').filter(Boolean);
+  if (!parts.length && task.messageId) parts.push(`消息回执 ${task.messageId}`);
   if (Number.isInteger(task.completedActions) && Number.isInteger(task.totalActions) && task.totalActions > 0 &&
       task.completedActions >= 0 && task.completedActions <= task.totalActions) parts.push(`交付进度 ${task.completedActions}/${task.totalActions}`);
   return parts.length ? ' · ' + parts.join(' · ') : '';
@@ -347,8 +355,9 @@ export function initSuite() {
     mount.querySelector('#suite-upstream-report').textContent = !report ? '尚无仓库检查报告。'
       : report.source !== 'automation-status-branch' ? '当前报告来自安装或 main 基线；尚未读取到自动维护分支的运行报告，不能据此认定周检已成功。'
       : `仓库最新检查：${({ ok: '成功', failed: '失败', blocked: '被兼容性检查阻止', disabled: '策略已停用' })[report.attemptStatus] || '状态未知'} · ${timestamp(report.attemptAt)}${report.successAt ? `。最近成功检查：${timestamp(report.successAt)}` : ''}。${upstreamStageDescription(report)} 候选版本来自报告；它们不代表本机已安装。`;
+    const mainLink = upstreamMainLink(value);
     mount.querySelector('#suite-upstream-links').replaceChildren(link('周检工作流', value.workflowUrl), link('检查报告', value.reportUrl),
-      ...(value.mainCheck?.url ? [link(value.mainValidationSource === 'upstream-integration' ? '当前 main 的上游整套验证' : '当前 main 的 CI', value.mainCheck.url)] : []),
+      ...(mainLink ? [link(mainLink.label, mainLink.url)] : []),
       ...(value.latestTestedUrl && value.latestTestedCommit !== value.mainCommit ? [link(`最近通过 CI 的 ${value.latestTestedCommit.slice(0, 8)}`, value.latestTestedUrl)] : []));
     mount.querySelector('#suite-upstream-components').replaceChildren(...(value.components || []).map(row => {
       const tr = document.createElement('tr');

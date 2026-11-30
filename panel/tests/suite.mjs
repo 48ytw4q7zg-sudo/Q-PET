@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capabilityPatch, personaPatch, capabilityDescription,
-  upstreamDescription, upstreamMainDescription, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription } from '../www/suite.mjs';
+  upstreamDescription, upstreamMainDescription, upstreamMainLink, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription } from '../www/suite.mjs';
 import { socialSettingsPatch } from '../www/social.mjs';
 
 test('group input accepts Chinese separators, preserves IDs as strings and removes exact duplicates', () => {
@@ -156,12 +156,30 @@ test('maintenance links only open actual credential-free GitHub HTTPS pages', ()
     'https://private@github.com/a/b/c', 'https://github.com:444/a/b/c', undefined]) assert.equal(safeUpstreamLink(value), '');
 });
 
+test('current-main links reject an older successful run after main advances and its workflow query fails', () => {
+  const main = 'a'.repeat(40), older = 'b'.repeat(40);
+  const url = 'https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/101';
+  const value = { mainCommit: main, lastAttemptStatus: 'failed', stale: true, mainValidationSource: 'upstream-integration',
+    mainCheck: { commit: older, status: 'completed', conclusion: 'success', url } };
+  assert.equal(upstreamMainLink(value), null);
+  assert.match(upstreamMainDescription(value), /尚未找到此提交/);
+  assert.equal(upstreamMainLink({ ...value, mainCheck: null }), null);
+  const matching = { ...value, mainCheck: { ...value.mainCheck, commit: main } };
+  assert.deepEqual(upstreamMainLink(matching), { label: '当前 main 的上游整套验证', url });
+  assert.deepEqual(upstreamMainLink({ ...matching, mainValidationSource: 'suite-workflow' }), { label: '当前 main 的 CI', url });
+});
+
 test('file deliveries display actual file receipts and partial progress without inventing message IDs', () => {
-  assert.equal(cooperationReceiptDescription({ status: 'sent', messageId: null, receipts: [{ kind: 'file', fileId: 'actual-file-id' }], completedActions: 1, totalActions: 1 }),
-    ' · 1 个文件已有实际回执 · 交付进度 1/1');
-  assert.equal(cooperationReceiptDescription({ status: 'uncertain', messageId: 19, receipts: [{ kind: 'file', fileId: '' }], completedActions: 1, totalActions: 2 }),
+  assert.equal(cooperationReceiptDescription({ status: 'sent', messageId: null, receipts: [{ action: 'upload_group_file', status: 'sent', name: 'report.pdf', fileId: 'actual-file-id' }], completedActions: 1, totalActions: 1 }),
+    ' · 文件 report.pdf：actual-file-id · 交付进度 1/1');
+  assert.equal(cooperationReceiptDescription({ status: 'uncertain', messageId: 19, receipts: [{ action: 'upload_private_file', status: 'unknown', fileId: '' }], completedActions: 1, totalActions: 2 }),
     ' · 消息回执 19 · 交付进度 1/2');
   assert.equal(cooperationReceiptDescription({ status: 'accepted', receipts: [] }), '');
+  assert.equal(cooperationReceiptDescription({ status: 'uncertain', receipts: [
+    { action: 'send_group_msg', status: 'sent', messageId: '20' },
+    { action: 'upload_group_file', status: 'sent', fileId: 'confirmed-prefix' },
+    { action: 'upload_group_file', status: 'unknown', fileId: 'unconfirmed' },
+  ] }), ' · 消息回执 20 · 文件 附件：confirmed-prefix');
 });
 
 test('maintenance distinguishes discovery, validation, protected merge and local installation stages', () => {

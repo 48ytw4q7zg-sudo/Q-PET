@@ -4,12 +4,13 @@ using QPet.Social;
 namespace QPet.Integration;
 
 internal sealed record OutboxResult(string Status, long? QqMessageId = null, string? Error = null,
-    QqDeliveryReceipt[]? Receipts = null, int CompletedActions = 0, int TotalActions = 0)
+    IReadOnlyList<QqActionReceipt>? Receipts = null, int CompletedActions = 0, int TotalActions = 0)
 {
-    public QqDeliveryReceipt[] FileReceipts => Receipts?.Where(r => r.Kind == "file").ToArray() ?? [];
+    public QqActionReceipt[] FileReceipts => Receipts?.Where(r => r.Confirmed &&
+        (r.Action is "upload_group_file" or "upload_private_file")).ToArray() ?? [];
 }
 internal sealed record CooperationTaskStatus(string Type, string TaskId, string Status, DateTimeOffset At, long? MessageId = null, string? Error = null,
-    QqDeliveryReceipt[]? Receipts = null, int CompletedActions = 0, int TotalActions = 0);
+    IReadOnlyList<QqActionReceipt>? Receipts = null, int CompletedActions = 0, int TotalActions = 0);
 
 // Write-ahead persistence prevents callbacks and process restarts from
 // replaying a send whose OneBot acknowledgement may have been lost.
@@ -57,7 +58,12 @@ internal sealed class QqOutbox
         {
             if (!entries.TryGetValue(id, out var current) || current.Result.Status != "sending" ||
                 progress.Status != "sending" || progress.CompletedActions < current.Result.CompletedActions ||
-                progress.CompletedActions > progress.TotalActions || progress.TotalActions is < 1 or > 64)
+                progress.CompletedActions > progress.TotalActions || progress.TotalActions is < 1 or > 64 ||
+                current.Result.TotalActions > 0 && current.Result.TotalActions != progress.TotalActions ||
+                (progress.Receipts?.Count ?? 0) != progress.CompletedActions ||
+                progress.Receipts?.Any(receipt => !receipt.Confirmed) == true ||
+                current.Result.Receipts is { } previous &&
+                    !(progress.Receipts ?? []).Take(previous.Count).SequenceEqual(previous))
                 throw new InvalidOperationException("发送进度无效。");
             entries[id] = current with { Result = progress };
             Save();

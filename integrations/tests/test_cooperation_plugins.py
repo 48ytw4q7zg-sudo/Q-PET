@@ -15,6 +15,7 @@ import ast
 import asyncio
 import base64
 import importlib.util
+import hashlib
 import json
 import socket
 import sys
@@ -65,13 +66,19 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
         self.qpet_calls: list[tuple[str, dict[str, Any]]] = []
         self.route_accepted = True
         self.delivery_status = "sent"
-        self.delivery_message_id = 812345
-        self.file_receipts = []
-        self.host_downloads = []
-        self.host_file_bytes = b"native MaiBot file fixture"
+        self.delivery_message_id: int | None = 812345
+        self.delivery_receipts: list[dict[str, Any]] | None = None
+        self.delivery_progress: dict[str, Any] = {}
+        self.host_bytes = b"Host-owned attachment fixture"
+        self.host_etag = '"' + hashlib.sha256(self.host_bytes).hexdigest() + '"'
+        self.host_redirect = False
+        self.host_chunked = False
+        self.host_requests = 0
+        self.unexpected_requests = 0
         self.qpet_app = web.Application()
         self.qpet_app.router.add_post("/bridge/v1/{operation:.*}", self.qpet)
         self.qpet_app.router.add_get("/api/files/bots/{bot}/transfers/{ticket}", self.host_file)
+        self.qpet_app.router.add_get("/private", self.unexpected_file)
         self.qpet_runner = web.AppRunner(self.qpet_app, access_log=None)
         await self.qpet_runner.setup()
         site = web.TCPSite(self.qpet_runner, "127.0.0.1", 0)
@@ -131,9 +138,9 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
         if path == "streams/bind":
             return web.json_response({"ok": True})
         if path == "deliveries":
-            return web.json_response({"status": self.delivery_status, "qqMessageId": self.delivery_message_id if self.delivery_status == "sent" else None,
-                "fileReceipts": self.file_receipts, "receipts": self.file_receipts,
-                "completedActions": len(self.file_receipts), "totalActions": len(self.file_receipts) + (self.delivery_status != "sent")})
+            return web.json_response({"status": self.delivery_status,
+                "qqMessageId": self.delivery_message_id if self.delivery_status == "sent" else None,
+                "receipts": self.delivery_receipts, **self.delivery_progress})
         if path == "tools/astrbot":
             # Deliberately chunk the JSON: the client must consume the entire
             # bounded response rather than assuming StreamReader.read(n) is full.
@@ -147,11 +154,27 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
         raise AssertionError(path)
 
     async def host_file(self, request: web.Request) -> web.Response:
-        self.assertNotIn("Authorization", request.headers, "Private Q-PET bridge token must not be sent to a file transfer endpoint")
-        self.host_downloads.append(request.path)
-        if request.match_info["ticket"].startswith("r"):
-            raise web.HTTPFound("/private-not-a-file-api")
-        return web.Response(body=self.host_file_bytes, content_type="application/octet-stream")
+        self.assertNotIn("Authorization", request.headers)
+        self.host_requests += 1
+        if self.host_redirect:
+            raise web.HTTPFound("/private")
+        if self.host_chunked:
+            response = web.StreamResponse(headers={"ETag": self.host_etag})
+            await response.prepare(request)
+            await response.write(self.host_bytes)
+            await response.write_eof()
+            return response
+        return web.Response(body=self.host_bytes, headers={"ETag": self.host_etag})
+
+    async def unexpected_file(self, request: web.Request) -> web.Response:
+        self.unexpected_requests += 1
+        return web.Response(body=b"not an attachment")
+
+    def host_file_message(self, **changes: Any) -> dict[str, Any]:
+        data = {"file_ref": "a" * 32, "name": "../report.txt", "size": str(len(self.host_bytes)),
+            "url": f"http://127.0.0.1:{self.config['ports']['maibotWeb']}/api/files/bots/fixture-bot/transfers/" + "t" * 43}
+        data.update(changes)
+        return {"session_id": "actual-host-stream-12001", "message_id": "mai-host-file", "raw_message": [{"type": "file", "data": data}]}
 
     def event(self, **changes: Any) -> dict[str, Any]:
         value = {"protocol": PLUGIN.PROTOCOL, "type": "message", "taskId": "event-123", "messageId": "onebot-123",
@@ -257,6 +280,133 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["success"])
         self.assertNotIn("external_message_id", result)
 
+    async def test_file_components_preserve_bytes_names_and_public_urls(self) -> None:
+        encoded = base64.b64encode(b"ordinary document").decode()
+        raw = [
+            {"type": "file", "data": {"name": r"C:\private\report.txt"}, "binary_data_base64": encoded},
+            {"type": "file", "data": {"name": "../second.csv", "base64": encoded}},
+            {"type": "file", "data": {"name": "third.bin", "file": "base64://" + encoded}},
+            {"type": "fileurl", "data": {"name": "public.pdf", "url": "https://example.com/report.pdf"}},
+            {"type": "fileurl", "data": "https://example.com/report.csv", "name": "last.csv"},
+        ]
+        result = PLUGIN.outgoing_segments(raw)
+        self.assertEqual([item["data"]["name"] for item in result], ["report.txt", "second.csv", "third.bin", "public.pdf", "last.csv"])
+        self.assertTrue(all(item["data"]["file"] == "base64://" + encoded for item in result[:3]))
+        self.assertEqual(result[3]["data"]["file"], "https://example.com/report.pdf")
+
+    async def test_file_components_reject_paths_invalid_payloads_and_limits(self) -> None:
+        for source in (r"C:\private\secret.txt", "../secret.txt", "file:///private.txt", "http://127.0.0.1/private",
+                       "http://10.0.0.1/private", "http://[::1]/private", "http://localhost/private", "https://user:secret@example.com/private"):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                PLUGIN.outgoing_segments([{"type": "file", "data": {"url": source, "name": "report.txt"}}])
+        for encoded in ("", "not base64!", base64.b64encode(bytes(PLUGIN.MAX_MEDIA + 1)).decode()):
+            with self.assertRaises(ValueError):
+                PLUGIN.outgoing_segments([{"type": "file", "binary_data_base64": encoded}])
+        with self.assertRaises(ValueError):
+            PLUGIN.outgoing_segments([
+                {"type": "file", "binary_data_base64": base64.b64encode(bytes(3 * 1024 * 1024)).decode()},
+                {"type": "image", "binary_data_base64": base64.b64encode(bytes(2 * 1024 * 1024 + 1)).decode()},
+            ])
+        with self.assertRaises(ValueError):
+            PLUGIN.outgoing_segments([{"type": "fileurl", "data": "https://example.com/a"}] * 65)
+
+    async def test_gateway_file_receipt_preserves_file_id_without_faking_message_id(self) -> None:
+        self.delivery_message_id = None
+        self.delivery_receipts = [{"action": "upload_group_file", "status": "sent", "fileId": "/real-file-id", "name": "report.txt"}]
+        message = {"session_id": "actual-host-stream-12001", "message_id": "mai-file-only",
+            "raw_message": [{"type": "file", "data": {"name": "report.txt", "base64": base64.b64encode(b"report").decode()}}]}
+        result = await self.plugin.send_qq(message, {"scope": PLUGIN.ROUTE_SCOPE})
+        self.assertTrue(result["success"])
+        self.assertIsNone(result["external_message_id"])
+        self.assertEqual(result["metadata"]["adapter_callbacks"], [])
+        self.assertEqual(result["metadata"]["qpet_receipts"], self.delivery_receipts)
+        self.assertEqual(result["metadata"]["qq_file_receipts"], self.delivery_receipts)
+        body = [body for path, body in self.qpet_calls if path == "deliveries"][-1]
+        self.assertNotIn("receipts", body)
+        self.assertNotIn("qqMessageId", body)
+        self.delivery_receipts = [{"action": "upload_group_file", "status": "sent"}]
+        self.assertFalse((await self.plugin.send_qq(message, {"scope": PLUGIN.ROUTE_SCOPE}))["success"])
+        self.delivery_status = "uncertain"
+        self.assertFalse((await self.plugin.send_qq(message, {"scope": PLUGIN.ROUTE_SCOPE}))["success"])
+
+    async def test_file_partial_delivery_retains_progress_without_a_fake_echo(self) -> None:
+        self.delivery_status = "uncertain"
+        self.delivery_message_id = None
+        confirmed = {"action": "upload_group_file", "status": "sent", "fileId": "confirmed-first-file", "name": "report.txt"}
+        self.delivery_receipts = [confirmed, {"action": "send_group_msg", "status": "unknown"}]
+        self.delivery_progress = {"fileReceipts": [confirmed], "completedActions": 1, "totalActions": 3}
+        result = await self.plugin.send_qq({"session_id": "actual-host-stream-12001", "message_id": "partial-file",
+            "raw_message": [{"type": "file", "data": {"base64": base64.b64encode(b"fixture").decode()}},
+                            {"type": "text", "data": "caption"},
+                            {"type": "file", "data": {"base64": base64.b64encode(b"later").decode()}}]}, {"scope": PLUGIN.ROUTE_SCOPE})
+        self.assertFalse(result["success"])
+        self.assertNotIn("external_message_id", result)
+        self.assertEqual(result["metadata"]["qpet_receipts"], self.delivery_receipts)
+        self.assertEqual(result["metadata"]["qq_file_receipts"], [confirmed])
+        self.assertEqual(result["metadata"]["completed_actions"], 1)
+        self.assertEqual(result["metadata"]["total_actions"], 3)
+        self.assertEqual(len([body for path, body in self.qpet_calls if path == "deliveries"]), 1)
+
+    async def test_qq_success_requires_primary_message_or_action_receipts(self) -> None:
+        self.delivery_message_id = None
+        message = {"session_id": "actual-host-stream-12001", "message_id": "internal-only",
+                   "raw_message": [{"type": "text", "data": "fixture"}]}
+        result = await self.plugin.send_qq(message, {"scope": PLUGIN.ROUTE_SCOPE})
+        self.assertFalse(result["success"])
+        self.assertNotIn("external_message_id", result)
+        # A derived file view must not replace the canonical action evidence.
+        self.delivery_progress = {"fileReceipts": [{"action": "upload_group_file", "status": "sent", "fileId": "orphan"}],
+                                  "completedActions": 1, "totalActions": 1}
+        result = await self.plugin.send_qq(message, {"scope": PLUGIN.ROUTE_SCOPE})
+        self.assertFalse(result["success"])
+        self.assertNotIn("external_message_id", result)
+
+    async def test_host_file_uses_only_current_session_ticket_and_preserves_content(self) -> None:
+        await self.post(self.event())
+        self.host_chunked = True  # The real Host proxy removes Content-Length.
+        self.delivery_message_id = None
+        self.delivery_receipts = [{"action": "upload_group_file", "status": "sent", "fileId": "host-file-id", "name": "report.txt"}]
+        result = await self.plugin.send_qq(self.host_file_message(), {"scope": PLUGIN.ROUTE_SCOPE})
+        self.assertTrue(result["success"], result)
+        self.assertEqual(self.host_requests, 1)
+        body = [body for path, body in self.qpet_calls if path == "deliveries"][-1]
+        self.assertEqual(body["segments"], [{"type": "file", "data": {
+            "name": "report.txt", "file": "base64://" + base64.b64encode(self.host_bytes).decode()}}])
+        self.assertNotIn("transfers", json.dumps(body))
+        self.assertNotIn("file_ref", json.dumps(body))
+
+    async def test_host_file_rejects_unknown_revoked_or_untrusted_transfer_sources(self) -> None:
+        message = self.host_file_message()
+        self.assertFalse((await self.plugin.send_qq(message, {"scope": PLUGIN.ROUTE_SCOPE}))["success"])
+        self.assertEqual(self.host_requests, 0)
+        await self.post(self.event())
+        original = message["raw_message"][0]["data"]["url"]
+        for changes in ({"url": original.replace(f":{self.config['ports']['maibotWeb']}/", ":1/")},
+                        {"url": original.rsplit("/api/", 1)[0] + "/private"},
+                        {"url": original + "?secret=1"}, {"url": original + "#fragment"},
+                        {"url": original.replace("127.0.0.1", "localhost")}, {"file_ref": "../private"},
+                        {"size": PLUGIN.MAX_MEDIA + 1}):
+            result = await self.plugin.send_qq(self.host_file_message(**changes), {"scope": PLUGIN.ROUTE_SCOPE})
+            self.assertFalse(result["success"], changes)
+        self.config["cooperation"]["groups"] = []
+        self.write_config()
+        self.assertFalse((await self.plugin.send_qq(message, {"scope": PLUGIN.ROUTE_SCOPE}))["success"])
+        self.assertEqual(self.host_requests, 0)
+        self.assertFalse(any(path == "deliveries" for path, _ in self.qpet_calls))
+
+    async def test_host_file_rejects_redirect_size_and_checksum_changes(self) -> None:
+        await self.post(self.event())
+        self.host_redirect = True
+        self.assertFalse((await self.plugin.send_qq(self.host_file_message(), {"scope": PLUGIN.ROUTE_SCOPE}))["success"])
+        self.assertEqual(self.unexpected_requests, 0)
+        self.host_redirect = False
+        self.host_chunked = True
+        for changes in ({"size": len(self.host_bytes) - 1}, {"size": len(self.host_bytes) + 1}, {"sha256": "0" * 64}):
+            self.assertFalse((await self.plugin.send_qq(self.host_file_message(**changes), {"scope": PLUGIN.ROUTE_SCOPE}))["success"])
+        self.host_etag = '"' + "0" * 64 + '"'
+        self.assertFalse((await self.plugin.send_qq(self.host_file_message(), {"scope": PLUGIN.ROUTE_SCOPE}))["success"])
+        self.assertFalse(any(path == "deliveries" for path, _ in self.qpet_calls))
+
     async def test_host_context_overrides_model_identity_and_tool_executes_http(self) -> None:
         payload = trusted_payload({"query": "query", "stream_id": "attacker", "_qpet_context": {"stream_id": "attacker"}}, "actual-host-stream-12001")
         self.assertEqual(payload["_qpet_context"]["stream_id"], "actual-host-stream-12001")
@@ -291,68 +441,6 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
                 await self.plugin._media({"file": source})
         with self.assertRaises(ValueError):
             PLUGIN.outgoing_segments([{"type": "at", "data": {"target_user_id": "all"}}])
-
-    def file_result(self) -> None:
-        self.delivery_message_id = None
-        self.file_receipts = [{"kind": "file", "action": "upload_group_file", "accountId": "90001",
-            "targetId": "12001", "direct": False, "fileId": "real-file-id", "messageId": None, "name": "report.txt", "part": 0}]
-
-    async def test_native_file_bytes_keep_file_receipt_separate_from_message_id(self) -> None:
-        self.file_result()
-        encoded = base64.b64encode(b"generated document").decode()
-        result = await self.plugin.send_qq({"session_id": "actual-host-stream-12001", "message_id": "internal-file-1",
-            "raw_message": [{"type": "file", "data": {"name": "report.txt", "base64": encoded}}]}, {"scope": PLUGIN.ROUTE_SCOPE})
-        self.assertTrue(result["success"])
-        self.assertEqual(result["external_message_id"], "")
-        self.assertEqual(result["metadata"]["adapter_callbacks"], [])
-        self.assertEqual(result["metadata"]["qq_file_receipts"][0]["fileId"], "real-file-id")
-        posted = [body for path, body in self.qpet_calls if path == "deliveries"][-1]
-        self.assertEqual(posted["segments"], [{"type": "file", "data": {"file": "base64://" + encoded, "name": "report.txt"}}])
-
-    async def test_native_host_file_ref_uses_only_scoped_transfer_url_and_uploads_bytes(self) -> None:
-        self.file_result()
-        token = "t" * 43
-        url = f"http://127.0.0.1:{self.config['ports']['maibotWeb']}/api/files/bots/default/transfers/{token}"
-        result = await self.plugin.send_qq({"session_id": "actual-host-stream-12001", "message_id": "host-file-1",
-            "raw_message": [{"type": "file", "data": {"name": "host.txt", "file_ref": "a" * 32, "url": url}}]}, {"scope": PLUGIN.ROUTE_SCOPE})
-        self.assertTrue(result["success"])
-        posted = [body for path, body in self.qpet_calls if path == "deliveries"][-1]
-        self.assertEqual(base64.b64decode(posted["segments"][0]["data"]["file"][9:]), self.host_file_bytes)
-        self.assertNotIn(token, json.dumps(posted))
-        self.assertNotIn("file_ref", json.dumps(posted))
-        self.assertEqual(len(self.host_downloads), 1)
-
-    async def test_host_file_ref_rejects_other_ports_paths_redirects_and_oversize(self) -> None:
-        port = self.config["ports"]["maibotWeb"]
-        good = f"http://127.0.0.1:{port}/api/files/bots/default/transfers/" + "t" * 43
-        for url in (good.replace(str(port), "1", 1), good + "?token=wrong", good.replace("/api/files", "/private"),
-                    "file:///C:/private.txt", good.replace("127.0.0.1", "localhost")):
-            with self.subTest(url=url), self.assertRaises(ValueError):
-                await self.plugin._outgoing([{"type": "file", "data": {"file_ref": "a" * 32, "url": url}}])
-        self.assertEqual(self.host_downloads, [])
-        with self.assertRaises(ValueError):
-            await self.plugin._outgoing([{"type": "file", "data": {"file_ref": "a" * 32, "url": good.replace("t" * 43, "r" * 43)}}])
-        self.host_file_bytes = b"x" * (PLUGIN.MAX_FILE + 1)
-        with self.assertRaises(ValueError):
-            await self.plugin._outgoing([{"type": "file", "data": {"file_ref": "a" * 32, "url": good}}])
-
-    async def test_file_partial_failure_retains_truthful_metadata_and_no_fake_echo(self) -> None:
-        self.file_result()
-        self.delivery_status = "failed"
-        result = await self.plugin.send_qq({"session_id": "actual-host-stream-12001", "message_id": "partial-file",
-            "raw_message": [{"type": "file", "data": {"base64": base64.b64encode(b"fixture").decode()}}]}, {"scope": PLUGIN.ROUTE_SCOPE})
-        self.assertFalse(result["success"])
-        self.assertNotIn("external_message_id", result)
-        self.assertEqual(result["metadata"]["qq_file_receipts"][0]["fileId"], "real-file-id")
-        self.assertEqual(result["metadata"]["completed_actions"], 1)
-        self.assertEqual(result["metadata"]["total_actions"], 2)
-
-    async def test_qq_success_without_any_platform_receipt_is_not_fabricated(self) -> None:
-        self.delivery_message_id = None
-        result = await self.plugin.send_qq({"session_id": "actual-host-stream-12001", "message_id": "internal-only",
-            "raw_message": [{"type": "text", "data": "fixture"}]}, {"scope": PLUGIN.ROUTE_SCOPE})
-        self.assertFalse(result["success"])
-        self.assertNotIn("external_message_id", result)
 
     async def test_sdk_emoji_uses_llbot_image_subtype_contract(self) -> None:
         encoded = base64.b64encode(b"fixture animated emoji").decode()

@@ -5,13 +5,16 @@ This does not start an IPC server or claim a complete runtime smoke test.
 """
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import asyncio
+import hashlib
 import io
 import json
 import os
+import re
 import threading
 import wave
 
@@ -84,6 +87,124 @@ async def check_tts_client() -> None:
         thread.join(timeout=2)
 
 
+async def check_host_file_metadata() -> None:
+    """Download a remote asset through the real Host and inspect its gateway payload."""
+    from sqlmodel import SQLModel, create_engine
+
+    from src.files.config import FilesConfig
+    from src.files.models import FileAsset, FileBinding, FileParse
+    from src.files.service import FileService, disk_call
+    from src.files.store import FileStore
+    from src.platform_io.drivers.plugin_driver import PluginPlatformDriver
+    from src.platform_io.types import DeliveryStatus, RouteKey
+    from src.plugin_runtime.host.message_utils import PluginMessageUtils
+
+    content = b"remote file with initially unknown size"
+    digest = hashlib.sha256(content).hexdigest()
+    downloads = []
+    calls = []
+
+    class Fixture(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            downloads.append(self.path)
+            if self.path != "/remote":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+    class Gateway:
+        async def invoke_message_gateway(self, **request):
+            calls.append(request)
+            return SimpleNamespace(error=None, payload={"success": True, "result": {"success": True}})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    origin = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with TemporaryDirectory(prefix="qpet-host-file-contract-") as temporary:
+            root = Path(temporary)
+            engine = create_engine("sqlite:///" + (root / "files.db").as_posix(), connect_args={"check_same_thread": False})
+            try:
+                await disk_call(SQLModel.metadata.create_all, engine,
+                                tables=[FileAsset.__table__, FileBinding.__table__, FileParse.__table__])
+                store = await disk_call(FileStore, root / "files", engine,
+                                        FilesConfig(trusted_download_origins=[origin]))
+                service = FileService(store, enabled_provider=lambda: True, default_base_url=origin)
+                session_id = "host-file-metadata-session"
+                remote = await disk_call(store.register_remote, session_id, "remote-source-message",
+                                         "upstream-original.txt", 0, "text/plain", {}, "metadata-fixture-source")
+                assert remote.state == "remote" and remote.size == 0 and not remote.sha256
+                # This file fixture uses a fixed modern instant; platform-specific
+                # historical timestamp conversion is outside the file contract.
+                message = PluginMessageUtils._build_session_message_from_dict({
+                    "message_id": "host-file-output", "timestamp": "1700000000", "platform": "qq",
+                    "account_id": "90001", "scope": "qpet-cooperation", "session_id": session_id,
+                    "message_info": {"user_info": {"user_id": "22201", "user_nickname": "File fixture"}},
+                    "raw_message": [{"type": "file", "data": {
+                        "file_ref": remote.file_ref, "name": "caller-display.txt", "size": "0"}}],
+                })
+                driver = PluginPlatformDriver("host-file-contract", "qq", Gateway(), "qpet_cooperation_gateway",
+                                              supports_send=True, plugin_id="qpet.cooperation-bridge")
+                route = RouteKey("qq", "90001", "qpet-cooperation")
+                ensure_failure = []
+                actual_ensure = service.ensure
+
+                async def observe_ensure(file_ref: str, session_id: str | None, *, admin: bool = False):
+                    try:
+                        return await actual_ensure(file_ref, session_id, admin=admin)
+                    except Exception as error:
+                        ensure_failure.append(type(error).__name__)
+                        raise
+
+                # Only the external adapter lookup and Host identity are fixtures;
+                # ensure, HTTP download, SQLite storage, serialization and dispatch are real.
+                with patch("src.files.service.get_file_service", return_value=service), \
+                     patch("src.files.service.runtime_context", return_value=SimpleNamespace(bot_id="a" * 32)), \
+                     patch.object(service, "ensure", new=observe_ensure), \
+                     patch.object(service, "resolve_url", new=AsyncMock(return_value=origin + "/remote")) as resolve:
+                    receipt = await driver.send_message(message, route)
+                    if receipt.status != DeliveryStatus.SENT or receipt.external_message_id is not None:
+                        # Keep this fixture-only failure on one line so the outer
+                        # smoke diagnostic filter retains the actual error field.
+                        # Never print the receipt metadata or its download ticket.
+                        error = str(receipt.error or "").replace(origin, "<fixture-origin>")
+                        for location in (str(root), root.as_posix()):
+                            error = error.replace(location, "<fixture-root>")
+                        error = re.sub(r"/transfers/[A-Za-z0-9_-]+", "/transfers/<redacted>", error)
+                        print("QPetHostFileContractError: " + json.dumps({
+                            "status": receipt.status.value, "error": error[:600],
+                            "downloads": len(downloads), "gatewayCalls": len(calls),
+                            "ensureExceptionType": ensure_failure[-1] if ensure_failure else None,
+                        }, ensure_ascii=True), flush=True)
+                    assert receipt.status == DeliveryStatus.SENT and receipt.external_message_id is None, \
+                        "Host file gateway receipt failed; see QPetHostFileContractError above."
+                    assert len(calls) == 1 and downloads == ["/remote"]
+                    resolve.assert_awaited_once_with({})
+                    delivered = calls[0]["args"]["message"]["raw_message"][0]["data"]
+                    assert delivered["size"] == str(len(content)) and delivered["sha256"] == digest, delivered
+                    assert delivered["name"] == "caller-display.txt" and delivered["file_ref"] == remote.file_ref
+                    assert delivered["url"].startswith(origin + "/api/files/bots/" + "a" * 32 + "/transfers/")
+                    assert service.claims(delivered["url"].rsplit("/", 1)[-1], "download")["file_ref"] == remote.file_ref
+                    assert await disk_call(store.read_bytes, remote.file_ref, session_id) == content
+                    message.session_id = "another-host-session"
+                    denied = await driver.send_message(message, route)
+                    assert denied.status == DeliveryStatus.FAILED and len(calls) == 1
+            finally:
+                await disk_call(engine.dispose)
+    finally:
+        await asyncio.to_thread(server.shutdown)
+        server.server_close()
+        thread.join(timeout=2)
+
+
 async def check() -> dict[str, object]:
     instance = Path(os.environ["MAIBOT_INSTANCE_DIR"])
     runner = PluginRunner("unused-host-contract-fixture", "fixture-token", [str(instance / "plugins")])
@@ -139,10 +260,12 @@ async def check() -> dict[str, object]:
     assert response.payload.get("success") is True, response.payload
     result = response.payload["result"]
     assert result["success"] is False and "可信会话" in result["error"], result
+    await check_host_file_metadata()
     await check_tts_client()
     return {"actualHostPluginLoader": True, "actualComponentRegistration": True,
             "deferredPlatformSchema": True, "queryPreserved": True,
             "actualRunnerEnvelope": True, "untrustedContextRejected": True,
+            "actualHostFileMetadata": True, "fileSessionOwnership": True,
             "actualTtsHttpClient": True, "ttsMediaValidation": True,
             "hostRuntimeStarted": False, "qqStarted": False}
 

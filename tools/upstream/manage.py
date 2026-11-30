@@ -20,7 +20,7 @@ import sys
 from upstream_lib import (API, Blocked, COMPONENT_IDS, OfficialClient, UpdateError, checked_sha,
     check_compatibility, discover, git, json_bytes, merge_trees, read_git_tree,
     read_metadata, rebuild_component_lock, require_manifest_compatibility,
-    safe_path, snapshot, stable_version, tree_digest, write_tree)
+    safe_path, snapshot, stable_version, stage_exact_tree, tree_digest, write_tree)
 
 KNOWN = {
     "llbot": ("LuckyLilliaDev/LuckyLilliaBot", "vendor/llbot-core"),
@@ -240,19 +240,10 @@ def prepare(repo: Path, client: OfficialClient, policy: dict, lock: dict, report
         atomic_json(worktree / policy["reportPath"], public_report)
         paths += ["deploy/components.lock.json", policy["snapshotPath"], policy["reportPath"], "third_party/UPSTREAMS.md"]
         git(worktree, "add", "--", *paths)
-        # The source trees are exact verified Git snapshots. Parent and vendor
-        # ignores (notably bin/) must not silently omit newly tracked upstream
-        # source files. No runtime/build files have been placed in these dirs.
-        for component_id in prepared:
-            git(worktree, "add", "--force", "--all", "--", policy["components"][component_id]["directory"])
-        # Windows can check out symlinks as plain target-text files. Set the
-        # mode explicitly so ZIP, Windows and Linux represent the same source.
+        # Prove that the actual Git index still contains the exact verified
+        # merge, including ignored upstream paths, links and executable modes.
         for component_id, tree in prepared.items():
-            prefix = policy["components"][component_id]["directory"]
-            for path, (mode, payload) in tree.items():
-                if mode == "120000":
-                    blob = checked_sha(git(worktree, "hash-object", "-w", "--stdin", data=payload).stdout.decode().strip())
-                    git(worktree, "update-index", "--add", "--cacheinfo", "120000," + blob + "," + prefix + "/" + path)
+            stage_exact_tree(worktree, policy["components"][component_id]["directory"], tree)
         result = subprocess.run([sys.executable, str(worktree / "tools/file-checksums.py"), "--write"], cwd=worktree, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if result.returncode:
             raise UpdateError("Candidate resource checksum generation failed.")

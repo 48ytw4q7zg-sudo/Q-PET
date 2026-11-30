@@ -34,6 +34,7 @@ internal static class UpstreamChecks
         };
         const string project = "48ytw4q7zg-sudo/Q-PET";
         var installedSha = new string('c', 40); var mainSha = new string('a', 40); var oldSha = new string('b', 40);
+        var advancedSha = new string('e', 40);
         var installFile = Path.Combine(stateDirectory, "install.json");
         File.WriteAllText(installFile, JsonSerializer.Serialize(new
         {
@@ -96,7 +97,7 @@ internal static class UpstreamChecks
                 new { name = "v1.3.0", commit = new { sha = mainSha } },
                 new { name = "v2.0.0-rc.1", commit = new { sha = oldSha } },
             });
-            if (path.EndsWith("/commits/main")) return Results.Json(new { sha = mainSha });
+            if (path.EndsWith("/commits/main")) return Results.Json(new { sha = phase == "main-advanced-workflow-failed" ? advancedSha : mainSha });
             if (path.EndsWith("/status"))
             {
                 var statuses = new JsonArray();
@@ -123,6 +124,8 @@ internal static class UpstreamChecks
                 }
                 return Results.Json(new { sha = phase == "commit-status-old-sha" ? oldSha : mainSha, state = "success", statuses });
             }
+            if (phase == "main-advanced-workflow-failed" && path.EndsWith("/actions/workflows/suite.yml/runs"))
+                return Results.Json(new { error = "private-workflow-error-fixture" }, statusCode: 503);
             if (path.EndsWith("/actions/workflows/suite.yml/runs")) return Results.Json(new { workflow_runs = new[]
             {
                 new { id = 102, head_branch = "main", head_sha = mainSha, status = phase == "initial" || phase.StartsWith("commit-status", StringComparison.Ordinal) ? "in_progress" : "completed",
@@ -196,6 +199,19 @@ internal static class UpstreamChecks
                 attested.MainCheck is { Status: "completed", Conclusion: "success" } && attested.MainCheck.Commit == mainSha &&
                 attested.MainCheck.Url == "https://github.com/" + project + "/actions/runs/104" && attested.LatestTestedCommit == mainSha,
                 "an exact-main upstream-integration attestation can prove reusable validation with a same-repository Actions URL");
+            clock = clock.AddMinutes(16); phase = "main-advanced-workflow-failed";
+            var advanced = await service.CheckAsync(CancellationToken.None);
+            check(advanced.LastAttemptStatus == "failed" && advanced.Stale && advanced.MainCommit == advancedSha &&
+                advanced.MainCheck is null && advanced.MainValidationSource.Length == 0 &&
+                advanced.LatestTestedCommit == mainSha && advanced.LatestTestedUrl == attested.LatestTestedUrl &&
+                advanced.LastSuccessAt == attested.LastSuccessAt,
+                "main advancing before a failed workflow request clears old proof while preserving historical validation");
+            before = calls.Count;
+            var advancedCached = await service.CheckAsync(CancellationToken.None);
+            check(advancedCached.FromCache && calls.Count == before && advancedCached.MainCommit == advancedSha &&
+                advancedCached.LastAttemptStatus == "failed" && advancedCached.Stale && advancedCached.MainCheck is null &&
+                advancedCached.MainValidationSource.Length == 0 && advancedCached.LatestTestedCommit == mainSha,
+                "persisted failure cache cannot restore the previous main's successful proof or bypass the check interval");
             foreach (var rejectedPhase in new[] { "commit-status-old-sha", "commit-status-wrong-target", "commit-status-lookalike",
                 "commit-status-credentials", "commit-status-other-context", "commit-status-failed-first" })
             {

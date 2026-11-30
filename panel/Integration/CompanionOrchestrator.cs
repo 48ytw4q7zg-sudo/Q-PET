@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using QPet.Social;
 
 namespace QPet.Integration;
 
@@ -198,7 +199,7 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
     }
     internal async Task<OutboxResult> AcceptAstrReplyAsync(JsonObject body, CancellationToken ct)
     {
-        if (body.ContainsKey("status") || body.ContainsKey("qqMessageId") || body.ContainsKey("receipts") || body.ContainsKey("fileReceipts")) throw new InvalidDataException("插件不能声明发送成功。");
+        RejectReceiptClaims(body);
         var sessionId = Required(body, "sessionId", 128);
         var scope = AstrScope(sessionId);
         var segments = body["segments"] as JsonArray ?? throw new InvalidDataException("缺少延迟任务消息段。");
@@ -208,7 +209,7 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
     internal async Task<OutboxResult> AcceptReplyAsync(JsonObject body, CancellationToken cancellationToken)
     {
         if (options().DialogueAgent != "maibot") throw new InvalidDataException("当前对话引擎不是 MaiBot。");
-        if (body.ContainsKey("status") || body.ContainsKey("qqMessageId") || body.ContainsKey("receipts") || body.ContainsKey("fileReceipts")) throw new InvalidDataException("桥接插件不能声明 QQ 已发送。");
+        RejectReceiptClaims(body);
         var scope = scopes.ForMaiStream(Required(body, "streamId", 128));
         var segments = body["segments"] as JsonArray ?? throw new InvalidDataException("缺少 OneBot 消息段。");
         return await DeliverAsync("mai-" + Required(body, "deliveryId", 128), scope, segments, cancellationToken);
@@ -217,33 +218,32 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
     private async Task<OutboxResult> DeliverAsync(string id, CooperationScope scope, JsonArray segments, CancellationToken cancellationToken)
     {
         RequireAllowed(scope);
-        if (!QPet.Social.QqBridge.ValidSegments(segments, allowFiles: true))
+        if (!QqBridge.ValidSegments(segments, allowFiles: true))
             throw new InvalidDataException("协作消息段无效或附件过大。");
-        // Include queueing in the same bounded budget as media preparation and
-        // upload; concurrent requests must not multiply the 60-second deadline.
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (segments.Any(s => s?["type"]?.ToString() == "file")) budget.CancelAfter(TimeSpan.FromSeconds(60));
         var fingerprint = Hash(scope.Key + "\n" + segments.ToJsonString());
         OutboxResult result;
         try
         {
             result = await outbox.DeliverAsync(id, fingerprint, async ct =>
             {
-                // Recheck immediately before the side effect, including when this
-                // callback waited behind another send and settings changed meanwhile.
-                if (!options().Allows(scope)) return new("failed", Error: "发送前授权范围已改变。");
-                if (!options().TtsEnabled && segments.Any(s => s?["type"]?.ToString() == "record"))
+                // Prepare and validate the entire batch before any platform side
+                // effect; splitting must not bypass per-file or total byte limits.
+                var hasRecord = segments.Any(s => s?["type"]?.ToString() == "record");
+                var current = options();
+                if (!current.Allows(scope)) return new("failed", Error: "发送前授权范围已改变。");
+                if (!current.TtsEnabled && hasRecord)
                     return new("failed", Error: "语音输出已在统一设置关闭。");
                 JsonArray normalized;
-                try { normalized = await CooperationMedia.NormalizeAsync(segments, budget.Token); }
+                try { normalized = await CooperationMedia.NormalizeAsync(segments, ct); }
                 catch (Exception error) when (error is InvalidDataException or HttpRequestException or IOException or OperationCanceledException)
                 {
-                    // No sender has been called yet. This is a definite failure,
-                    // unlike losing an acknowledgement after an external send.
                     return new("failed", Error: error is InvalidDataException ? error.Message : "媒体准备失败，尚未发送到目标会话。");
                 }
-                if (scope.Kind == "desktop") return await send(scope, normalized, budget.Token);
+                if (scope.Kind == "desktop") return await send(scope, normalized, ct);
 
+                // Persist every confirmed action before starting the next one.
+                // QqBridge also supports complete batches for direct callers,
+                // while this outbox boundary makes a partial batch recoverable.
                 var parts = new List<JsonArray>();
                 var group = new JsonArray();
                 foreach (var segment in normalized)
@@ -253,7 +253,7 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
                     parts.Add(new JsonArray(segment.DeepClone()));
                 }
                 if (group.Count > 0) parts.Add(group);
-                var receipts = new List<QPet.Social.QqDeliveryReceipt>();
+                var receipts = new List<QqActionReceipt>();
                 long? lastMessage = null;
                 var completed = 0;
                 OutboxResult Progress(string status, string? error = null) => new(status, lastMessage, error,
@@ -261,48 +261,73 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
                 outbox.Progress(id, Progress("sending"));
                 foreach (var part in parts)
                 {
-                    if (!options().Allows(scope) || budget.IsCancellationRequested)
-                        return Progress("failed", $"已确认 {completed}/{parts.Count} 个动作；其余未发送，授权已改变或总时间已到。不会自动重发。");
-                    var receipt = await send(scope, part, budget.Token);
-                    if (receipt.Status != "sent")
-                        return Progress(receipt.Status == "failed" ? "failed" : "uncertain",
-                            $"已确认 {completed}/{parts.Count} 个动作；第 {completed + 1} 个动作{(receipt.Status == "failed" ? "失败" : "回执不确定")}。" +
-                            (receipt.Error ?? "不会自动重发。"));
                     var isFile = part[0]?["type"]?.ToString() == "file";
-                    QPet.Social.QqDeliveryReceipt confirmed;
-                    if (isFile)
+                    var action = isFile ? scope.Kind == "private" ? "upload_private_file" : "upload_group_file" :
+                        scope.Kind == "private" ? "send_private_msg" : "send_group_msg";
+                    var name = isFile ? part[0]?["data"]?["name"]?.ToString() : null;
+                    current = options();
+                    // Recheck the complete batch's speech permission, including
+                    // a revocation while an earlier file awaited its receipt.
+                    if (!current.Allows(scope) || !current.TtsEnabled && hasRecord || ct.IsCancellationRequested)
                     {
-                        var files = receipt.FileReceipts;
-                        if (files.Length != 1 || string.IsNullOrWhiteSpace(files[0].FileId) || files[0].MessageId is not null ||
-                            files[0].Action != (scope.Kind == "private" ? "upload_private_file" : "upload_group_file") ||
-                            files[0].AccountId != scope.BotQq || files[0].TargetId != scope.Id || files[0].Direct != (scope.Kind == "private"))
-                            return Progress("uncertain", $"已确认 {completed}/{parts.Count} 个动作；OneBot 未返回与当前会话一致的实际文件 ID。不会自动重发。");
-                        confirmed = files[0];
+                        receipts.Add(new(action, "failed", Name: name));
+                        return Progress(completed > 0 ? "uncertain" : "failed",
+                            $"已确认 {completed}/{parts.Count} 个动作；其余未发送，授权已改变或发送已取消。不会自动重发。");
                     }
-                    else
+                    var receipt = await send(scope, part, ct);
+                    var confirmed = receipt.Status == "sent" && ConfirmedDelivery(scope, part, receipt);
+                    if (receipt.Receipts is { Count: > 0 }) receipts.AddRange(receipt.Receipts);
+                    else if (confirmed)
                     {
-                        if (receipt.QqMessageId is null)
-                            return Progress("uncertain", $"已确认 {completed}/{parts.Count} 个动作；OneBot 未返回实际 QQ 消息 ID。不会自动重发。");
-                        lastMessage = receipt.QqMessageId;
-                        confirmed = new(scope.Kind == "private" ? "send_private_msg" : "send_group_msg", scope.BotQq, scope.Id,
-                            scope.Kind == "private", MessageId: lastMessage.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        // Compatibility for message-only senders. Files always
+                        // require an actual upload action and valid file_id.
+                        receipts.Add(new(action, "sent", MessageId: receipt.QqMessageId!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
                     }
-                    receipts.Add(confirmed with { Part = completed });
+                    else receipts.Add(new(action, receipt.Status == "failed" ? "failed" : "unknown", Name: name));
+                    if (!confirmed)
+                        return Progress(completed > 0 || receipts.Any(r => r.Confirmed) || receipt.Status != "failed" ? "uncertain" : "failed",
+                            $"已确认 {completed}/{parts.Count} 个动作；未取得完整且匹配的 QQ 回执。" + (receipt.Error ?? "不会自动重发。"));
+                    if (!isFile && long.TryParse(receipts[^1].MessageId, out var messageId)) lastMessage = messageId;
                     completed++;
                     outbox.Progress(id, Progress("sending"));
                 }
                 return Progress("sent");
-            }, budget.Token);
+            }, cancellationToken);
         }
-        catch (OperationCanceledException) when (budget.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The semaphore may have been canceled before this request created
-            // an entry. Existing in-flight/finished receipts are authoritative.
+            // Cancellation before acquiring the outbox lane has no side effect.
+            // A duplicate returns its original state, with the same fingerprint.
             result = outbox.Get(id, fingerprint);
-            if (result.Status == "unknown") result = new("failed", Error: "发送队列等待已取消或超时；此投递尚未发送。");
+            if (result.Status == "unknown") result = new("failed", Error: "发送队列等待已取消；此投递尚未发送。");
         }
         UpdateNotice(result.Error ?? "协作消息：" + result.Status);
         return result;
+    }
+
+    private static void RejectReceiptClaims(JsonObject body)
+    {
+        if (body.Any(field => field.Key is "status" or "qqMessageId" or "fileId" or "qqFileId" or "receipt" or "receipts" or "fileReceipts" or "completedActions" or "totalActions"))
+            throw new InvalidDataException("插件不能声明发送成功或提供 QQ 回执。");
+    }
+
+    private static bool ConfirmedDelivery(CooperationScope scope, JsonArray segments, OutboxResult result)
+    {
+        if (result.Receipts is not { Count: > 0 } receipts)
+            return !segments.Any(s => s?["type"]?.ToString() == "file") && result.QqMessageId is not null and not 0;
+        var message = scope.Kind == "private" ? "send_private_msg" : "send_group_msg";
+        var file = scope.Kind == "private" ? "upload_private_file" : "upload_group_file";
+        var expected = new List<string>();
+        bool pendingMessage = false;
+        foreach (var segment in segments)
+        {
+            if (segment?["type"]?.ToString() != "file") { pendingMessage = true; continue; }
+            if (pendingMessage) expected.Add(message);
+            pendingMessage = false;
+            expected.Add(file);
+        }
+        if (pendingMessage) expected.Add(message);
+        return receipts.Count == expected.Count && receipts.Zip(expected).All(pair => pair.First.Action == pair.Second && pair.First.Confirmed);
     }
 
     internal async Task<AstrBotToolResult> RunAstrToolAsync(JsonObject body, CancellationToken cancellationToken)

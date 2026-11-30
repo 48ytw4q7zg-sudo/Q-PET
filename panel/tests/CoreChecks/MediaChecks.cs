@@ -202,11 +202,35 @@ internal static class MediaChecks
         var scope = new CooperationScope("group", "12345", "90001");
         var options = new CooperationOptions { Enabled = true, DialogueAgent = "astrbot", ToolAgent = "astrbot", QqEnabled = true,
             BotQq = "90001", OwnerQq = "23456", Groups = new(StringComparer.Ordinal) { "12345", "12346" }, BridgeToken = BridgeToken,
-            AstrBotAgentUrl = peer.Url, AstrBotApiKey = ApiKey, AstrBotKeyId = "fixture-key-id" };
+            MaiPort = new Uri(peer.Url).Port, AstrBotAgentUrl = peer.Url, AstrBotApiKey = ApiKey, AstrBotKeyId = "fixture-key-id" };
         var sent = new List<(CooperationScope Scope, JsonArray Segments)>();
+        OutboxResult? nextReceipt = null;
         Task<OutboxResult> Send(CooperationScope target, JsonArray segments, CancellationToken ct)
-        { sent.Add((target, (JsonArray)segments.DeepClone())); return Task.FromResult(new OutboxResult("sent", target.Kind == "desktop" ? null : 7654321)); }
-        using var orchestrator = new CompanionOrchestrator(Path.Combine(root, "media-bridge"), () => options, Send);
+        {
+            sent.Add((target, (JsonArray)segments.DeepClone()));
+            if (nextReceipt is not null) { var selected = nextReceipt; nextReceipt = null; return Task.FromResult(selected); }
+            if (target.Kind == "desktop" || !segments.Any(s => s?["type"]?.ToString() == "file"))
+                return Task.FromResult(new OutboxResult("sent", target.Kind == "desktop" ? null : 7654321));
+            var receipts = new List<QqActionReceipt>();
+            bool pending = false;
+            var suffix = target.Kind == "private" ? "private" : "group";
+            void Flush()
+            {
+                if (pending) receipts.Add(new("send_" + suffix + "_msg", "sent", MessageId: "7654321"));
+                pending = false;
+            }
+            foreach (var segment in segments)
+            {
+                if (segment?["type"]?.ToString() != "file") { pending = true; continue; }
+                Flush();
+                receipts.Add(new("upload_" + suffix + "_file", "sent", FileId: "/fixture-file-" + sent.Count + "-" + receipts.Count,
+                    Name: segment?["data"]?["name"]?.ToString()));
+            }
+            Flush();
+            return Task.FromResult(new OutboxResult("sent", receipts.Any(r => r.MessageId is not null) ? 7654321 : null, Receipts: receipts));
+        }
+        var state = Path.Combine(root, "media-bridge");
+        using var orchestrator = new CompanionOrchestrator(state, () => options, Send);
         await using var host = new CooperationHost(orchestrator);
         await host.StartAsync(0);
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false }) { BaseAddress = new Uri($"http://127.0.0.1:{host.Port}/") };
@@ -256,15 +280,112 @@ internal static class MediaChecks
             var receipt = await response.Content.ReadFromJsonAsync<JsonObject>();
             check(receipt?["status"]?.ToString() == "failed", "rejected private media retains its final failure for delayed status queries");
         }
-        using (var response = await http.PostAsJsonAsync("bridge/v1/astrbot/deliveries", Body(scope.AstrSessionId, "qq-file", new JsonArray(Media("file", Encoding.UTF8.GetBytes("file"), "report.txt")))))
+        var fileDelivery = Body(scope.AstrSessionId, "qq-file", new JsonArray(Media("file", Encoding.UTF8.GetBytes("file"), "../report.txt")));
+        string? fileId;
+        using (var response = await http.PostAsJsonAsync("bridge/v1/astrbot/deliveries", fileDelivery))
         {
             var receipt = await response.Content.ReadFromJsonAsync<JsonObject>();
-            check(receipt?["status"]?.ToString() == "uncertain" && sent.Count == 3,
-                "a generic QQ file requires an actual file receipt, never a fabricated text-message acknowledgement");
+            fileId = receipt?["receipts"]?[0]?["fileId"]?.ToString();
+            check(response.IsSuccessStatusCode && receipt?["ok"]?.GetValue<bool>() == true && receipt["receipt"] is null &&
+                receipt["receipts"]?[0]?["action"]?.ToString() == "upload_group_file" && !string.IsNullOrEmpty(fileId) &&
+                sent.Count == 3 && sent.Last().Scope == scope && sent.Last().Segments[0]?["data"]?["name"]?.ToString() == "report.txt",
+                "delayed QQ files retain a real file receipt and sanitized name without fabricating a message id");
+        }
+        using (var response = await http.PostAsJsonAsync("bridge/v1/astrbot/deliveries", fileDelivery))
+        {
+            var receipt = await response.Content.ReadFromJsonAsync<JsonObject>();
+            check(response.IsSuccessStatusCode && sent.Count == 3 && receipt?["receipts"]?[0]?["fileId"]?.ToString() == fileId,
+                "repeated delayed file callbacks return the original file receipt without another send");
+        }
+        using (var response = await http.GetAsync("bridge/v1/astrbot/deliveries/qq-file?sessionId=" + scope.AstrSessionId))
+        {
+            var receipt = await response.Content.ReadFromJsonAsync<JsonObject>();
+            check(receipt?["status"]?.ToString() == "sent" && receipt["receipt"] is null && receipt["receipts"]?[0]?["fileId"]?.ToString() == fileId,
+                "delayed status queries preserve ordinary file evidence independently of QQ message ids");
+        }
+        var alteredFile = (JsonObject)fileDelivery.DeepClone();
+        alteredFile["segments"] = new JsonArray(Media("file", Encoding.UTF8.GetBytes("different bytes"), "report.txt"));
+        using (var response = await http.PostAsJsonAsync("bridge/v1/astrbot/deliveries", alteredFile))
+            check(response.StatusCode == HttpStatusCode.BadRequest && sent.Count == 3,
+                "a delayed file delivery id cannot be reused with different document bytes");
+        foreach (var field in new[] { "status", "qqMessageId", "fileId", "qqFileId", "receipt", "receipts", "fileReceipts", "completedActions", "totalActions" })
+        {
+            var forged = (JsonObject)fileDelivery.DeepClone();
+            forged["deliveryId"] = "forged-" + field;
+            forged[field] = "claimed-success";
+            using var response = await http.PostAsJsonAsync("bridge/v1/astrbot/deliveries", forged);
+            check(response.StatusCode == HttpStatusCode.BadRequest && sent.Count == 3,
+                "AstrBot cannot supply its own sender receipt field: " + field);
+        }
+
+        peer.Sse = Events(new { type = "file", data = @"[FILE]D:\private\report.txt|report.txt" },
+            new { type = "attachment_saved", data = new { id = "output-file", type = "file" } }, new { type = "end", data = "" });
+        var owner = new CooperationScope("private", "23456", "90001");
+        accepted = await orchestrator.SubmitAsync(input with { Scope = owner, MessageId = "private-file-1" }, CancellationToken.None);
+        check(accepted.Accepted && accepted.Status == "sent" && sent.Count == 4 && sent.Last().Scope == owner &&
+            sent.Last().Segments.Single()?["data"]?["file"]?.ToString() == "base64://" + Convert.ToBase64String(Encoding.UTF8.GetBytes("downloaded report")) &&
+            orchestrator.RecentTasks.Any(task => task.Receipts?.Any(receipt => receipt.Action == "upload_private_file" && receipt.FileId is not null) == true),
+            "immediate AstrBot file-only output is downloaded and delivered to the bound private conversation with file evidence");
+        accepted = await orchestrator.SubmitAsync(input with { Scope = owner, MessageId = "private-file-1" }, CancellationToken.None);
+        check(accepted.Accepted && sent.Count == 4, "repeated immediate file ingress does not execute or upload the attachment again");
+
+        options = options with { DialogueAgent = "maibot" };
+        await orchestrator.SubmitAsync(input with { MessageId = "mai-file-ingress" }, CancellationToken.None);
+        orchestrator.BindScope(new() { ["scope"] = scope.ToJson(), ["streamId"] = "mai-file-stream" });
+        var toolBody = new JsonObject { ["streamId"] = "mai-file-stream", ["taskId"] = "file-tool", ["query"] = "generate a fixture document" };
+        var tool = await orchestrator.RunAstrToolAsync(toolBody, CancellationToken.None);
+        check(tool.Ok && tool.Segments is null && sent.Count == 5 && sent.Last().Scope == scope && sent.Last().Segments[0]?["type"]?.ToString() == "file",
+            "MaiBot-to-AstrBot file tools return only after Q-PET confirms the attachment in the original group");
+        calls = peer.ChatCalls;
+        tool = await orchestrator.RunAstrToolAsync(toolBody, CancellationToken.None);
+        check(tool.Ok && sent.Count == 5 && peer.ChatCalls == calls, "replaying an ordinary file tool reuses both its execution and delivery result");
+        foreach (var field in new[] { "fileId", "qqFileId", "receipt", "receipts", "fileReceipts", "completedActions", "totalActions" })
+        {
+            var forged = new JsonObject { ["streamId"] = "mai-file-stream", ["deliveryId"] = "mai-forged-" + field,
+                ["segments"] = new JsonArray(Media("file", Encoding.UTF8.GetBytes("fixture"), "report.txt")), [field] = "claimed-success" };
+            using var response = await http.PostAsJsonAsync("bridge/v1/deliveries", forged);
+            check(response.StatusCode == HttpStatusCode.BadRequest && sent.Count == 5,
+                "MaiBot cannot supply its own file receipt field: " + field);
+        }
+        options = options with { DialogueAgent = "astrbot" };
+        var mismatched = new[]
+        {
+            new OutboxResult("sent", 7654321),
+            new OutboxResult("sent", Receipts: new[] { new QqActionReceipt("upload_private_file", "sent", FileId: "wrong-scope") }),
+            new OutboxResult("sent", Receipts: new[] { new QqActionReceipt("upload_group_file", "sent") }),
+            new OutboxResult("sent", Receipts: new[] { new QqActionReceipt("send_group_msg", "sent", MessageId: "7654321") })
+        };
+        for (var i = 0; i < mismatched.Length; i++)
+        {
+            nextReceipt = mismatched[i];
+            var body = Body(scope.AstrSessionId, "bad-file-receipt-" + i, new JsonArray(Media("file", Encoding.UTF8.GetBytes("file"), "report.txt")));
+            var result = await orchestrator.AcceptAstrReplyAsync(body, CancellationToken.None);
+            var count = sent.Count;
+            var replay = await orchestrator.AcceptAstrReplyAsync(body, CancellationToken.None);
+            check(result.Status == "uncertain" && replay.Status == "uncertain" && sent.Count == count,
+                "missing or mismatched file evidence stays uncertain without replay: " + i);
+        }
+        nextReceipt = new("sent", Receipts: new[] { new QqActionReceipt("upload_group_file", "sent", FileId: "only-file") });
+        var incomplete = await orchestrator.AcceptAstrReplyAsync(Body(scope.AstrSessionId, "missing-text-receipt", new JsonArray(
+            new JsonObject { ["type"] = "text", ["data"] = new JsonObject { ["text"] = "caption" } },
+            Media("file", Encoding.UTF8.GetBytes("file"), "report.txt"))), CancellationToken.None);
+        check(incomplete.Status == "uncertain", "a mixed message is not sent unless both its text and file actions have matching receipts");
+        var beforeRestart = sent.Count;
+        using (var restored = new CompanionOrchestrator(state, () => options, Send))
+        {
+            var receipt = await restored.AcceptAstrReplyAsync(fileDelivery, CancellationToken.None);
+            var queried = restored.AstrDeliveryStatus(scope.AstrSessionId, "qq-file");
+            check(receipt.Status == "sent" && receipt.QqMessageId is null && receipt.Receipts?.Single().FileId == fileId &&
+                queried.Receipts?.Single().FileId == fileId && sent.Count == beforeRestart,
+                "ordinary file acknowledgements survive restart and retain deduplication without a QQ message id");
+            var uncertain = restored.AstrDeliveryStatus(scope.AstrSessionId, "bad-file-receipt-0");
+            check(uncertain.Status == "uncertain", "unconfirmed ordinary file deliveries remain terminal across restart");
         }
         options = options with { Groups = [] };
         using (var response = await http.PostAsJsonAsync("bridge/v1/astrbot/deliveries", delivery))
-            check(response.StatusCode == HttpStatusCode.BadRequest && sent.Count == 3, "revoked scope permission is rechecked even for a previously completed delayed delivery");
+            check(response.StatusCode == HttpStatusCode.BadRequest && sent.Count == beforeRestart, "revoked scope permission is rechecked even for a previously completed delayed delivery");
+        using (var response = await http.PostAsJsonAsync("bridge/v1/astrbot/deliveries", fileDelivery))
+            check(response.StatusCode == HttpStatusCode.BadRequest && sent.Count == beforeRestart, "revoked scope permission also blocks repeated ordinary file callbacks");
     }
 
     private sealed class NonSeekable(byte[] bytes) : MemoryStream(bytes)

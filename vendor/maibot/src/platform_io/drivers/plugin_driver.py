@@ -122,7 +122,10 @@ class PluginPlatformDriver(PlatformIODriver):
                     data = segment["data"]
                     if data.get("file_ref"):
                         service = get_file_service()
-                        await service.ensure(data["file_ref"], message.session_id)
+                        asset = await service.ensure(data["file_ref"], message.session_id)
+                        # 远端附件下载后，以实际落盘的大小与摘要替换旧元数据，保留调用者的显示名称。
+                        data["size"] = str(asset.size)
+                        data["sha256"] = asset.sha256
                         data["url"] = await disk_call(service.download_url, data["file_ref"], message.session_id)
             response = await self._supervisor.invoke_message_gateway(
                 plugin_id=plugin_id,

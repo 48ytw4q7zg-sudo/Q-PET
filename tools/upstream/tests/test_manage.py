@@ -354,9 +354,13 @@ class TransactionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo, policy, lock, report = self.fixture(root)
+            # Windows normally ignores the filesystem executable bit. The
+            # imported Git tree still has to retain upstream file modes.
+            git(repo, "config", "core.filemode", "false")
             before = git(repo, "rev-parse", "HEAD").stdout
             old = tree(**{"file.txt": "baseline\n"})
-            incoming = {**old, **tree(**{"upstream.txt": "new\n", "bin/source-helper.mjs": "tracked upstream code\n"}), "guide": ("120000", b"file.txt")}
+            incoming = {**old, **tree(**{"upstream.txt": "new\n", "bin/source-helper.mjs": "tracked upstream code\n"}),
+                        "guide": ("120000", b"file.txt"), "run.sh": ("100755", b"#!/bin/sh\nexit 0\n")}
             proof = {"sourceCommit": "2" * 40, "upstreamTreeSha256": tree_digest(incoming)}
             with patch.object(manage, "snapshot", side_effect=[(old, {}), (incoming, proof)] + [(old, {"sourceCommit": "1" * 40})] * 5), patch.object(manage, "check_compatibility"), patch.object(manage, "rebuild_component_lock", return_value={"version": "1.0.1", "sourceCommit": "2" * 40}), patch.object(manage, "check", return_value=copy.deepcopy(report)):
                 result = manage.prepare(repo, FixtureClient(), policy, lock, report, root / "candidate", "automation/upstream-fixture")
@@ -366,10 +370,26 @@ class TransactionTests(unittest.TestCase):
             candidate = root / "candidate"
             self.assertTrue((candidate / "vendor/llbot-core/upstream.txt").exists())
             self.assertIn(b"120000", git(candidate, "ls-files", "--stage", "vendor/llbot-core/guide").stdout)
+            self.assertIn(b"100755", git(candidate, "ls-files", "--stage", "vendor/llbot-core/run.sh").stdout)
             self.assertTrue(git(candidate, "ls-files", "vendor/llbot-core/bin/source-helper.mjs").stdout)
             self.assertEqual(json.loads((candidate / "deploy/components.lock.json").read_text())["components"]["llbot"]["version"], "1.0.1")
             verification = subprocess.run([sys.executable, "tools/file-checksums.py"], cwd=candidate, capture_output=True)
             self.assertEqual(verification.returncode, 0, verification.stderr.decode())
+
+    def test_git_attribute_byte_rewrite_blocks_and_removes_only_candidate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo, policy, lock, report = self.fixture(root)
+            old = tree(**{"file.txt": "baseline\n"})
+            incoming = {**old, ".gitattributes": ("100644", b"*.txt text eol=lf\n"),
+                        "upstream.txt": ("100644", b"exact upstream bytes\r\n")}
+            proof = {"sourceCommit": "2" * 40, "upstreamTreeSha256": tree_digest(incoming)}
+            with patch.object(manage, "snapshot", side_effect=[(old, {}), (incoming, proof)] + [(old, {"sourceCommit": "1" * 40})] * 5), patch.object(manage, "check_compatibility"), patch.object(manage, "rebuild_component_lock", return_value={"version": "1.0.1", "sourceCommit": "2" * 40}), patch.object(manage, "check", return_value=copy.deepcopy(report)):
+                with self.assertRaisesRegex(Blocked, "Git attributes changed"):
+                    manage.prepare(repo, FixtureClient(), policy, lock, report, root / "candidate", "automation/upstream-attributes")
+            self.assertFalse((root / "candidate").exists())
+            self.assertEqual(git(repo, "status", "--porcelain").stdout, b"")
+            self.assertNotEqual(git(repo, "show-ref", "--verify", "refs/heads/automation/upstream-attributes", check=False).returncode, 0)
 
     def test_conflict_before_candidate_creation_and_no_source_mutation(self):
         with tempfile.TemporaryDirectory() as directory:

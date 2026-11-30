@@ -319,6 +319,13 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         var sha = Sha(main["sha"]);
         if (sha.Length == 0) throw new JsonException();
         state.MainCommit = sha;
+        // The next request can fail after main advances. Keep historical tested
+        // versions, but never attach the old main's proof to the new commit.
+        if (state.MainCheck?.Commit != sha)
+        {
+            state.MainCheck = null;
+            state.MainValidationSource = "";
+        }
         var workflow = await GetApiAsync(Project, "/actions/workflows/suite.yml/runs?branch=main&per_page=30", ct);
         var runs = workflow["workflow_runs"] as JsonArray ?? throw new JsonException();
         var entries = runs.OfType<JsonObject>().Where(item => Text(item["head_branch"]) == "main")

@@ -41,6 +41,13 @@
 - 改动：保留 DeepSeek 与 Step 原有专用协议，为用户在统一页面明确指定的其他 TTS 模型使用标准 `/audio/speech` 请求，携带完整模型 ID、音色与 `response_format=wav`；普通聊天模型不会自动分配到 TTS 任务。
 - 验证：回复必须具有兼容的音频类型、实际 RIFF/WAVE 文件头与完整长度，JSON 错误或截断音频不会作为语音发送。`check_maibot_host_contract.py` 在真实本地 MaiBot wheel 的 OpenAI 客户端与真实 OpenAI SDK 上运行本机 HTTP 测试，覆盖标准语音模型、原有厂商分支及错误媒体。
 
+## MaiBot 文件网关的实际附件元数据
+
+- 文件：`vendor/maibot/src/platform_io/drivers/plugin_driver.py`。
+- 改动：宿主按真实会话执行 `ensure(file_ref, session_id)` 后，将已落盘附件的实际 `size` 与 `sha256` 注入网关负载，并保留调用者指定的显示名称；下载票据仍由宿主按同一会话签发。
+- 原因：通过 custom file_ref 或转发发送尚未下载的远端附件时，旧组件中的大小可能为 0 或平台声明值。仅注入下载 URL 会使 Q-PET 将有效文件判为大小不符；应在宿主完成下载后更新权威元数据，不能取消接收端的长度和摘要校验。
+- 验证：`check_maibot_host_contract.py` 使用实际 Host 文件服务、SQLite 存储、插件驱动与本机 HTTP 下载，将旧大小为 0 的远端附件投递到网关，检查实际大小、SHA-256、显示名称及下载票据，并验证换到未授权会话后不会再次调用网关。
+
 ## 构建与分发
 
 - 对固定原始 Git 树的完整性复核发现，早期导入遗漏了 LLBot `packages/plugin-sdk/bin/luckylillia-plugin.mjs`、AstrBot `AGENTS.md` 和 `dashboard/src/assets/mdi-subset` 的 CSS、WOFF、WOFF2。现已按锁定提交恢复原始字节；这些是原始源码/资源，不是新写的替代实现。维护器对已经逐文件验证的 vendor 快照显式纳入 Git，避免根目录的 `bin/` 等忽略规则再次漏掉上游文件。

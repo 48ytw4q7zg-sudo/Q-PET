@@ -42,7 +42,8 @@ internal static class QqFileChecks
             !args.TryGetProperty("message",out _),"ordinary group files use the real LLBot upload action with sanitized names and bounded bytes, never a local path");
         await Acknowledge(peer,action,new{file_id="group-file-receipt"});
         var result=await upload;
-        check(result.Sent&&result.MessageId is null&&result.Receipt is {Kind:"file",FileId:"group-file-receipt",Action:"upload_group_file",TargetId:"33301",Direct:false}&&messageAcknowledgements==0,
+        check(result.Sent&&result.MessageId is null&&result.Receipts is {Count:1}&&
+            result.Receipts[0] is {Status:"sent",FileId:"group-file-receipt",Action:"upload_group_file",MessageId:null}&&messageAcknowledgements==0,
             "a group file_id is a typed successful upload receipt and is never inserted into QQ message-id bookkeeping");
 
         upload=bridge.SendSegmentsAsync("owner",new JsonArray(File()),"90001",CancellationToken.None,"22201");
@@ -51,8 +52,9 @@ internal static class QqFileChecks
             "ordinary private files use the configured owner and the verified private-file action schema");
         await Acknowledge(peer,action,new{file_id="private-file-receipt"});
         result=await upload;
-        check(result.Sent&&result.MessageId is null&&result.Receipt is {FileId:"private-file-receipt",Direct:true,AccountId:"90001",TargetId:"22201"},
-            "private file receipts preserve the authenticated account and exact recipient without inventing a message id");
+        check(result.Sent&&result.MessageId is null&&result.Receipts is {Count:1}&&
+            result.Receipts[0] is {Status:"sent",FileId:"private-file-receipt",Action:"upload_private_file",MessageId:null},
+            "private file receipts confirm the actual upload action without inventing a message id");
 
         foreach(var source in new[]{"file:///C:/private.txt",@"C:\private.txt","/etc/passwd","http://127.0.0.1/private.txt","https://example.invalid/file"}){
             var denied=await bridge.SendSegmentsAsync("owner",new JsonArray(File(source:source)),"90001",CancellationToken.None,"22201");
@@ -66,12 +68,13 @@ internal static class QqFileChecks
         upload=bridge.SendSegmentsAsync("owner",new JsonArray(File()),"90001",CancellationToken.None);
         action=await Action();await Acknowledge(peer,action,new{message_id=81234});
         result=await upload;
-        check(!result.Sent&&result.Status=="unknown"&&result.Receipt is null,
+        check(!result.Sent&&result.Status=="unknown"&&result.Receipts?.Single() is {Status:"unknown",FileId:null,MessageId:null},
             "a file action with only message_id and no file_id remains uncertain");
         upload=bridge.SendSegmentsAsync("owner",new JsonArray(File()),"90001",CancellationToken.None);
         action=await Action();await Acknowledge(peer,action,new{file_id="not-a-success"},ok:false);
         result=await upload;
-        check(!result.Sent&&result.Status=="failed"&&result.Receipt is null,"an explicitly failed file action cannot be made successful by a stray file_id");
+        check(!result.Sent&&result.Status=="failed"&&result.Receipts?.Single() is {Status:"failed",FileId:null,MessageId:null},
+            "an explicitly failed file action cannot be made successful by a stray file_id");
         using(var canceled=new CancellationTokenSource()){
             upload=bridge.SendSegmentsAsync("owner",new JsonArray(File()),"90001",canceled.Token);
             action=await Action();canceled.Cancel();result=await upload;
@@ -88,7 +91,7 @@ internal static class QqFileChecks
         async Task<OutboxResult> Send(CooperationScope scope,JsonArray segments,CancellationToken ct){
             var sent=await bridge.SendSegmentsAsync(scope.Kind=="private"?"owner":"qq-group:"+scope.Id,segments,scope.BotQq,ct,scope.Id);
             return new(sent.Status=="unknown"?"uncertain":sent.Status,long.TryParse(sent.MessageId,out var messageId)?messageId:null,
-                Receipts:sent.Receipt is {} receipt?[receipt]:null);
+                Receipts:sent.Receipts);
         }
         using var orchestrator=new CompanionOrchestrator(state,()=>options,Send);
         await using var host=new CooperationHost(orchestrator);await host.StartAsync(0);
@@ -136,18 +139,36 @@ internal static class QqFileChecks
         check(action.GetProperty("action").GetString()=="send_group_msg","mixed delivery preserves the trailing message order");
         await Acknowledge(peer,action,new{message_id=91002});receipt=await Response(callback);
         check(receipt["status"]?.ToString()=="sent"&&receipt["qqMessageId"]?.GetValue<long>()==91002&&receipt["completedActions"]?.GetValue<int>()==3&&
-            receipt["receipts"]!.AsArray().Select(r=>r!["kind"]!.ToString()).SequenceEqual(new[]{"message","file","message"}),
+            receipt["receipts"]!.AsArray().Select(r=>r!["action"]!.ToString()).SequenceEqual(new[]{"send_group_msg","upload_group_file","send_group_msg"})&&
+            receipt["receipts"]!.AsArray().All(r=>r?["status"]?.ToString()=="sent"),
             "mixed success exposes the ordered per-action receipts and only uses an actual message id for the legacy field");
 
         var partial=Body("partial-failure",new JsonArray(File(),Text("reject this")),"file-owner-stream");
         callback=http.PostAsJsonAsync("bridge/v1/deliveries",partial);
         action=await Action();await Acknowledge(peer,action,new{file_id="already-uploaded"});
         action=await Action();await Acknowledge(peer,action,new{},ok:false);receipt=await Response(callback);
-        check(receipt["status"]?.ToString()=="failed"&&receipt["completedActions"]?.GetValue<int>()==1&&receipt["totalActions"]?.GetValue<int>()==2&&
-            receipt["fileReceipts"]?[0]?["fileId"]?.ToString()=="already-uploaded"&&receipt["qqMessageId"] is null,
-            "a rejected later action leaves an explicit partial failure and retains the confirmed private file upload");
+        check(receipt["status"]?.ToString()=="uncertain"&&receipt["completedActions"]?.GetValue<int>()==1&&receipt["totalActions"]?.GetValue<int>()==2&&
+            receipt["fileReceipts"]?[0]?["fileId"]?.ToString()=="already-uploaded"&&receipt["qqMessageId"] is null&&
+            receipt["receipts"]?[1]?["status"]?.ToString()=="failed",
+            "a rejected later action marks the batch uncertain and retains both the confirmed private file and the rejected action");
         await Response(http.PostAsJsonAsync("bridge/v1/deliveries",partial));
         check(!gateway.Frames.Reader.TryRead(out _),"replaying a partial failure never repeats the already uploaded file");
+
+        var voice=new JsonObject{["type"]="record",["data"]=new JsonObject{
+            ["file"]="base64://"+Convert.ToBase64String(Encoding.ASCII.GetBytes("RIFFfixture!WAVEfmt fixture audio bytes"))}};
+        callback=http.PostAsJsonAsync("bridge/v1/deliveries",Body("revoked-batch-speech",new JsonArray(File(),Text("later text"),File(),voice)));
+        action=await Action();options=options with{TtsEnabled=false};
+        await Acknowledge(peer,action,new{file_id="before-speech-revocation"});receipt=await Response(callback);
+        check(receipt["status"]?.ToString()=="uncertain"&&receipt["completedActions"]?.GetValue<int>()==1&&receipt["totalActions"]?.GetValue<int>()==4&&
+            receipt["fileReceipts"]?[0]?["fileId"]?.ToString()=="before-speech-revocation"&&receipt["receipts"]?[1]?["status"]?.ToString()=="failed"&&
+            !gateway.Frames.Reader.TryRead(out _),"revoking speech while a file awaits ACK stops every remaining action of the original voice batch and preserves its uploaded prefix");
+        options=options with{TtsEnabled=true};
+        var oversized=Body("over-total-before-first-send",new JsonArray(Text("must stay unsent"),
+            File(source:"base64://"+Convert.ToBase64String(new byte[3*1024*1024])),
+            File(source:"base64://"+Convert.ToBase64String(new byte[2*1024*1024+1]))));
+        var oversizedResult=await orchestrator.AcceptReplyAsync(oversized,CancellationToken.None);
+        check(oversizedResult.Status=="failed"&&oversizedResult.Receipts is null&&!gateway.Frames.Reader.TryRead(out _),
+            "splitting cannot bypass the full batch's five-MiB preflight or send a text prefix before a later attachment is rejected");
 
         var blocker=Body("queue-blocker",new JsonArray(File()));
         var blocked=orchestrator.AcceptReplyAsync(blocker,CancellationToken.None);

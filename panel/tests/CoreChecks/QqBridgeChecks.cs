@@ -99,6 +99,173 @@ internal static class QqBridgeChecks
             observed.All(s=>!s.Contains(Token,StringComparison.Ordinal)&&!s.Contains(PrivateBody,StringComparison.Ordinal)),
             "QQ diagnostics use only the injected fixture token, send no actions and expose no private details");
         await DeliveryChecksAsync(check);
+        await FileDeliveryChecksAsync(check);
+    }
+
+    private static async Task FileDeliveryChecksAsync(Action<bool,string> check)
+    {
+        await using var gateway=await Gateway.OpenAsync();
+        var config=new SocialSettings{QqEnabled=true,OwnerQq="22201",Groups=["33301"],Gateway=gateway.Url+"/probe"};
+        int acknowledged=0;
+        var messageReceipts=new ConcurrentQueue<QqSendReceipt>();
+        await using var bridge=new QqBridge(()=>Volatile.Read(ref config),(_,_)=>
+            Task.FromResult(new SocialPlan(false,[],true,null,"inspect","cooperation:maibot")),
+            (_,_)=>false,(_,_,_)=>Interlocked.Increment(ref acknowledged),(_,_)=>{},()=>Token,messageReceipts.Enqueue);
+        var peer=await gateway.Connections.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(8));
+        await SendAsync(peer,new{post_type="meta_event",meta_event_type="lifecycle",sub_type="connect",self_id=90001,time=1});
+        using(var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            while(!bridge.Ready)await Task.Delay(10,timeout.Token);
+
+        const string SmallFile="base64://ZmlsZQ==";
+        static JsonObject Text(string text)=>new(){["type"]="text",["data"]=new JsonObject{["text"]=text}};
+        static JsonObject File(string name,string payload=SmallFile)=>new(){["type"]="file",["data"]=new JsonObject{["name"]=name,["file"]=payload}};
+        static JsonObject Media(string type)=>new(){["type"]=type,["data"]=new JsonObject{["file"]=SmallFile}};
+        Task<JsonElement> Next()=>gateway.Frames.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        ValueTask Reply(JsonElement action,object? data,string status="ok",int retcode=0)=>
+            SendAsync(peer,new{echo=action.GetProperty("echo").GetString(),status,retcode,data});
+        static IReadOnlyList<QqActionReceipt> Receipts(QqSendResult result)=>result.Receipts??[];
+
+        // Larger than a single fixture receive buffer, so a truncated WebSocket
+        // message cannot accidentally make small-file-only tests pass.
+        var largePayload="base64://"+Convert.ToBase64String(Enumerable.Range(0,12000).Select(i=>(byte)(i%251)).ToArray());
+        var privateFile=bridge.SendSegmentsAsync("owner",new JsonArray(File("分析报告.pdf",largePayload)),"90001",CancellationToken.None,"22201");
+        var action=await Next();
+        var args=action.GetProperty("params");
+        check(action.GetProperty("action").GetString()=="upload_private_file"&&args.GetProperty("user_id").GetString()=="22201"&&
+            args.GetProperty("name").GetString()=="分析报告.pdf"&&args.GetProperty("file").GetString()==largePayload&&
+            !args.TryGetProperty("message",out _)&&!args.TryGetProperty("group_id",out _),
+            "private ordinary files use upload_private_file with the original name and complete inline bytes");
+        await Reply(action,new{file_id="private-file-uuid"});
+        var result=await privateFile.WaitAsync(TimeSpan.FromSeconds(5));
+        check(result.Sent&&result.Status=="sent"&&result.MessageId is null&&Receipts(result) is [{Action:"upload_private_file",Status:"sent",FileId:"private-file-uuid",MessageId:null,Name:"分析报告.pdf"}]&&
+            acknowledged==0&&messageReceipts.IsEmpty,
+            "a file_id-only acknowledgement confirms a private file without inventing a message id or quote receipt");
+
+        var groupFile=bridge.SendSegmentsAsync("qq-group:33301",new JsonArray(File("group.txt")),"90001",CancellationToken.None,"33301");
+        action=await Next();args=action.GetProperty("params");
+        check(action.GetProperty("action").GetString()=="upload_group_file"&&args.GetProperty("group_id").GetString()=="33301"&&
+            args.GetProperty("name").GetString()=="group.txt"&&!args.TryGetProperty("user_id",out _)&&!args.TryGetProperty("message",out _),
+            "group ordinary files use upload_group_file for the already authorized target");
+        await Reply(action,new{file_id="/group-file-uuid",message_id=999999});
+        result=await groupFile.WaitAsync(TimeSpan.FromSeconds(5));
+        check(result.Sent&&result.MessageId is null&&Receipts(result) is [{Action:"upload_group_file",Status:"sent",FileId:"/group-file-uuid",MessageId:null}]&&
+            acknowledged==0&&messageReceipts.IsEmpty,
+            "file actions retain file identity separately even if a gateway adds an unrelated message_id");
+
+        var mediaSegments=new JsonArray(Text("media regression"),Media("image"),Media("record"),Media("video"));
+        var media=bridge.SendSegmentsAsync("qq-group:33301",mediaSegments,"90001",CancellationToken.None);
+        action=await Next();
+        check(action.GetProperty("action").GetString()=="send_group_msg"&&
+            JsonNode.DeepEquals(JsonNode.Parse(action.GetProperty("params").GetProperty("message").GetRawText()),mediaSegments),
+            "text, image, record and video retain the existing ordinary message action and segment order");
+        await Reply(action,new{message_id=910001});
+        result=await media.WaitAsync(TimeSpan.FromSeconds(5));
+        check(result.Sent&&result.MessageId=="910001"&&Receipts(result) is [{Action:"send_group_msg",Status:"sent",MessageId:"910001",FileId:null}]&&acknowledged==1,
+            "ordinary multimedia delivery still uses a real QQ message acknowledgement");
+
+        var mixed=bridge.SendSegmentsAsync("qq-group:33301",new JsonArray(Text("before"),Media("image"),File("first.txt"),File("second.txt"),Text("after")),"90001",CancellationToken.None);
+        var expectedActions=new[]{"send_group_msg","upload_group_file","upload_group_file","send_group_msg"};
+        var actualActions=new List<string>();
+        for(int index=0;index<expectedActions.Length;index++){
+            action=await Next();actualActions.Add(action.GetProperty("action").GetString()!);args=action.GetProperty("params");
+            check(actualActions[index]==expectedActions[index]&&!gateway.Frames.Reader.TryRead(out _),
+                "mixed file delivery waits for each preceding acknowledgement at step "+index);
+            if(index==0)check(args.GetProperty("message").GetArrayLength()==2&&args.GetProperty("message")[0].GetProperty("data").GetProperty("text").GetString()=="before",
+                "a contiguous text and image prefix remains one message before the first file");
+            else if(index is 1 or 2)check(args.GetProperty("name").GetString()==(index==1?"first.txt":"second.txt"),
+                "each file keeps its own name and position in a mixed delivery");
+            else check(args.GetProperty("message").GetArrayLength()==1&&args.GetProperty("message")[0].GetProperty("data").GetProperty("text").GetString()=="after",
+                "the trailing message is delivered only after both files");
+            await Reply(action,index is 1 or 2?(object)new{file_id="mixed-file-"+index}:new{message_id=910010+index});
+        }
+        result=await mixed.WaitAsync(TimeSpan.FromSeconds(5));
+        var mixedReceipts=Receipts(result);
+        check(result.Sent&&result.Status=="sent"&&mixedReceipts.Count==4&&mixedReceipts.Select(x=>x.Action).SequenceEqual(expectedActions)&&
+            mixedReceipts.All(x=>x.Status=="sent")&&mixedReceipts[0].MessageId=="910010"&&mixedReceipts[1].FileId=="mixed-file-1"&&
+            mixedReceipts[2].FileId=="mixed-file-2"&&mixedReceipts[3].MessageId=="910013"&&
+            mixedReceipts.Where(x=>x.FileId is not null).All(x=>x.MessageId is null)&&!gateway.Frames.Reader.TryRead(out _),
+            "a mixed delivery retains ordered receipts for every message and file without an extra send after upload");
+
+        var invalidReplies=new (string Name,string Status,int Retcode,object? Data)[]{
+            ("empty data","ok",0,new{}),
+            ("message id only","ok",0,new{message_id=920001}),
+            ("empty file id","ok",0,new{file_id=""}),
+            ("missing data","ok",0,null),
+            ("failed status","failed",1200,new{file_id="not-confirmed"}),
+            ("async status","async",0,new{file_id="not-confirmed"}),
+            ("nonzero retcode","ok",1,new{file_id="not-confirmed"})
+        };
+        foreach(var invalid in invalidReplies){
+            var before=gateway.TextFrames;
+            var pending=bridge.SendSegmentsAsync("owner",new JsonArray(File("unconfirmed.txt"),Text("must not follow")),"90001",CancellationToken.None);
+            action=await Next();await Reply(action,invalid.Data,invalid.Status,invalid.Retcode);
+            result=await pending.WaitAsync(TimeSpan.FromSeconds(5));
+            check(!result.Sent&&result.MessageId is null&&Receipts(result).All(x=>x.Status!="sent")&&
+                gateway.TextFrames==before+1&&!gateway.Frames.Reader.TryRead(out _),
+                "file acknowledgement with "+invalid.Name+" is not successful and stops subsequent actions");
+        }
+
+        var partial=bridge.SendSegmentsAsync("qq-group:33301",new JsonArray(Text("confirmed prefix"),File("failed.txt"),Text("must not follow")),"90001",CancellationToken.None);
+        action=await Next();await Reply(action,new{message_id=930001});
+        action=await Next();await Reply(action,null,"failed",1200);
+        result=await partial.WaitAsync(TimeSpan.FromSeconds(5));
+        check(!result.Sent&&result.Status=="unknown"&&Receipts(result) is [
+                {Action:"send_group_msg",Status:"sent",MessageId:"930001"},
+                {Action:"upload_group_file",Status:"failed"}]&&!gateway.Frames.Reader.TryRead(out _),
+            "failure after a confirmed prefix preserves both receipts and marks the whole batch uncertain");
+
+        var revoked=bridge.SendSegmentsAsync("qq-group:33301",new JsonArray(File("already-started.txt"),Text("revoked suffix")),"90001",CancellationToken.None);
+        action=await Next();
+        Volatile.Write(ref config,config with{Groups=[]});
+        await Reply(action,new{file_id="confirmed-before-revocation"});
+        result=await revoked.WaitAsync(TimeSpan.FromSeconds(5));
+        check(!result.Sent&&result.Status=="unknown"&&Receipts(result).Any(x=>x is {Action:"upload_group_file",Status:"sent",FileId:"confirmed-before-revocation"})&&
+            !gateway.Frames.Reader.TryRead(out _),
+            "authorization is checked again before the next action while already confirmed files retain their receipt");
+        Volatile.Write(ref config,config with{Groups=["33301"]});
+
+        using(var cancelled=new CancellationTokenSource()){
+            var interrupted=bridge.SendSegmentsAsync("owner",new JsonArray(Text("confirmed before cancellation"),File("cancelled.txt"),Text("cancelled suffix")),"90001",cancelled.Token);
+            action=await Next();await Reply(action,new{message_id=940001});
+            var lateAction=await Next();
+            cancelled.Cancel();
+            result=await interrupted.WaitAsync(TimeSpan.FromSeconds(5));
+            check(!result.Sent&&result.Status=="unknown"&&Receipts(result) is [
+                    {Action:"send_private_msg",Status:"sent",MessageId:"940001"},
+                    {Action:"upload_private_file",Status:"unknown"}]&&!gateway.Frames.Reader.TryRead(out _),
+                "cancellation after dispatch leaves an uncertain file receipt and does not send the remaining batch");
+            var priorAcknowledged=acknowledged;
+            await Reply(lateAction,new{file_id="late-file-id",message_id=940099});
+            var nextMessage=bridge.SendSegmentsAsync("owner",new JsonArray(Text("after late acknowledgement")),"90001",CancellationToken.None);
+            action=await Next();
+            check(action.GetProperty("action").GetString()=="send_private_msg"&&
+                action.GetProperty("params").GetProperty("message")[0].GetProperty("data").GetProperty("text").GetString()=="after late acknowledgement",
+                "a late file acknowledgement never triggers an automatic file retry");
+            await Reply(action,new{message_id=940002});
+            check((await nextMessage.WaitAsync(TimeSpan.FromSeconds(5))).Sent&&acknowledged==priorAcknowledged+1&&
+                !messageReceipts.Any(x=>x.MessageId=="940099")&&!gateway.Frames.Reader.TryRead(out _),
+                "late file acknowledgements cannot become ordinary message receipts or resurrect cancelled suffixes");
+        }
+
+        var beforeInvalid=gateway.TextFrames;
+        foreach(var payload in new[]{"file:///private/report.pdf","/tmp/private-report.pdf","base64://invalid!"}){
+            result=await bridge.SendSegmentsAsync("owner",new JsonArray(Text("must not precede invalid attachment"),File("invalid.pdf",payload)),"90001",CancellationToken.None);
+            check(!result.Sent,"invalid ordinary file input is rejected before dispatch: "+payload.Split(':')[0]);
+        }
+        var oversized="base64://"+Convert.ToBase64String(new byte[4*1024*1024+1]);
+        result=await bridge.SendSegmentsAsync("owner",new JsonArray(Text("must not precede oversized file"),File("too-large.bin",oversized)),"90001",CancellationToken.None);
+        check(!result.Sent,"an ordinary file exceeding the per-file limit is rejected before any message prefix");
+        var nearLimit="base64://"+Convert.ToBase64String(new byte[3*1024*1024]);
+        var overTotal="base64://"+Convert.ToBase64String(new byte[2*1024*1024+1]);
+        result=await bridge.SendSegmentsAsync("owner",new JsonArray(File("one.bin",nearLimit),File("two.bin",overTotal)),"90001",CancellationToken.None);
+        check(!result.Sent,"ordinary files exceeding the combined attachment limit are rejected as one batch");
+        using(var cancelled=new CancellationTokenSource()){
+            cancelled.Cancel();
+            result=await bridge.SendSegmentsAsync("owner",new JsonArray(File("not-started.txt")),"90001",cancelled.Token);
+            check(!result.Sent&&result.Status=="failed","cancellation before dispatch is a definite non-send");
+        }
+        check(gateway.TextFrames==beforeInvalid&&!gateway.Frames.Reader.TryRead(out _),
+            "preflight rejects local paths, invalid bytes, excessive files and cancelled work before external side effects");
     }
 
     private static async Task DeliveryChecksAsync(Action<bool,string> check)

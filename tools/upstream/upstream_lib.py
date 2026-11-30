@@ -446,6 +446,40 @@ def write_tree(tree: Tree, destination: Path) -> None:
                 target.chmod(0o755)
 
 
+def stage_exact_tree(repo: Path, prefix: str, tree: Tree) -> None:
+    """Stage verified bytes and Git modes without relying on host file modes."""
+    safe_path(prefix)
+    validate_tree(tree)
+    # Upstream may track paths such as bin/ that the parent repository ignores.
+    git(repo, "add", "--force", "--all", "--", prefix)
+    indexed = {}
+    for entry in git(repo, "ls-files", "--stage", "-z", "--", prefix).stdout.split(b"\0"):
+        if not entry:
+            continue
+        details, name = entry.split(b"\t", 1)
+        mode, blob, stage = details.decode().split()
+        path = name.decode("utf-8")
+        if stage != "0" or not path.startswith(prefix + "/"):
+            raise UpdateError("The candidate index contains an unresolved source entry.")
+        indexed[path[len(prefix) + 1:]] = mode, blob
+    if set(indexed) != set(tree):
+        raise Blocked("The staged source file list differs from the verified merged tree.")
+    modes = bytearray()
+    for path, (mode, payload) in sorted(tree.items()):
+        staged_mode, blob = indexed[path]
+        if blob != git_blob_sha(payload):
+            # Git clean/eol attributes can otherwise transform bytes after
+            # provenance was recorded. Do not label transformed source as the
+            # exact verified merge or silently change its attributes to fit.
+            raise Blocked("Git attributes changed verified source bytes while staging; review the source attributes explicitly.")
+        if staged_mode != mode:
+            modes.extend(f"{mode} {blob}\t{prefix}/{path}\0".encode("utf-8"))
+    if modes:
+        # Windows placeholders and core.filemode=false cannot represent all
+        # Git modes on disk; the already verified blob remains unchanged.
+        git(repo, "update-index", "-z", "--index-info", data=bytes(modes))
+
+
 def read_metadata(tree: Tree, path: str) -> dict:
     try:
         data = tree[path][1].decode("utf-8-sig")

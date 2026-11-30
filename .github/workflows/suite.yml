@@ -98,9 +98,19 @@ jobs:
         shell: powershell
         run: ./tools/tests/suite-installer.tests.ps1 -WindowsLifecycle
   maibot-runtime:
-    name: Actual MaiBot source backend and SDK runtime
-    runs-on: ubuntu-latest
+    name: Actual MaiBot source backend and SDK runtime (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: .runtime/maibot-backend-ci/venv/bin/python
+          - os: windows-latest
+            python: .runtime/maibot-backend-ci/venv/Scripts/python.exe
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      MAIBOT_RUNTIME_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,12 +120,17 @@ jobs:
         with:
           python-version: '3.13'
       - name: Build the actual backend with its pinned runtime dependencies
-        shell: bash
+        shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check uv==0.13.10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/suite/tests/install_maibot_ci.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise real Host, Planner, tool discovery and gateway callbacks
-        run: python tools/suite/tests/smoke_maibot_runtime.py --python .runtime/maibot-backend-ci/venv/bin/python
+        shell: pwsh
+        run: |
+          python tools/suite/tests/smoke_maibot_runtime.py --python $env:MAIBOT_RUNTIME_PYTHON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         # This fast backend check uses the pinned published Dashboard. The full
         # Windows source-install job below builds and verifies the local frontend.
   source-install:
