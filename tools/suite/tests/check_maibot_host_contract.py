@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import threading
 import wave
 
@@ -141,8 +142,10 @@ async def check_host_file_metadata() -> None:
                 remote = await disk_call(store.register_remote, session_id, "remote-source-message",
                                          "upstream-original.txt", 0, "text/plain", {}, "metadata-fixture-source")
                 assert remote.state == "remote" and remote.size == 0 and not remote.sha256
+                # This file fixture uses a fixed modern instant; platform-specific
+                # historical timestamp conversion is outside the file contract.
                 message = PluginMessageUtils._build_session_message_from_dict({
-                    "message_id": "host-file-output", "timestamp": "1", "platform": "qq",
+                    "message_id": "host-file-output", "timestamp": "1700000000", "platform": "qq",
                     "account_id": "90001", "scope": "qpet-cooperation", "session_id": session_id,
                     "message_info": {"user_info": {"user_id": "22201", "user_nickname": "File fixture"}},
                     "raw_message": [{"type": "file", "data": {
@@ -151,13 +154,38 @@ async def check_host_file_metadata() -> None:
                 driver = PluginPlatformDriver("host-file-contract", "qq", Gateway(), "qpet_cooperation_gateway",
                                               supports_send=True, plugin_id="qpet.cooperation-bridge")
                 route = RouteKey("qq", "90001", "qpet-cooperation")
+                ensure_failure = []
+                actual_ensure = service.ensure
+
+                async def observe_ensure(file_ref: str, session_id: str | None, *, admin: bool = False):
+                    try:
+                        return await actual_ensure(file_ref, session_id, admin=admin)
+                    except Exception as error:
+                        ensure_failure.append(type(error).__name__)
+                        raise
+
                 # Only the external adapter lookup and Host identity are fixtures;
                 # ensure, HTTP download, SQLite storage, serialization and dispatch are real.
                 with patch("src.files.service.get_file_service", return_value=service), \
                      patch("src.files.service.runtime_context", return_value=SimpleNamespace(bot_id="a" * 32)), \
+                     patch.object(service, "ensure", new=observe_ensure), \
                      patch.object(service, "resolve_url", new=AsyncMock(return_value=origin + "/remote")) as resolve:
                     receipt = await driver.send_message(message, route)
-                    assert receipt.status == DeliveryStatus.SENT and receipt.external_message_id is None, receipt
+                    if receipt.status != DeliveryStatus.SENT or receipt.external_message_id is not None:
+                        # Keep this fixture-only failure on one line so the outer
+                        # smoke diagnostic filter retains the actual error field.
+                        # Never print the receipt metadata or its download ticket.
+                        error = str(receipt.error or "").replace(origin, "<fixture-origin>")
+                        for location in (str(root), root.as_posix()):
+                            error = error.replace(location, "<fixture-root>")
+                        error = re.sub(r"/transfers/[A-Za-z0-9_-]+", "/transfers/<redacted>", error)
+                        print("QPetHostFileContractError: " + json.dumps({
+                            "status": receipt.status.value, "error": error[:600],
+                            "downloads": len(downloads), "gatewayCalls": len(calls),
+                            "ensureExceptionType": ensure_failure[-1] if ensure_failure else None,
+                        }, ensure_ascii=True), flush=True)
+                    assert receipt.status == DeliveryStatus.SENT and receipt.external_message_id is None, \
+                        "Host file gateway receipt failed; see QPetHostFileContractError above."
                     assert len(calls) == 1 and downloads == ["/remote"]
                     resolve.assert_awaited_once_with({})
                     delivered = calls[0]["args"]["message"]["raw_message"][0]["data"]
