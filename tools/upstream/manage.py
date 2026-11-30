@@ -17,6 +17,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from source_redactions import RECORD as REDACTION_RECORD, replay_tree as replay_redactions, verify_tree as verify_redactions
+
 from upstream_lib import (API, Blocked, COMPONENT_IDS, OfficialClient, UpdateError, checked_sha,
     check_compatibility, discover, git, json_bytes, merge_trees, read_git_tree,
     read_metadata, rebuild_component_lock, require_manifest_compatibility,
@@ -115,6 +118,21 @@ def provenance_entry(spec: dict, component: dict, source: dict, upstream: dict, 
             "localTreeSha256": tree_digest(local), "localChanges": patch_summary(upstream, local)}
 
 
+def merge_component_sources(repo: Path, component_id: str, upstream_base: dict, local: dict, incoming: dict) -> tuple[dict, dict | None]:
+    """Merge sanitized public trees; no removed credential enters Git patches."""
+    if component_id != "maibot":
+        return merge_trees(upstream_base, local, incoming), None
+    try:
+        base, _ = replay_redactions(repo, upstream_base)
+        verify_redactions(repo, local)
+        candidate, proof = replay_redactions(repo, incoming)
+        merged = merge_trees(base, local, candidate)
+        verify_redactions(repo, merged)
+        return merged, proof
+    except ValueError:
+        raise Blocked("The MaiBot provider credential redaction cannot be safely replayed; review its template layout.") from None
+
+
 def baseline(repo: Path, client: OfficialClient, policy: dict, lock: dict) -> dict:
     """Audit existing imports without relabeling locally patched trees as upstream."""
     head = checked_sha(git(repo, "rev-parse", "HEAD").stdout.decode().strip())
@@ -162,7 +180,7 @@ def prepare(repo: Path, client: OfficialClient, policy: dict, lock: dict, report
         raise UpdateError("Candidate worktree parent contains an unsafe symbolic link.")
     # No uncommitted vendor changes can be dropped: the merge's local side is
     # the exact base commit, which is also the publication base for guarded CI.
-    watched = ["deploy/components.lock.json"] + [value["directory"] for value in policy["components"].values()]
+    watched = ["deploy/components.lock.json", REDACTION_RECORD, "tools/source_redactions.py"] + [value["directory"] for value in policy["components"].values()]
     if git(repo, "status", "--porcelain", "--untracked-files=all", "--", *watched).stdout:
         raise Blocked("Commit local source/lock changes before preparing an update; uncommitted patches are never ignored.")
     if git(repo, "rev-parse", "HEAD").stdout.decode().strip() != base:
@@ -179,13 +197,15 @@ def prepare(repo: Path, client: OfficialClient, policy: dict, lock: dict, report
         incoming, source = snapshot(client, component["repository"], row["candidateCommit"], component["excludedPaths"])
         local = read_git_tree(repo, base, component["directory"])
         check_compatibility(component_id, component, lock, upstream_base, incoming, row, proposed)
-        merged = merge_trees(upstream_base, local, incoming)
+        merged, redaction = merge_component_sources(repo, component_id, upstream_base, local, incoming)
         # Local metadata edits survive the merge, but cannot silently negate
         # the source builder's version/license/runtime compatibility gates.
         check_compatibility(component_id, component, lock, local, merged, row, proposed)
         updated["components"][component_id] = rebuild_component_lock(client, spec, component, row, source, incoming)
         prepared[component_id] = merged
         provenance.setdefault("components", {})[component_id] = provenance_entry(updated["components"][component_id], component, source, incoming, merged)
+        if redaction is not None:
+            provenance["components"][component_id]["sourceRedactions"] = [redaction]
     # Existing source edits may have landed since the previous maintenance
     # manifest. Refresh their evidence without reimporting unchanged sources.
     for component_id in ORDER:

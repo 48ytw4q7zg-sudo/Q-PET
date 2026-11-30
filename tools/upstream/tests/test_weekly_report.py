@@ -168,6 +168,45 @@ class WeeklyRulesTests(unittest.TestCase):
         self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
         self.assertNotEqual(first["number"], 7)
 
+    def test_weekly_marker_must_be_the_exact_first_line_before_a_bot_issue_is_adopted(self):
+        result = report()
+        marker = weekly.issue_marker(result["week"])
+        for body in ("Quoted report:\n" + marker, "\n" + marker, " " + marker, "> " + marker):
+            with self.subTest(body=body):
+                api = IssueApi()
+                api.items = [{"number": 7, "body": body, "user": copy.deepcopy(api.bot)}]
+                created = weekly.sync_issue(api, result, AFTER)
+                self.assertEqual(created["status"], "created")
+                self.assertNotEqual(created["number"], 7)
+                self.assertEqual(api.items[0]["body"], body)
+                self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
+
+    def test_weekly_marker_with_unverified_bot_identity_stops_all_writes(self):
+        result = report()
+        marker = weekly.issue_marker(result["week"])
+        for identity in (
+            {"login": "github-actions[bot]"},
+            {"login": "github-actions[bot]", "id": 17, "type": "Bot"},
+            {"login": "github-actions[bot]", "id": 41898282, "type": "User"},
+            {"login": "github-actions[bot]", "id": "41898282", "type": "Bot"},
+        ):
+            with self.subTest(identity=identity):
+                api = IssueApi()
+                api.items = [{"number": 7, "body": marker + "\n", "user": identity}]
+                with self.assertRaises(weekly.EvidenceError):
+                    weekly.sync_issue(api, result, AFTER)
+                self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+
+    def test_duplicate_exact_bot_weekly_issues_stop_without_changing_either(self):
+        result = report()
+        api = IssueApi()
+        marker = weekly.issue_marker(result["week"])
+        api.items = [{"number": number, "body": marker + "\r\n", "user": copy.deepcopy(api.bot)}
+                     for number in (7, 8)]
+        with self.assertRaises(weekly.EvidenceError):
+            weekly.sync_issue(api, result, AFTER)
+        self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+
     def test_changed_evidence_updates_one_issue_and_lost_create_ack_does_not_duplicate(self):
         class LostAck(IssueApi):
             def request(self, method, path, body=None, **kwargs):
@@ -212,6 +251,7 @@ class WeeklyRulesTests(unittest.TestCase):
 
 class IssueApi:
     repository = "48ytw4q7zg-sudo/Q-PET"
+    bot = {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}
 
     def __init__(self):
         self.calls, self.items = [], []
@@ -221,7 +261,7 @@ class IssueApi:
         if method == "GET" and path.startswith("/issues?"):
             return self.items
         if method == "POST" and path == "/issues":
-            item = {"number": 57, "body": body["body"], "user": {"login": "github-actions[bot]"}}
+            item = {"number": 57, "body": body["body"], "user": copy.deepcopy(self.bot)}
             self.items.append(item)
             return item
         if method == "PATCH" and path == "/issues/57":

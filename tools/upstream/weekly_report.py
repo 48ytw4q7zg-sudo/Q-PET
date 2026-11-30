@@ -580,7 +580,13 @@ def _find_issue(api, marker):
             raise EvidenceError("Weekly issue inventory could not be verified.")
         matches += [item for item in values if isinstance(item, dict) and "pull_request" not in item
                     and isinstance(item.get("user"), dict) and item["user"].get("login") == "github-actions[bot]"
-                    and isinstance(item.get("body"), str) and marker in item["body"]]
+                    and isinstance(item.get("body"), str) and item["body"].splitlines()
+                    and item["body"].splitlines()[0] == marker]
+        # A quoted marker or a display name alone cannot authorize modifying an
+        # existing issue. An inconsistent bot identity also forbids a new write.
+        if any(type(item["user"].get("id")) is not int or item["user"]["id"] != 41898282
+               or item["user"].get("type") != "Bot" for item in matches):
+            raise EvidenceError("Weekly issue bot identity could not be verified; no issue was changed.")
         if len(values) < 100:
             if len(matches) > 1:
                 raise EvidenceError("More than one bot issue has the same weekly identity; no issue was changed.")

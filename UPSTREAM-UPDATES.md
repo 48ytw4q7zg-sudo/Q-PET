@@ -132,10 +132,10 @@ $QPetPython = $QPetInstalled.paths.python
 $QPetGit = $QPetInstalled.paths.git
 $env:PATH = (Split-Path -Parent $QPetGit) + [IO.Path]::PathSeparator + $env:PATH
 
-# 默认计划：北京时间每周一 11:17，启用检查和验证后自动合并。
+# 默认计划：新加坡/北京时间每周一 11:17，自动检查、准备更新与验证，等待非作者审核。
 & $QPetPython .\tools\upstream\set_schedule.py `
     --day monday --hour 11 --minute 17 --timezone Asia/Shanghai `
-    --enabled --auto-merge
+    --enabled --no-auto-merge
 if ($LASTEXITCODE -ne 0) { throw '计划修改失败，请查看上面的错误。' }
 ```
 

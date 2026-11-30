@@ -13,9 +13,9 @@ on:
         options: [check, update]
         default: update
       auto_merge:
-        description: Merge only after all source, install and runtime gates succeed
+        description: Request merge only when repository policy and branch reviews also allow it
         type: boolean
-        default: true
+        default: false
   push:
     branches: [main]
     paths:
