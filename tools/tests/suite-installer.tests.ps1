@@ -31,8 +31,16 @@ try {
     Assert-That ($plan.sourceMode -ceq 'Vendor') 'A fresh install must use local vendored source by default.'
     $candidatePlan = (& $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $planRoot -Plan -NoStart -SkipQPet -NoBind | Out-String) | ConvertFrom-Json
     Assert-That ($LASTEXITCODE -eq 0 -and !$candidatePlan.qpet -and !$candidatePlan.startAfterInstall) 'A staged candidate must disable Q-PET publication and process start.'
-    & $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $planRoot -Plan -NoBind 2>$null | Out-Null
-    Assert-That ($LASTEXITCODE -ne 0 -and !(Test-Path -LiteralPath $planRoot)) 'NoBind must reject any installer that can publish or start Q-PET.'
+    $savedErrorPreference = $ErrorActionPreference
+    try {
+        # Windows PowerShell turns native stderr into error records before the
+        # expected nonzero exit can be asserted. Limit that behavior to this call.
+        $ErrorActionPreference = 'Continue'
+        $noBindFailureText = (& $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $planRoot -Plan -NoBind 2>&1 | Out-String)
+        $noBindExitCode = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $savedErrorPreference }
+    Assert-That ($noBindExitCode -ne 0 -and $noBindFailureText.Contains('-NoBind requires -SkipQPet and -NoStart.') -and
+        !(Test-Path -LiteralPath $planRoot)) 'NoBind must reject any installer that can publish or start Q-PET.'
     $buildPlan = (& $shell -NoProfile -File (Join-Path $repo 'tools/Build-QPetSources.ps1') -Root $planRoot -Plan | Out-String) | ConvertFrom-Json
     Assert-That (!$buildPlan.modifiesFiles -and !$buildPlan.performsDownloads -and !(Test-Path -LiteralPath $planRoot)) 'Build planning must not create files or download tools.'
 
@@ -262,8 +270,10 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
         schemaVersion = 1; root = $beforeMove; paths = @{ astrbot = (Join-Path $beforeMove 'runtime/bin/astrbot.exe') }
     }
     $buildRootBefore = Join-Path $beforeMove 'build/vendor-fixture'
-    $productFiles = @('llbot/llbot.js', 'wheels/astrbot-4.29.4-py3-none-any.whl',
-        'wheels/maibot-1.4.8-py3-none-any.whl', 'wheels/maibot_dashboard-1.10.8-py3-none-any.whl', 'maibot-onebot/_manifest.json')
+    $productFiles = @('llbot/llbot.js',
+        ('wheels/astrbot-' + $manifest.components.astrbot.version + '-py3-none-any.whl'),
+        ('wheels/maibot-' + $manifest.components.maibot.version + '-py3-none-any.whl'),
+        'wheels/maibot_dashboard-1.10.8-py3-none-any.whl', 'maibot-onebot/_manifest.json')
     foreach ($relative in $productFiles) {
         $fixture = Join-Path $buildRootBefore ('artifacts/' + $relative)
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $fixture))
