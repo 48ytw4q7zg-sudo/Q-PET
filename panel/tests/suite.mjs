@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capabilityPatch, personaPatch, capabilityDescription,
   upstreamDescription, upstreamMainDescription, upstreamMainLink, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription,
-  upstreamReviewDescription, localUpdateDescription, reviewEvidenceLinks } from '../www/suite.mjs';
+  upstreamReviewDescription, upstreamReportDescription, localUpdateDescription, reviewEvidenceLinks } from '../www/suite.mjs';
 import { socialSettingsPatch } from '../www/social.mjs';
 
 test('weekly review shows paused, unavailable and failed states without presenting an old report as fresh', () => {
@@ -15,6 +15,17 @@ test('weekly review shows paused, unavailable and failed states without presenti
   assert.match(upstreamReviewDescription({ ...value, running: true }), /正在收集/);
   assert.match(upstreamReviewDescription(value), /证据范围与限制/);
   assert.match(upstreamReviewDescription({ ...value, report: { potentialImpact: true } }), /可能影响/);
+});
+
+test('upstream reports distinguish notes, legacy records, unrecorded reports and bundled baselines', () => {
+  assert.match(upstreamReportDescription(null), /尚无/);
+  assert.match(upstreamReportDescription({ source: 'installed-seed', attemptStatus: 'ok' }), /不能据此认定/);
+  assert.match(upstreamReportDescription({ source: 'main-seed', attemptStatus: 'ok' }), /不能据此认定/);
+  const notes = upstreamReportDescription({ source: 'automation-status-notes', attemptStatus: 'failed', stage: 'validation_failed' });
+  assert.match(notes, /仓库最新检查：失败/);
+  assert.match(notes, /自动维护记录/);
+  assert.doesNotMatch(notes, /来自安装或 main 基线/);
+  assert.match(upstreamReportDescription({ source: 'automation-status-branch', attemptStatus: 'ok' }), /旧版维护记录/);
 });
 
 test('report links require both a supplied evidence id and a real GitHub HTTPS URL', () => {

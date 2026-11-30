@@ -235,6 +235,43 @@ class TransactionTests(unittest.TestCase):
         self.assertFalse(changed.exists())
         self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
 
+    def test_new_managed_source_cannot_overwrite_existing_personal_plugin_data(self):
+        relative = Path("instances/maibot/plugins/adapter/personal.toml")
+        personal = self.anchor / relative
+        write(personal, b'private_setting = "keep"\n')
+        original_build = self.runtime.build
+        def add_upstream_file(source, root):
+            original_build(source, root)
+            write(source / "vendor/maibot-onebot/personal.toml", b'private_setting = "new default"\n')
+            write(root / relative, b'private_setting = "new default"\n')
+        transaction = self.transaction()
+        with patch.object(self.runtime, "build", side_effect=add_upstream_file):
+            with self.assertRaises(local.LocalFailure) as error:
+                transaction.execute(self.prepare)
+        self.assertEqual(error.exception.code, "configuration_failed")
+        transaction.recover(error.exception.code)
+        self.assertEqual(personal.read_bytes(), b'private_setting = "keep"\n')
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+        self.assertTrue(local.read(self.anchor / local.REPORT)["autoRolledBack"])
+
+    def test_deleted_managed_llbot_file_blocks_switch_and_keeps_personal_deletion(self):
+        state = local.installed(self.anchor, self.home)
+        core = Path(state["paths"]["llbot"]).parent
+        deleted = core / "data/plugins/managed/plugin.js"
+        write(deleted, b"managed plugin code")
+        manifest = core.parent.parent / "artifacts.sha256.json"
+        managed = local.read(manifest)
+        managed[deleted.relative_to(core).as_posix()] = local.digest(deleted)
+        local.atomic(manifest, managed)
+        deleted.unlink()
+        transaction = self.transaction()
+        with self.assertRaises(local.LocalFailure) as error:
+            transaction.execute(self.prepare)
+        self.assertEqual(error.exception.code, "configuration_failed")
+        transaction.recover(error.exception.code)
+        self.assertFalse(deleted.exists())
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+
     def test_configure_cannot_drop_a_future_private_setting_or_change_a_saved_key(self):
         transaction = self.transaction()
         def dropped(source, root):

@@ -6,7 +6,8 @@
   "repository": "48ytw4q7zg-sudo/Q-PET",
   "defaultBranch": "main",
   "workflow": "suite.yml",
-  "statusBranch": "automation/upstream-status",
+  "statusRef": "refs/notes/qpet-upstream-status",
+  "cleanupMergedBranches": true,
   "schedule": {
     "cron": "17 3 * * 1",
     "timezone": "UTC"

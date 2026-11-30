@@ -376,6 +376,14 @@ def preserve_personal(old: Path, new: Path, home: Path, backup: Path) -> dict:
         if not path.is_file() or digest(path) != checksum:
             raise LocalFailure("configuration_failed")
     new_plugin_bytes = {path: path.read_bytes() for path in new_plugins}
+    # A newly managed source path may collide with existing untracked plugin
+    # configuration/data. It is not an old managed file we may replace. Refuse
+    # the switch instead of silently overwriting it after copying personal data.
+    for path, content in new_plugin_bytes.items():
+        previous = plain(old / path.relative_to(new))
+        if previous not in old_plugins and previous.exists():
+            if not previous.is_file() or previous.read_bytes() != content:
+                raise LocalFailure("configuration_failed")
     for field in ("astrbotBridge", "maibotBridge"):
         marker = Path(new_state["paths"][field]) / ".qpet-managed.json"
         new_plugin_bytes[marker] = marker.read_bytes()
@@ -400,12 +408,15 @@ def preserve_personal(old: Path, new: Path, home: Path, backup: Path) -> dict:
     if not old_core.is_relative_to(old / "apps") or not new_core.is_relative_to(new / "apps"):
         raise LocalFailure("invalid_installation")
     managed = read(old_core.parent.parent / "artifacts.sha256.json", 32 * 1024 * 1024)
+    for relative, checksum in managed.items():
+        path = plain(old_core / safe_path(relative))
+        if not path.is_file() or digest(path) != checksum:
+            # Deleting a managed file is also a local modification; preserve
+            # that decision in the old generation and require explicit review.
+            raise LocalFailure("configuration_failed")
     for path in files(old_core):
         relative = path.relative_to(old_core)
-        checksum = digest(path)
         if relative.as_posix() in managed:
-            if checksum != managed[relative.as_posix()]:
-                raise LocalFailure("configuration_failed")
             continue
         checksum, size = copy_verified(path, backup / "llbot" / relative)
         if (new_core / relative).exists() and digest(new_core / relative) != checksum:

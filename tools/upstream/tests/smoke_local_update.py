@@ -20,6 +20,34 @@ import local_update as local
 from upstream_lib import git
 
 
+GENERATION_CHECK = r"""
+param([string]$SelectedRoot, [string]$InactiveRoot)
+$ErrorActionPreference = 'Stop'
+$selected = Get-Content -LiteralPath (Join-Path $SelectedRoot 'state/install.json') -Raw | ConvertFrom-Json
+$inactive = if ($InactiveRoot) { Get-Content -LiteralPath (Join-Path $InactiveRoot 'state/install.json') -Raw | ConvertFrom-Json } else { $null }
+$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+foreach ($component in @('astrbot', 'maibot')) {
+    $entry = [string]$selected.paths.$component
+    $directory = Join-Path $SelectedRoot ('runtime\uv-tools\' + $component + '\')
+    $matching = @($processes | Where-Object {
+        $_.ExecutablePath -and ($_.ExecutablePath -ieq $entry -or
+            $_.ExecutablePath.StartsWith($directory, [StringComparison]::OrdinalIgnoreCase))
+    })
+    if (!$matching.Count) { throw 'The selected generation has no actual backend process from its own runtime.' }
+    if ($inactive) {
+        $oldEntry = [string]$inactive.paths.$component
+        $oldDirectory = Join-Path $InactiveRoot ('runtime\uv-tools\' + $component + '\')
+        $oldProcesses = @($processes | Where-Object {
+            $_.ExecutablePath -and ($_.ExecutablePath -ieq $oldEntry -or
+                $_.ExecutablePath.StartsWith($oldDirectory, [StringComparison]::OrdinalIgnoreCase))
+        })
+        if ($oldProcesses.Count) { throw 'The inactive generation still has a backend process.' }
+    }
+}
+Write-Output 'Actual backend executable paths match the selected generation.'
+"""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
@@ -48,6 +76,15 @@ def main():
     initial_settings = local.read(anchor / "config/suite.json")
     transaction = local.Transaction(anchor, home, uuid.uuid4().hex, runtime)
     expected_commit = git(repository, "rev-parse", "HEAD").stdout.decode().strip()
+    generation_check = Path(os.environ["RUNNER_TEMP"]) / ("qpet-generation-" + uuid.uuid4().hex + ".ps1")
+    generation_check.write_text(GENERATION_CHECK, encoding="utf-8")
+
+    def verify_generation(selected, inactive=None):
+        command = [runtime.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(generation_check),
+                   "-SelectedRoot", str(selected)]
+        if inactive is not None:
+            command.extend(["-InactiveRoot", str(inactive)])
+        runtime.run(command, "test_failed", 60, log=True)
 
     def reviewed_candidate(value):
         value.source = repository
@@ -58,12 +95,16 @@ def main():
         # Real installed processes establish a meaningful stop/restart boundary;
         # both use the verified default configuration with QQ/model disabled.
         runtime.start(anchor, {"components": ["astrbot", "maibot"], "desktop": False})
+        verify_generation(anchor)
         transaction.execute(reviewed_candidate)
         report = local.read(anchor / local.REPORT)
         if report["status"] != "completed" or not report["activated"] or not report["healthVerified"] or not report["backupVerified"]:
             raise RuntimeError("The actual local update did not finish activation and health validation.")
         if local.active_root(anchor, home) != transaction.new:
             raise RuntimeError("The actual active pointer did not select the tested candidate.")
+        # A healthy port and a new wrapper PID are insufficient: the wrapper
+        # must not have followed the still-old activation pointer at startup.
+        verify_generation(transaction.new, anchor)
         local.require_preserved(initial_settings, local.read(transaction.new / "config/suite.json"))
         for path, content in created.items():
             if path.read_bytes() != content:
@@ -79,15 +120,20 @@ def main():
         report = local.read(anchor / local.REPORT)
         if report["status"] != "rolled_back" or local.active_root(anchor, home) != anchor or not report["retainedNewerData"]:
             raise RuntimeError("The actual rollback did not restore the previous runtime.")
+        verify_generation(anchor, transaction.new)
         if newer.read_bytes() != b"new conversation after activation" or shared.read_bytes() != b"new Q-PET history after activation":
             raise RuntimeError("Rollback discarded data created after activation.")
         print(json.dumps({"actualWindowsInstall": True, "isolatedRuntimeSmokes": 5,
             "activatedAndHealthVerified": True, "rollbackHealthVerified": True,
+            "actualGenerationProcessesVerified": True,
             "privateFilesPreserved": len(created), "newerDataRetained": True, "commit": expected_commit}))
     finally:
-        active = local.active_root(anchor, home)
-        runtime.stop_panel(active)
-        runtime.stop(active)
+        try:
+            active = local.active_root(anchor, home)
+            runtime.stop_panel(active)
+            runtime.stop(active)
+        finally:
+            generation_check.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan Interval = TimeSpan.FromDays(7);
     private static readonly TimeSpan ManualCooldown = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan LegacyClockSkew = TimeSpan.FromSeconds(1);
     private static readonly Regex StableTag = new("^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", RegexOptions.CultureInvariant);
     private static readonly (string Id, string Name, string Repository)[] Sources =
     [
@@ -36,6 +37,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private CancellationTokenSource? cancellation;
     private State? current;
     private bool unreadable;
+    private bool migrationPending;
     private bool running;
     private bool disposed;
     private string transientError = "";
@@ -57,7 +59,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private sealed class State
     {
         public State() { }
-        public int SchemaVersion { get; set; } = 1;
+        public int SchemaVersion { get; set; } = 2;
         public bool Enabled { get; set; } = true;
         public DateTimeOffset? LastAttemptAt { get; set; }
         public DateTimeOffset? NextDueAt { get; set; }
@@ -83,23 +85,43 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private State Load()
     {
         unreadable = false;
+        migrationPending = false;
         if (!File.Exists(StateFile)) return new();
         try
         {
             if (new FileInfo(StateFile).Length > 512 * 1024) throw new InvalidDataException();
             var state = JsonSerializer.Deserialize<State>(File.ReadAllBytes(StateFile), Json) ?? throw new JsonException();
-            if (state.SchemaVersion != 1 || state.LastAttemptAt.HasValue != state.NextDueAt.HasValue ||
-                state.LastAttemptAt.HasValue && state.NextDueAt != state.LastAttemptAt + Interval ||
+            if (state.SchemaVersion is not (1 or 2) || state.LastAttemptAt.HasValue != state.NextDueAt.HasValue ||
                 state.AttemptStatus is not ("never" or "checking" or "completed" or "failed" or "interrupted") ||
                 !ValidText(state.Error, 500, empty: true) || !ValidText(state.ReadReportId, 32, empty: true) ||
                 state.ReadReportId.Length > 0 && !Regex.IsMatch(state.ReadReportId, "^[a-f0-9]{32}$") ||
                 state.AttemptStatus == "completed" && state.Report is null ||
                 state.Report is { } report && !ValidReport(report)) throw new InvalidDataException();
+            if (state.LastAttemptAt is { } attemptedAt && state.NextDueAt is { } dueAt)
+            {
+                var interval = dueAt - attemptedAt;
+                if (interval != Interval)
+                {
+                    // Schema 1 read the wall clock twice when recording one
+                    // attempt. Repair only its bounded positive skew. Keep the
+                    // original due date and move the attempt forward, so neither
+                    // the weekly schedule nor manual cooldown can run earlier.
+                    if (state.SchemaVersion != 1 || interval <= Interval || interval > Interval + LegacyClockSkew)
+                        throw new InvalidDataException();
+                    state.LastAttemptAt = dueAt - Interval;
+                }
+            }
+            if (state.SchemaVersion == 1)
+            {
+                state.SchemaVersion = 2;
+                migrationPending = true;
+            }
             return state;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException)
         {
             unreadable = true;
+            migrationPending = false;
             return new() { AttemptStatus = "failed", Error = "上游评估记录无法读取；已停止自动调用，请修复本机记录后重试。" };
         }
     }
@@ -116,8 +138,29 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 file.Flush(flushToDisk: true);
             }
             File.Move(temporary, StateFile, true);
+            migrationPending = false;
         }
         finally { File.Delete(temporary); }
+    }
+
+    // Get() can show a valid legacy report without changing files. Persist the
+    // one-time conversion only under the same cross-process lease as attempts,
+    // including when analysis is paused or the model API is currently disabled.
+    private bool MigrateLegacyState()
+    {
+        try
+        {
+            using var lease = new FileStream(LeaseFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            current = Load();
+            if (unreadable) return false;
+            if (migrationPending) Save();
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            transientError = "旧版评估记录正被使用或无法迁移；已保留原记录，本次未调用模型，请稍后重试。";
+            return false;
+        }
     }
 
     private UpstreamMaintenance.Snapshot? Installation()
@@ -169,7 +212,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                     if (unreadable) return Get();
                 }
                 transientError = "";
-                if (change(current)) Save();
+                if (change(current) || migrationPending) Save();
                 return Get();
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -207,6 +250,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             transientError = "";
             var local = Installation();
             if (local?.Available != true || unreadable) return Get();
+            if (migrationPending && !MigrateLegacyState()) return Get();
             if (!ModelReady())
             {
                 if (manual) transientError = "请先启用并配置项目正在使用的模型 API；上游评估不会调用未启用的接口。";
@@ -227,8 +271,12 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 current = Load();
                 if (unreadable || (!manual && (!current.Enabled || current.NextDueAt > Now)) ||
                     (manual && current.LastAttemptAt + ManualCooldown > Now)) { lease.Dispose(); return Get(); }
-                current.LastAttemptAt = Now;
-                current.NextDueAt = Now + Interval;
+                // Derive both persisted timestamps from the same instant. A
+                // second wall-clock read can differ by ticks, which Load would
+                // correctly reject as an inconsistent seven-day claim.
+                var attemptedAt = Now;
+                current.LastAttemptAt = attemptedAt;
+                current.NextDueAt = attemptedAt + Interval;
                 current.AttemptStatus = "checking";
                 current.Error = "";
                 Save();
