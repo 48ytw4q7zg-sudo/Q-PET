@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from urllib.parse import unquote, urlsplit
@@ -230,6 +231,13 @@ class IssueApi:
 
 
 class WeeklyArchiveTests(cleanup_tests.GitFixture):
+    def test_blob_api_fixture_preserves_crlf_and_trailing_bytes(self):
+        payload = b"fixture\r\n\r\n"
+        identity = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.remote,
+                                  input=payload, stdout=subprocess.PIPE, check=True).stdout.decode().strip()
+        response = self.request("GET", "/git/blobs/" + identity)
+        self.assertEqual(base64.b64decode(response["content"]), payload)
+
     def test_successfully_published_report_is_exposed_for_notification_even_after_pr_failure(self):
         value = report()
         outer = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": value,
@@ -260,8 +268,9 @@ class WeeklyArchiveTests(cleanup_tests.GitFixture):
                 entries.append({"mode": mode, "type": kind, "sha": identity, "path": name})
             return {"sha": sha, "tree": entries, "truncated": False}
         if method == "GET" and path.startswith("/git/blobs/"):
-            content = self.command("cat-file", "blob", path.removeprefix("/git/blobs/"), root=self.remote)
-            return {"encoding": "base64", "content": base64.b64encode((content + "\n").encode()).decode()}
+            content = subprocess.run(["git", "cat-file", "blob", path.removeprefix("/git/blobs/")],
+                                     cwd=self.remote, stdout=subprocess.PIPE, check=True).stdout
+            return {"encoding": "base64", "content": base64.b64encode(content).decode()}
         return super().request(method, path, body, **kwargs)
 
     def test_archive_retains_safe_weekly_markdown_but_uses_current_main_for_all_source(self):
