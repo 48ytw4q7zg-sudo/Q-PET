@@ -248,6 +248,29 @@ class WeeklyRulesTests(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(weekly.EvidenceError):
                 weekly.validate(value)
 
+    def test_history_accepts_rendered_literal_links_but_rejects_active_unreviewed_markup(self):
+        marker = "<!-- qpet-upstream-weekly:v1 week=2026-W49 -->\n"
+        # These are rendered as literal source text by _md, including an
+        # upstream backslash that becomes three backslashes before the bracket.
+        for excerpt in (
+            "![Node.js Version](https://img.shields.io/badge/node-%3E=24.x-brightgreen)",
+            "[Scopes](./openapi-scopes.md) [QQ](https://qm.qq.com/q/example)",
+            r"\[literal\](https://outside.invalid/reference)",
+        ):
+            with self.subTest(excerpt=excerpt):
+                weekly._history_text(marker + weekly._md(excerpt) + "\n", "2026-W49")
+        for body in (
+            "[active](https://outside.invalid/reference)",
+            r"[active\\](https://outside.invalid/reference)",
+            r"\[literal\](quoted [active](https://outside.invalid/reference))",
+            "[active](https://github.com/outsider/unreviewed)",
+            "[active](javascript:alert)",
+            "![image](https://github.com/AstrBotDevs/AstrBot)",
+            "<script>unreviewed</script>",
+        ):
+            with self.subTest(body=body), self.assertRaises(weekly.EvidenceError):
+                weekly._history_text(marker + body + "\n", "2026-W49")
+
 
 class IssueApi:
     repository = "48ytw4q7zg-sudo/Q-PET"
@@ -327,6 +350,25 @@ class WeeklyArchiveTests(cleanup_tests.GitFixture):
                          self.command("show", self.main + ":source.txt", root=self.remote))
         self.assertFalse(self.command("cat-file", "-e", second + ":.github/workflows/retired.yml", root=self.remote, check=False).returncode == 0)
         self.assertEqual(self.command("show", "-s", "--format=%P", second, root=self.remote), first)
+        self.assertEqual(self.reference("refs/heads/main")["object"]["sha"], self.main)
+
+    def test_real_document_link_shapes_survive_repeat_publication_and_next_week_history(self):
+        first_week = report()
+        first_week["sources"][0]["documents"][0]["excerpt"] = (
+            "![Node.js Version](https://img.shields.io/badge/node-%3E=24.x-brightgreen) "
+            "[Scopes](./openapi-scopes.md) [QQ](https://qm.qq.com/q/example) "
+            r"\[literal\](https://outside.invalid/reference) <div>source text</div>"
+        )
+        outer = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": first_week}
+        first = workflow.publish_report(self.api, self.policy, outer)
+        repeated = workflow.publish_report(self.api, self.policy, outer)
+        original_blob = self.command("rev-parse", first + ":" + weekly.report_path(first_week["week"]), root=self.remote)
+        self.assertEqual(self.command("rev-parse", repeated + ":" + weekly.report_path(first_week["week"]), root=self.remote), original_blob)
+        next_week = report(previous=first_week, at=NOW + dt.timedelta(days=7))
+        latest = workflow.publish_report(self.api, self.policy, {**outer, "weekly": next_week})
+        self.assertEqual(self.command("rev-parse", latest + ":" + weekly.report_path(first_week["week"]), root=self.remote), original_blob)
+        self.assertEqual(self.command("show", "-s", "--format=%P", repeated, root=self.remote), first)
+        self.assertEqual(self.command("show", "-s", "--format=%P", latest, root=self.remote), repeated)
         self.assertEqual(self.reference("refs/heads/main")["object"]["sha"], self.main)
 
     def test_unsafe_historical_markdown_stops_before_notes_ref_write(self):

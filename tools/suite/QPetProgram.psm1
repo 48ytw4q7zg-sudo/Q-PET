@@ -137,4 +137,37 @@ function Get-QPetProgram {
         electron=(Join-Path $desktop 'node_modules/electron/dist/electron.exe'); sourceCommit=$commit; legacy=$false }
 }
 
+function Publish-QPetProgramPanel {
+    param([string]$Dotnet, [string]$Source, [string]$Destination)
+    # Candidate SDKs have their own compiler-server identity. Leaving one alive
+    # can hold the entire retained checkout open after activation or rollback.
+    # Scope this policy to this publish; never terminate unrelated SDK processes.
+    & $Dotnet publish (Join-Path $Source 'panel/QPet.Panel.csproj') -c Release `
+        --disable-build-servers -p:UseSharedCompilation=false `
+        --no-self-contained -p:UseAppHost=false -o $Destination --nologo -v quiet
+    if ($LASTEXITCODE -ne 0) { throw 'Candidate panel build failed.' }
+}
+
+function Move-QPetProgramDirectory {
+    param([string]$Source, [string]$Destination)
+    $sourcePath = ConvertTo-QPetProgramAbsolute $Source
+    $targetPath = ConvertTo-QPetProgramAbsolute $Destination
+    $comparison = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        [StringComparison]::OrdinalIgnoreCase
+    } else { [StringComparison]::Ordinal }
+    # The CI relocation deliberately chooses a new sibling name. Requiring the
+    # identical parent keeps both sides on one volume and excludes copy/merge
+    # semantics, including Move-Item's fallback after a failed Windows rename.
+    if (![string]::Equals([IO.Path]::GetDirectoryName($sourcePath), [IO.Path]::GetDirectoryName($targetPath), $comparison) -or
+        !(Test-Path -LiteralPath $sourcePath -PathType Container) -or
+        (Get-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue)) {
+        throw 'Relocation requires an existing source and an absent sibling destination on the same volume.'
+    }
+    Assert-QPetProgramPlain $sourcePath
+    Assert-QPetProgramPlain ([IO.Path]::GetDirectoryName($targetPath))
+    # A real sharing violation remains fatal. Never recurse, clear attributes,
+    # overwrite another directory, or hide a partially completed move.
+    [IO.Directory]::Move($sourcePath, $targetPath)
+}
+
 Export-ModuleMember -Function *-QPetProgram*

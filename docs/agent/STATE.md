@@ -55,6 +55,14 @@
 
 以 #24 的最终完整集成为 main 入口，保留 #14–#23 所有采用/替代候选的完整父历史，避免把已被更好实现取代的文件重新覆盖。每个 PR 仍有明确审查结论；最终精确 head 必须通过全部五项 CI 后才合入。随后手工 dispatch 无 Key 周报并读回 archive/issue；核实 main 全量 CI，启用已计划保护；只创建已经合入分支的 archive tag，最终删除清单交 Q 确认。最新执行结果、固定 run 和 tag 清单记录在 [最终 PR #24](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/24) 的检查与收尾审查中，避免将本文件尚未完成的步骤写成成功。许可/素材仍未获权利人决定时不发布新整包，不扩大到 GPLv2-only 与 v3 单一作品。
 
+### 第 6 轮的真实运行反馈
+
+- 最终候选 `efd2339ffd5abaf96ff05d8ab68bc69a09c85637` 的手动周报 [46470001117](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46470001117) 成功，实际输出 8 来源、`model requests=0`，发布 [2026-W49](https://github.com/48ytw4q7zg-sudo/Q-PET/blob/02b9139e430c9e3cfce51131fd9a12768a7386b8/docs/upstream-reports/2026-W49.md) 及条件提醒 [#25](https://github.com/48ytw4q7zg-sudo/Q-PET/issues/25)。此运行是只检查，未执行候选构建或合并。
+- 实际报告复核先发现下一次继承历史会把转义的 README 链接误判为活动链接。新增字面链接、反斜杠奇偶、嵌套活动链接及真实 Git 连续发布/跨周保留回归，先复现失败后修复；81 项 weekly/workflow/cleanup 测试通过，原公开报告可直接通过历史校验。下一精确 head 仍须连续两次真实发布验证。
+- 首页与维护指南已按真实稳定/高级预览按钮、整程序代际、无 Key 规则报告、七天尝试周期、手动冷却、原生 QQ 事件权限和默认人工审查同步，保留安装/排障与数据说明。
+- #23/#22 的完整五项 CI 均成功。#20 [46463494387](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46463494387) 已通过真实本体与组件更新/回滚，随后在 Windows 目录搬迁命令处失败；修复和新精确 head 的实际搬迁验收仍须完成，不能把前一步成功当作整项完成。 候选 SDK 的共享编译器会残留，搬迁命令也可在已有目标下嵌套目录；先用实际编译属性和真实目录复现，再限定本次 publish 禁用后台编译服务、以同父目录的原子 rename 正反移动。30 项 PowerShell 断言及安装边界通过；Windows 独占目录句柄和隐藏只读 Git 元数据回归保留在新 CI，Linux 本地没有冒充其通过。
+- #19 的 Ubuntu 实际 MaiBot job 在启动前因临时端口重复退出；后来的绿色运行使用相同 smoke blob，不能视为修复。确定性重用端口 fixture 先复现，再改为同时预留全部回环端口，配置/探测完成、真实 Host 启动边界才释放；失败和提前返回均释放。5 项专项及 60 项 suite tests 通过，原真实 Host/Planner/工具/网关验证全部保留。
+
 ## 确认的缺口 / 阻塞
 
 - 设置保留、规则报告与周归档的修复已分别落地，完整发布状态以对应 PR/CI 为准。

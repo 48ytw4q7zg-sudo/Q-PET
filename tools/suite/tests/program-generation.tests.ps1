@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([string]$DotnetExecutable = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot '../QPetProgram.psm1') -Force -DisableNameChecking
@@ -86,6 +86,78 @@ try {
     Check ((Get-QPetProgram -Root $anchor -QPetHome $homePath).legacy) 'rollback exact-root startup restores the retained program'
     Check (Test-Path -LiteralPath $assembly -PathType Leaf) 'rollback does not remove the newer program'
     foreach ($file in $before.Keys) { Check ((Digest $file) -ceq $before[$file]) ('personal home remains byte-identical: ' + $file.Substring($homePath.Length + 1)) }
+    $moveSource = Join-Path $temporary 'relocation source'
+    $moveTarget = Join-Path $temporary 'relocation target'
+    $gitDirectory = Join-Path $moveSource '.git'
+    $gitHead = Join-Path $gitDirectory 'HEAD'
+    Put-Text $gitHead 'ref: refs/heads/fixture'
+    Put-Text (Join-Path $moveSource '.runtime/private/data.txt') 'private relocation fixture'
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        [IO.File]::SetAttributes($gitDirectory, [IO.File]::GetAttributes($gitDirectory) -bor [IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::ReadOnly)
+        [IO.File]::SetAttributes($gitHead, [IO.File]::GetAttributes($gitHead) -bor [IO.FileAttributes]::ReadOnly)
+    }
+    $gitAttributes = [IO.File]::GetAttributes($gitDirectory)
+    $headAttributes = [IO.File]::GetAttributes($gitHead)
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class QPetRelocationDirectoryFixture {
+    [DllImport("kernel32.dll", EntryPoint="CreateFileW", CharSet=CharSet.Unicode, SetLastError=true)]
+    public static extern SafeFileHandle Open(string path, uint access, uint share,
+        IntPtr security, uint creation, uint flags, IntPtr template);
+}
+'@
+        # Hold a real native directory handle without FILE_SHARE_DELETE. A
+        # failed rename must remain a failure, with no recursive fallback.
+        $heldDirectory = [QPetRelocationDirectoryFixture]::Open($moveSource, 0, 3, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+        try {
+            Check (!$heldDirectory.IsInvalid) 'Windows relocation fixture holds an actual directory sharing lock'
+            Reject { Move-QPetProgramDirectory $moveSource $moveTarget } 'an actual Windows sharing violation fails without falling back to a partial move'
+            Check ((Test-Path -LiteralPath $gitHead) -and !(Test-Path -LiteralPath $moveTarget)) 'a held directory leaves the complete source and absent target unchanged'
+        } finally { $heldDirectory.Dispose() }
+    }
+    Move-QPetProgramDirectory $moveSource $moveTarget
+    Check (!(Test-Path -LiteralPath $moveSource) -and [IO.File]::ReadAllText((Join-Path $moveTarget '.git/HEAD')) -ceq 'ref: refs/heads/fixture' -and
+        [IO.File]::ReadAllText((Join-Path $moveTarget '.runtime/private/data.txt')) -ceq 'private relocation fixture') 'whole-directory relocation preserves hidden Git metadata and private children'
+    Check ([IO.File]::GetAttributes((Join-Path $moveTarget '.git')) -eq $gitAttributes -and
+        [IO.File]::GetAttributes((Join-Path $moveTarget '.git/HEAD')) -eq $headAttributes) 'relocation preserves Git hidden/read-only attributes without clearing permissions'
+    Move-QPetProgramDirectory $moveTarget $moveSource
+    Check ((Test-Path -LiteralPath $moveSource) -and !(Test-Path -LiteralPath $moveTarget)) 'the same whole-directory operation restores the original path'
+
+    # Real compilation exposes the compiler-server property from MSBuild, rather
+    # than only asserting that one particular option string exists in a script.
+    if (!$DotnetExecutable) {
+        $name = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'dotnet.exe' } else { 'dotnet' }
+        $DotnetExecutable = (Get-Command $name -ErrorAction Stop).Source
+    }
+    $publishSource = Join-Path $temporary 'publish source'
+    $published = Join-Path $temporary 'published panel'
+    Put-Text (Join-Path $publishSource 'panel/QPet.Panel.csproj') @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <Target Name="RecordCompilerMode" AfterTargets="CoreCompile">
+    <WriteLinesToFile File="$(MSBuildProjectDirectory)/compiler-mode.txt" Lines="$(UseSharedCompilation)" Overwrite="true" />
+  </Target>
+</Project>
+'@
+    Put-Text (Join-Path $publishSource 'panel/Program.cs') 'System.Console.WriteLine("actual candidate publish fixture");'
+    Publish-QPetProgramPanel -Dotnet $DotnetExecutable -Source $publishSource -Destination $published
+    Check ((Test-Path -LiteralPath (Join-Path $published 'QPet.Panel.dll')) -and
+        [IO.File]::ReadAllText((Join-Path $publishSource 'panel/compiler-mode.txt')).Trim() -ceq 'false') 'actual candidate compilation never uses the persistent shared compiler'
+    $actual = & $DotnetExecutable (Join-Path $published 'QPet.Panel.dll')
+    Check ($LASTEXITCODE -eq 0 -and ($actual | Out-String).Trim() -ceq 'actual candidate publish fixture') 'isolated publish still produces an executable panel assembly'
+
+    $occupied = Join-Path $temporary 'occupied relocation target'
+    Put-Text (Join-Path $occupied 'keep.txt') 'unrelated destination'
+    Reject { Move-QPetProgramDirectory $moveSource $occupied } 'relocation refuses an existing target instead of nesting or merging trees'
+    Check ((Test-Path -LiteralPath $gitHead) -and [IO.File]::ReadAllText((Join-Path $occupied 'keep.txt')) -ceq 'unrelated destination' -and
+        !(Test-Path -LiteralPath (Join-Path $occupied 'relocation source'))) 'rejected relocation leaves both source and occupied destination unchanged'
+    $elsewhere = Join-Path $temporary 'other parent'
+    [void][IO.Directory]::CreateDirectory($elsewhere)
+    Reject { Move-QPetProgramDirectory $moveSource (Join-Path $elsewhere 'moved') } 'relocation refuses a different parent before any possible copy fallback'
+    Check (Test-Path -LiteralPath $gitHead) 'a rejected non-sibling move retains the original tree'
     Write-Host "Program generation PowerShell checks passed: $count assertions."
 } finally {
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force }

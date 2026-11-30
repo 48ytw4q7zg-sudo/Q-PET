@@ -509,6 +509,14 @@ def render(value):
     return text
 
 
+def _markdown_escaped(text, index):
+    backslashes = 0
+    while index > 0 and text[index - 1] == "\\":
+        backslashes += 1
+        index -= 1
+    return backslashes % 2 == 1
+
+
 def _history_text(text, week):
     marker = f"<!-- qpet-upstream-weekly:v1 week={week} -->\n"
     if not isinstance(text, str) or not text.startswith(marker) or len(text.encode("utf-8")) > MAX_MARKDOWN:
@@ -516,8 +524,17 @@ def _history_text(text, week):
     body = text[len(marker):]
     if "<" in body or ">" in body or "![" in body or "\0" in body:
         raise EvidenceError("Historical weekly Markdown contains unsafe active markup.")
-    for url in re.findall(r"\]\(([^)]+)\)", body):
-        if not _official_url(url):
+    for match in re.finditer(r"\]\(", body):
+        # _md escapes upstream brackets, so those destinations are quoted
+        # source text, not Markdown links. Even backslashes leave ']' active.
+        # Scan every delimiter: a quoted outer shape must not consume a real
+        # nested link before its destination receives the same allowlist check.
+        if _markdown_escaped(body, match.start()):
+            continue
+        closing = body.find(")", match.end())
+        if closing < 0:
+            continue
+        if not _official_url(body[match.end():closing]):
             raise EvidenceError("Historical weekly Markdown contains an unreviewed link.")
 
 

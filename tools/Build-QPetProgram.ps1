@@ -44,8 +44,7 @@ $staging = Join-Path $Root ('cache/qpet-program-' + [guid]::NewGuid().ToString('
 $panel = Join-Path $staging 'panel'; $desktop = Join-Path $staging 'desktop'
 [void][IO.Directory]::CreateDirectory($desktop)
 try {
-    Invoke-QPetSuiteNative $dotnet @('publish', (Join-Path $source 'panel/QPet.Panel.csproj'), '-c', 'Release',
-        '--no-self-contained', '-p:UseAppHost=false', '-o', $panel, '--nologo', '-v', 'quiet') | Out-Host
+    Publish-QPetProgramPanel -Dotnet $dotnet -Source $source -Destination $panel | Out-Host
     foreach ($file in @('QPet.Panel.dll','QPet.Panel.deps.json','QPet.Panel.runtimeconfig.json','model/q-pet.moc3','www/desktop.mjs')) {
         if (!(Test-Path -LiteralPath (Join-Path $panel $file) -PathType Leaf)) { throw 'Candidate panel build is incomplete.' }
     }
