@@ -245,6 +245,28 @@ class PublicationTests(unittest.TestCase):
                                            "HEAD:vendor/llbot-core/doc/更新日志.txt"])
         self.assertEqual(tracked, path.read_bytes())
 
+    def test_already_staged_upstream_deletion_is_published_without_readding_absent_path(self):
+        (self.worktree / "vendor/llbot-core/index.js").unlink()
+        subprocess.run(["git", "-C", str(self.worktree), "add", "--all", "--", "vendor/llbot-core/index.js"], check=True, capture_output=True)
+        replacement = self.worktree / "vendor/llbot-core/replacement.js"
+        replacement.write_text("new upstream entry\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.worktree), "add", "--", "vendor/llbot-core/replacement.js"], check=True)
+        self.publish()
+        self.assertEqual(len(self.pushes), 1)
+        names = subprocess.check_output(["git", "-C", str(self.worktree), "ls-tree", "-r", "--name-only", "HEAD"], text=True)
+        self.assertNotIn("vendor/llbot-core/index.js", names.splitlines())
+        self.assertIn("vendor/llbot-core/replacement.js", names.splitlines())
+        subprocess.run([os.sys.executable, str(self.worktree / "tools/file-checksums.py")], capture_output=True, check=True)
+
+    def test_unstaged_upstream_deletion_and_literal_path_are_published(self):
+        (self.worktree / "vendor/llbot-core/index.js").unlink()
+        name = "vendor/llbot-core/[entry].js"
+        (self.worktree / name).write_bytes(b"literal filename\n")
+        self.publish()
+        self.assertEqual(len(self.pushes), 1)
+        content = subprocess.check_output(["git", "-C", str(self.worktree), "show", "HEAD:" + name])
+        self.assertEqual(content, b"literal filename\n")
+
     def test_hidden_staged_out_of_scope_change_is_rejected(self):
         path = self.worktree / "deploy/suite.json"
         path.write_text('{"private":"fixture"}')

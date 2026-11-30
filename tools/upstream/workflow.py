@@ -248,7 +248,16 @@ def publish(root: Path, report_path: Path, worktree: Path) -> None:
     changed += [name for name in git(worktree, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if name]
     if not changed or any(not allowed_source_change(name) for name in changed):
         raise WorkflowError("The candidate includes files outside vendored sources and provenance records.")
-    git(worktree, "add", "--all", "--", *sorted(set(changed)))
+    # Import already staged deletions. Re-adding those exact paths fails because
+    # they no longer exist in either the index or the worktree. Stage only the
+    # outstanding worktree changes; keep the verified staged snapshot intact.
+    pending = [name for name in git(worktree, "diff", "--name-only", "-z", "--").split("\0") if name]
+    pending += [name for name in git(worktree, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if name]
+    if pending:
+        git(worktree, "--literal-pathspecs", "add", "--all", "--", *sorted(set(pending)))
+    staged = [name for name in git(worktree, "diff", "--cached", "--name-only", "-z", "--").split("\0") if name]
+    if not staged or any(not allowed_source_change(name) for name in staged):
+        raise WorkflowError("The staged candidate includes files outside the allowed source update scope.")
     subprocess.run([sys.executable, str(worktree / "tools/file-checksums.py"), "--write"], cwd=worktree, check=True)
     git(worktree, "add", "--", "SHA256SUMS.txt")
     # Preserve verified upstream bytes, including upstream whitespace style.
