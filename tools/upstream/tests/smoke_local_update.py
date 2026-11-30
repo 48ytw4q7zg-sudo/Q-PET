@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import time
 import uuid
@@ -99,19 +100,37 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         sentinel.write_bytes(b"Q-PET preserved private fixture\0" + os.urandom(64))
         created[sentinel] = sentinel.read_bytes()
     initial_settings = local.read(anchor / "config/suite.json")
-    transaction = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, locks=locks)
     expected_commit = git(repository, "rev-parse", "HEAD").stdout.decode().strip()
     generation_check = Path(os.environ["RUNNER_TEMP"]) / ("qpet-generation-" + uuid.uuid4().hex + ".ps1")
     generation_check.write_text(GENERATION_CHECK, encoding="utf-8")
     lock_check = generation_check.with_name(generation_check.stem + "-locks.ps1")
     lock_check.write_text(LIFECYCLE_LOCK_CHECK, encoding="utf-8")
+    probe_logs = generation_check.with_name(generation_check.stem + "-logs")
+
+    def verify_probe(command, proof):
+        # Only these synthetic process/lock probes may print their diagnostics.
+        # Keep their logs outside the reserved transaction directory, including
+        # the first probe that runs before execute creates that directory.
+        saved_directory, previous_number = runtime.log_directory, runtime.log_number
+        runtime.log_directory = probe_logs
+        try:
+            runtime.run(command, "test_failed", 60, log=True)
+        except local.LocalFailure:
+            output = probe_logs / f"{runtime.log_number:02d}-test_failed.log"
+            if runtime.log_number > previous_number and output.is_file():
+                print("Synthetic Windows probe output:", flush=True)
+                print(output.read_text("utf-8-sig", errors="replace")[-16000:], flush=True)
+            raise
+        finally:
+            runtime.log_directory = saved_directory
+        print(proof, flush=True)
 
     def verify_generation(selected, inactive=None):
         command = [runtime.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(generation_check),
                    "-SelectedRoot", str(selected)]
         if inactive is not None:
             command.extend(["-InactiveRoot", str(inactive)])
-        runtime.run(command, "test_failed", 60, log=True)
+        verify_probe(command, "Actual backend executable paths match the selected generation.")
 
     def reviewed_candidate(value):
         value.source = repository
@@ -121,8 +140,9 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
     start, panel = runtime.start, runtime.panel
 
     def verify_locks():
-        runtime.run([runtime.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(lock_check),
-            "-OldRoot", str(anchor), "-TargetRoot", str(transaction.new)], "test_failed", 60, log=True)
+        verify_probe([runtime.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(lock_check),
+            "-OldRoot", str(anchor), "-TargetRoot", str(transaction.new)],
+            "Actual Windows lifecycle FileShare.None locks reject both transaction generations.")
 
     def guarded_start(root, state):
         verify_locks()
@@ -137,6 +157,7 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         # both use the verified default configuration with QQ/model disabled.
         runtime.start(anchor, {"components": ["astrbot", "maibot"], "desktop": False})
         verify_generation(anchor)
+        transaction = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, locks=locks)
         runtime.start, runtime.panel = guarded_start, guarded_panel
         transaction.execute(reviewed_candidate)
         report = local.read(anchor / local.REPORT)
@@ -178,6 +199,7 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         finally:
             generation_check.unlink(missing_ok=True)
             lock_check.unlink(missing_ok=True)
+            shutil.rmtree(probe_logs, ignore_errors=True)
 
 
 if __name__ == "__main__":

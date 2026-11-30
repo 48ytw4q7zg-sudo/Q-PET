@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import hashlib
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -31,6 +33,26 @@ except LocalFailure as error:
     if error.code == 'update_busy':
         raise SystemExit(23)
     raise
+"""
+
+
+POWERSHELL_LOCK_CHILD = r"""
+param([string]$Module, [string]$Root, [string]$Mode)
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath }
+Import-Module $Module -Force -DisableNameChecking
+$handle = $null
+try {
+    try { $handle = Enter-QPetSuiteLock $Root }
+    catch {
+        if ($_.Exception.Message -notlike 'Another Q-PET suite installation or lifecycle operation is in progress.*') { throw }
+        [Console]::WriteLine('blocked')
+        exit 23
+    }
+    [Console]::WriteLine('acquired')
+    if ($Mode -eq 'hold') { [void][Console]::In.ReadLine() }
+}
+finally { if ($handle) { $handle.Dispose() } }
 """
 
 
@@ -162,6 +184,74 @@ class TransactionTests(unittest.TestCase):
         self.locks.close()  # Simulate OS handle cleanup after a killed worker.
         self.runtime.calls.clear()
         return first, second
+
+    def test_windows_smoke_preflight_logs_do_not_reserve_transaction_directory(self):
+        spec = importlib.util.spec_from_file_location("qpet_smoke_local_update", Path(__file__).with_name("smoke_local_update.py"))
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+
+        class ReachedBuild(Exception):
+            pass
+
+        self.runtime.shell = "synthetic-powershell"
+        self.runtime.log_directory = None
+        self.runtime.log_number = 0
+        logs = []
+
+        def probe(argv, code, timeout, *, log):
+            self.assertTrue(log)
+            if self.runtime.log_directory is not None:
+                self.runtime.log_number += 1
+                directory = Path(self.runtime.log_directory)
+                write(directory / f"{self.runtime.log_number:02d}-{code}.log", b"synthetic process probe passed\n")
+                logs.append(directory)
+
+        def build(source, root):
+            self.assertTrue(root.parent.is_dir(), "execute must create its own transaction directory")
+            self.assertFalse((root.parent / "logs").exists(), "preflight must not write transaction logs")
+            self.assertEqual(self.runtime.log_directory, root.parent / "logs")
+            raise ReachedBuild
+
+        self.runtime.run = probe
+        result = subprocess.CompletedProcess([], 0, ("b" * 40 + "\n").encode(), b"")
+        with patch.object(local, "WindowsRuntime", return_value=self.runtime), patch.object(smoke, "git", return_value=result), \
+                patch.object(self.runtime, "build", side_effect=build), patch.dict(os.environ, {"RUNNER_TEMP": str(self.base)}), \
+                redirect_stdout(io.StringIO()), self.assertRaises(ReachedBuild):
+            smoke.exercise(self.base / "repository", self.anchor, self.home, self.locks)
+        self.assertEqual(len(logs), 1)
+        self.assertFalse(logs[0].is_relative_to(self.anchor / "updates"))
+        self.assertFalse(logs[0].exists(), "synthetic probe logs must be cleaned up")
+
+    @unittest.skipUnless(os.name == "nt", "The actual PowerShell FileShare.None contract requires Windows")
+    def test_windows_lifecycle_locks_exclude_powershell_and_python_bidirectionally(self):
+        script = self.base / "cross-language-lock.ps1"
+        script.write_text(POWERSHELL_LOCK_CHILD, "utf-8")
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        module = Path(local.__file__).parents[1] / "suite/QPetSuite.psm1"
+        command = [str(shell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                   "-Module", str(module), "-Root", str(self.anchor), "-Mode"]
+
+        blocked = subprocess.run([*command, "probe"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(blocked.returncode, 23, blocked.stdout + blocked.stderr)
+        self.assertIn("blocked", blocked.stdout)
+        self.locks.close()
+
+        process = subprocess.Popen([*command, "hold"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(process.stdout.readline().strip(), "acquired")
+            with self.assertRaisesRegex(local.LocalFailure, "update_busy"):
+                with local.exclusive(self.anchor / "state/control.lock"):
+                    self.fail("Python acquired a lock while PowerShell FileShare.None still held it")
+        finally:
+            stdout, stderr = process.communicate("\n", timeout=20)
+            self.assertEqual(process.returncode, 0, stdout + stderr)
+
+        released = subprocess.run([*command, "probe"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(released.returncode, 0, released.stdout + released.stderr)
+        self.assertIn("acquired", released.stdout)
+        with local.exclusive(self.anchor / "state/control.lock"):
+            pass
 
     def test_worker_holds_both_generations_through_failed_activation_and_recovery(self):
         first = self.transaction()
