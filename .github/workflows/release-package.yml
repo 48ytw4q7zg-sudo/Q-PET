@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: qpet-release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   POWERSHELL_TELEMETRY_OPTOUT: '1'
