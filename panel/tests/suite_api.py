@@ -83,9 +83,14 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
             ("/api/suite/upstreams/review/run", {}),
             ("/api/suite/upstreams/review/settings", {"enabled": True}),
             ("/api/suite/upstreams/review/ack", {"reportId": "fixture-report"}),
-            ("/api/suite/upstreams/preview", {"channel": "stable"}),
             ("/api/suite/upstreams/update", {}),
+            ("/api/suite/upstreams/update/preview", {}),
+            ("/api/suite/upstreams/update/preview", {"mode": "advanced"}),
+            ("/api/suite/upstreams/update/preview", {"mode": "whole"}),
+            ("/api/suite/upstreams/update/preview", {"mode": "whole-release"}),
+            ("/api/suite/upstreams/update", {"planId": "a" * 32, "planHash": "b" * 64, "confirmAdvanced": False}),
             ("/api/suite/upstreams/rollback", {}),
+            ("/api/suite/upstreams/recover", {}),
         ]:
             assert request(route, data, {"Origin": "https://outside.invalid"})[0] == 403
             assert request(route, data, {"X-Q-Pet": ""})[0] == 403
@@ -93,15 +98,15 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
         for data in [{"command": "start", "component": 3}, {"command": "start", "component": "../llbot"},
                      {"command": "start; whoami", "component": "All"}, []]:
             assert request("/api/suite/action", data)[0] == 400
-        for endpoint in ("review/run", "preview", "update", "rollback"):
+        for endpoint in ("review/run", "update", "update/preview", "rollback", "recover"):
             for body in ([], {"repository": "https://outside.invalid/source"}, {"script": "../other.ps1"}, {"force": True}):
                 assert request(f"/api/suite/upstreams/{endpoint}", body)[0] == 400
-        for body in ({}, {"channel": "nightly"}, {"channel": "stable", "source": "outside"}, {"channel": 1}):
-            assert request("/api/suite/upstreams/preview", body)[0] == 400
-        for body in ({"previewId": "../other", "previewDigest": "a" * 64, "confirmAdvanced": False},
-                     {"previewId": "a" * 32, "previewDigest": "b" * 64, "confirmAdvanced": "true"},
-                     {"previewId": "a" * 32, "previewDigest": "b" * 64},
-                     {"previewId": "a" * 32, "previewDigest": "b" * 64, "confirmAdvanced": False, "force": True}):
+        for body in ({"mode": "nightly"}, {"mode": True}, {"mode": "stable", "force": True}):
+            assert request("/api/suite/upstreams/update/preview", body)[0] == 400
+        assert request("/api/suite/upstreams/whole-suite", {})[0] in (404, 405), "No empty-object whole-update route may bypass preview confirmation"
+        for body in ({"planId": "a" * 32, "planHash": "b" * 64},
+                     {"planId": "a" * 32, "planHash": "b" * 64, "confirmAdvanced": "true"},
+                     {"planId": "a" * 32, "planHash": "b" * 64, "confirmAdvanced": True, "script": "other.ps1"}):
             assert request("/api/suite/upstreams/update", body)[0] == 400
         for body in ({"enabled": "true"}, {"enabled": True, "interval": 0}, {}):
             assert request("/api/suite/upstreams/review/settings", body)[0] == 400
@@ -177,3 +182,18 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
         print("PASS managed configuration rejects contrary legacy writes, token/provider bypasses and preserves activity controls")
     finally:
         cli("--stop-panel")
+
+    # Actual shipping CLI entry points must lock the program's home even when
+    # a legacy override sends panel data elsewhere. Do not let model/core
+    # writers or the Electron helper bypass a pending whole-suite transaction.
+    outside_data = Path(temporary) / "outside-data"
+    guard = profile / "program-update.json"
+    guard.write_text(json.dumps({"schemaVersion": 1, "jobId": "a" * 32, "token": "b" * 64, "assembly": ""}))
+    blocked_env = {**env, "Q_PET_DATA_DIR": str(outside_data)}
+    for command in (["--url"], ["--serve"], ["--program-lease"], ["--model-smoke"],
+                    ["--use-core", "fixture-missing-core"], ["--use-model", "fixture-missing-model"]):
+        blocked = subprocess.run([args.dotnet, dll, *command], env=blocked_env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        assert blocked.returncode != 0 and "等待恢复" in blocked.stderr.decode("utf-8"), command
+        assert not outside_data.exists(), "A rejected old data override must not create or alter personal data"
+    print("PASS actual program/home leases, crash guard, data override isolation and model/core CLI writers")

@@ -10,7 +10,6 @@ import argparse
 import asyncio
 import base64
 import copy
-import inspect
 import json
 import os
 from pathlib import Path
@@ -42,8 +41,8 @@ from astrbot.core.message.message_event_result import MessageChain, MessageEvent
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.pipeline.process_stage.stage import ProcessStage
-from astrbot.core.pipeline.result_decorate.stage import ResultDecorateStage
 from astrbot.core.pipeline.respond.stage import RespondStage
+from astrbot.core.pipeline.result_decorate.stage import ResultDecorateStage
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
 from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.star.filter.platform_adapter_type import PlatformAdapterType, PlatformAdapterTypeFilter
@@ -198,54 +197,148 @@ class ActualAstrBotTests(unittest.IsolatedAsyncioTestCase):
                 checked_envelope({"protocol": NATIVE, "eventId": "e" * 64,
                     "oneBot": {"self_id": "90001", "user_id": "22201", "time": 1, **invalid}})
 
+    async def test_native_plain_reply_survives_actual_decoration_and_respond(self):
+        self.config["qq"] = {"enabled": True}
+        self.config["cooperation"]["astrbotNativeEvents"] = True
+        self.write_config()
+        cases = (
+            ("default-forward", {}, "x" * 1601),
+            ("mention", {"reply_with_mention": True}, "plain reply"),
+            ("quote", {"reply_with_quote": True}, "plain reply"),
+            ("segmented", {"segmented_reply": {"enable": True, "only_llm_result": False,
+                                                "interval": "0,0"}}, "first。second。third。"),
+            ("text-prefix", {"reply_prefix": "[fixture] "}, "plain reply"),
+            ("maximum-text", {}, "x" * 2000),
+        )
+        for number, (name, settings, text) in enumerate(cases, 1):
+            with self.subTest(name=name):
+                config = copy.deepcopy(DEFAULT_CONFIG)
+                for key, value in settings.items():
+                    if isinstance(value, dict):
+                        config["platform_settings"][key].update(value)
+                    else:
+                        config["platform_settings"][key] = value
+                before = copy.deepcopy(config)
+                provider = AsyncMock(return_value=None)
+                ctx = SimpleNamespace(astrbot_config=config, plugin_manager=SimpleNamespace(
+                    context=SimpleNamespace(get_using_tts_provider_async=provider)))
+                raw = {"post_type": "message", "self_id": "90001", "time": 1234,
+                       "user_id": "22201", "group_id": "33301", "message_type": "group",
+                       "sub_type": "normal", "message_id": str(number),
+                       "sender": {"user_id": "22201", "nickname": "Fixture"},
+                       "message": [{"type": "text", "data": {"text": "request"}}]}
+                ident = f"{number:064x}"
+                await self.native_pending.put({"protocol": NATIVE, "eventId": ident, "oneBot": raw})
+                event = await asyncio.wait_for(self.context.get_event_queue().get(), timeout=5)
+                event.set_result(event.plain_result(text))
+                decorate, respond = ResultDecorateStage(), RespondStage()
+                await decorate.initialize(ctx)
+                await respond.initialize(ctx)
+                async for _ in decorate.process(event):
+                    pass
+                # Real upstream decoration, not hand-built Node/At/Reply fixtures.
+                plain = all(isinstance(part, Plain) for part in event.get_result().chain)
+                segmented = respond.is_seg_reply_required(event)
+                count = len(self.native_replies)
+                await respond.process(event)
+                self.assertEqual(self.native_replies[count:], [{"protocol": NATIVE, "eventId": ident,
+                    "text": settings.get("reply_prefix", "") + text}])
+                self.assertTrue(plain)
+                self.assertFalse(segmented)
+                self.assertEqual(config, before)
+                provider.assert_not_awaited()
+                # The same saved preferences still decorate ordinary AstrBot events.
+                event.qpet_native_plugins_only = False
+                event.set_result(event.plain_result(text))
+                async for _ in decorate.process(event):
+                    pass
+                if name in {"default-forward", "maximum-text"}:
+                    self.assertEqual([type(part).__name__ for part in event.get_result().chain], ["Node"])
+                elif name in {"mention", "quote"}:
+                    self.assertEqual(type(event.get_result().chain[0]).__name__, "At" if name == "mention" else "Reply")
+                elif name == "segmented":
+                    self.assertTrue(respond.is_seg_reply_required(event))
+                self.assertEqual(config, before)
+        event.qpet_native_plugins_only = True
+        for rejected in ("x" * 2001, "[CQ:at,qq=all]"):
+            with self.assertRaises(ValueError):
+                await event.send(MessageChain([Plain(rejected)]))
+        self.assertEqual(len(self.native_replies), len(cases))
+
+    async def test_native_decoration_preserves_result_hooks_and_content_safety(self):
+        self.config["qq"] = {"enabled": True}
+        self.config["cooperation"]["astrbotNativeEvents"] = True
+        self.write_config()
+        raw = {"post_type": "message", "self_id": "90001", "time": 1234,
+               "user_id": "22201", "group_id": "33301", "message_type": "group", "sub_type": "normal",
+               "message_id": "99", "sender": {"user_id": "22201", "nickname": "Fixture"},
+               "message": [{"type": "text", "data": {"text": "request"}}]}
+        await self.native_pending.put({"protocol": NATIVE, "eventId": "f" * 64, "oneBot": raw})
+        event = await asyncio.wait_for(self.context.get_event_queue().get(), timeout=5)
+        config = copy.deepcopy(DEFAULT_CONFIG)
+        config["content_safety"]["also_use_in_response"] = True
+        config["content_safety"]["internal_keywords"]["extra_keywords"] = ["fixture-denied"]
+        config["platform_settings"].update(reply_prefix="[prefix] ", reply_with_quote=True)
+        before = copy.deepcopy(config)
+        ctx = SimpleNamespace(astrbot_config=config, plugin_manager=SimpleNamespace(
+            context=SimpleNamespace(get_using_tts_provider_async=AsyncMock(return_value=None))))
+        decorate, respond = ResultDecorateStage(), RespondStage()
+        await decorate.initialize(ctx)
+        await respond.initialize(ctx)
+        seen = []
+        async def hook(native):
+            seen.append(native)
+            native.get_result().chain[0].text += " [hook]"
+        handler = SimpleNamespace(handler_module_path="fixture.decorator", handler_name="decorate", handler=hook)
+        event.set_result(event.plain_result("safe reply").set_result_content_type(ResultContentType.LLM_RESULT))
+        with patch.dict(star_map, {"fixture.decorator": SimpleNamespace(name="Fixture")}), patch.object(
+                star_handlers_registry, "get_handlers_by_event_type",
+                side_effect=lambda kind, **_: [handler] if kind == EventType.OnDecoratingResultEvent else []):
+            async for _ in decorate.process(event):
+                pass
+            await respond.process(event)
+        self.assertEqual(seen, [event])
+        self.assertEqual(self.native_replies, [{"protocol": NATIVE, "eventId": "f" * 64,
+                                             "text": "[prefix] safe reply [hook]"}])
+        event.set_result(event.plain_result("fixture-denied").set_result_content_type(ResultContentType.LLM_RESULT))
+        event.is_at_or_wake_command = True
+        async for _ in decorate.process(event):
+            pass
+        self.assertTrue(event.is_stopped())
+        self.assertNotIn("fixture-denied", event.get_result().get_plain_text())
+        self.assertEqual(len(self.native_replies), 1)
+        self.assertEqual(config, before)
+
     async def native_pipeline_event(self, identity):
         self.config["qq"] = {"enabled": True}
         self.config["cooperation"]["astrbotNativeEvents"] = True
         self.write_config()
         raw = {"post_type": "message", "self_id": "90001", "time": 1234, "user_id": "22201", "group_id": "33301",
-               "message_type": "group", "sub_type": "normal", "message_id": "45", "sender": {"user_id": "22201", "nickname": "Fixture"},
+               "message_type": "group", "sub_type": "normal", "message_id": str(identity),
+               "sender": {"user_id": "22201", "nickname": "Fixture"},
                "message": [{"type": "text", "data": {"text": "fixture"}}]}
         await self.native_pending.put({"protocol": NATIVE, "eventId": f"{identity:064x}", "oneBot": raw})
         return await asyncio.wait_for(self.context.get_event_queue().get(), timeout=5)
-
-    @staticmethod
-    async def run_pipeline_stage(stage, event):
-        operation = stage.process(event)
-        if inspect.isasyncgen(operation):
-            async for _ in operation:
-                pass
-        else:
-            await operation
 
     async def native_response_stages(self, event, config):
         context = SimpleNamespace(astrbot_config=config, plugin_manager=SimpleNamespace(context=self.context))
         decorate, respond = ResultDecorateStage(), RespondStage()
         await decorate.initialize(context)
         await respond.initialize(context)
-        await self.run_pipeline_stage(decorate, event)
+        async for _ in decorate.process(event):
+            pass
         if not event.is_stopped():
-            await self.run_pipeline_stage(respond, event)
-        return decorate, respond
+            await respond.process(event)
 
-    async def test_native_plain_results_survive_real_decoration_and_respond_without_changing_preferences(self):
-        # Use the actual pinned stages, native classes and loopback bridge. A
-        # direct event.send test misses forward/mention/quote/segmentation.
-        cases = ("default-long", "mention", "quote", "segmented", "text-to-image", "text-prefix")
-        for identity, case in enumerate(cases, 100):
-            with self.subTest(case=case):
+    async def test_native_multiple_plain_components_and_t2i_preference_remain_text(self):
+        for identity, t2i_enabled in enumerate((False, True), 101):
+            with self.subTest(t2i=t2i_enabled):
                 event = await self.native_pipeline_event(identity)
                 config = copy.deepcopy(DEFAULT_CONFIG)
-                if case in ("mention", "quote"):
-                    config["platform_settings"]["reply_with_" + case] = True
-                if case == "segmented":
-                    config["platform_settings"]["segmented_reply"].update(
-                        enable=True, only_llm_result=False, interval="0,0")
-                if case == "text-to-image":
-                    config["t2i"] = True
-                if case == "text-prefix":
-                    config["platform_settings"]["reply_prefix"] = "saved prefix: "
-                text = "x" * 1600 if case in ("default-long", "text-to-image") else "first sentence. second sentence."
-                event.set_result(MessageEventResult(chain=[Plain(text[:len(text)//2]), Plain(text[len(text)//2:])]))
+                config["t2i"] = t2i_enabled
+                config["platform_settings"]["reply_prefix"] = "saved prefix: "
+                text = "x" * 1600
+                event.set_result(MessageEventResult(chain=[Plain(text[:800]), Plain(text[800:])]))
                 saved = copy.deepcopy(config)
                 preference_file = Path(self.tmp.name) / "native-pipeline-preferences.json"
                 preference_file.write_text(json.dumps(config), encoding="utf-8")
@@ -254,94 +347,30 @@ class ActualAstrBotTests(unittest.IsolatedAsyncioTestCase):
                 with patch.object(self.context, "get_using_tts_provider_async", AsyncMock(return_value=None)) as tts, \
                      patch.object(html_renderer, "render_t2i", AsyncMock(return_value="https://example.invalid/fixture.png")) as render:
                     await self.native_response_stages(event, config)
-                self.assertEqual(len(self.native_replies), count + 1, case + " must produce exactly one reply")
-                self.assertEqual(self.native_replies[-1]["text"], config["platform_settings"]["reply_prefix"] + text)
+                self.assertEqual(self.native_replies[count:], [{"protocol": NATIVE, "eventId": f"{identity:064x}",
+                    "text": "saved prefix: " + text}])
                 self.assertEqual(config, saved)
                 self.assertEqual(preference_file.read_bytes(), before)
                 tts.assert_not_called()
                 render.assert_not_called()
 
-    async def test_native_streaming_plain_results_are_buffered_to_one_reply(self):
-        event = await self.native_pipeline_event(201)
+    async def test_native_decoration_hook_cannot_add_media_to_authorized_reply(self):
+        event = await self.native_pipeline_event(302)
         config = copy.deepcopy(DEFAULT_CONFIG)
-        config["provider_settings"]["unsupported_streaming_strategy"] = "realtime_segmenting"
-        async def fragments():
-            yield MessageChain([Plain("first sentence。")])
-            yield MessageChain([Plain("second sentence。")])
-        event.set_result(MessageEventResult(result_content_type=ResultContentType.STREAMING_RESULT, async_stream=fragments()))
-        await self.native_response_stages(event, config)
-        self.assertEqual([reply["text"] for reply in self.native_replies], ["first sentence。second sentence。"])
-        self.assertEqual(config["provider_settings"]["unsupported_streaming_strategy"], "realtime_segmenting")
-
-    async def test_native_plain_at_text_limit_is_one_complete_delivery(self):
-        event = await self.native_pipeline_event(202)
-        config = copy.deepcopy(DEFAULT_CONFIG)
-        before = copy.deepcopy(config)
-        text = "x" * 2000
-        event.set_result(MessageEventResult(chain=[Plain(text[:1000]), Plain(text[1000:])]))
-        await self.native_response_stages(event, config)
-        self.assertEqual(self.native_replies, [{"protocol": NATIVE, "eventId": f"{202:064x}", "text": text}])
-        self.assertEqual(config, before)
-
-    async def native_streaming_fragments(self, parts, identity):
-        event = await self.native_pipeline_event(identity)
-        config = copy.deepcopy(DEFAULT_CONFIG)
-        config["provider_settings"]["unsupported_streaming_strategy"] = "realtime_segmenting"
-        before = copy.deepcopy(config)
-        async def fragments():
-            for chain in parts:
-                yield MessageChain(chain)
-        event.set_result(MessageEventResult(result_content_type=ResultContentType.STREAMING_RESULT, async_stream=fragments()))
-        try:
-            await asyncio.wait_for(self.native_response_stages(event, config), timeout=10)
-        finally:
-            self.assertEqual(config, before, "Native delivery must preserve the saved streaming preference")
-
-    async def test_native_streaming_over_limit_is_rejected_before_delivery(self):
-        with self.assertRaises(ValueError):
-            await self.native_streaming_fragments(
-                [[Plain("x" * 1000 + "。")], [Plain("y" * 1000 + "。")]], 203)
-        self.assertEqual(self.native_replies, [], "A later length failure must not leave a first fragment already sent")
-
-    async def test_native_streaming_media_is_rejected_before_delivery(self):
-        with self.assertRaises(ValueError):
-            await self.native_streaming_fragments(
-                [[Plain("first sentence。")], [Image.fromURL("https://example.invalid/fixture.png")]], 204)
-        self.assertEqual(self.native_replies, [], "Reject the complete media-containing reply before sending any text")
-
-    async def test_native_streaming_cq_is_rejected_before_delivery(self):
-        with self.assertRaises(ValueError):
-            await self.native_streaming_fragments(
-                [[Plain("first sentence。")], [Plain("[CQ:at,qq=all]。")]], 205)
-        self.assertEqual(self.native_replies, [], "Reject the complete CQ-containing reply before sending any text")
-
-    async def test_native_decoration_preserves_safety_and_hooks_without_accepting_media(self):
-        config = copy.deepcopy(DEFAULT_CONFIG)
-        config["content_safety"]["also_use_in_response"] = True
-        config["content_safety"]["internal_keywords"]["extra_keywords"] = ["native-fixture-blocked"]
-        event = await self.native_pipeline_event(301)
-        event.set_result(event.plain_result("native-fixture-blocked").set_result_content_type(ResultContentType.LLM_RESULT))
-        with patch.object(self.context, "get_using_tts_provider_async", AsyncMock(return_value=None)):
-            await self.native_response_stages(event, config)
-        self.assertTrue(event.is_stopped(), "the actual configured content-safety stage must still block its keyword")
-        self.assertEqual(self.native_replies, [])
-
         calls = []
         async def hook(current):
             calls.append(current.unified_msg_origin)
             current.get_result().chain.append(Image.fromURL("https://example.invalid/fixture.png"))
         label = "qpet_native_pipeline_fixture"
         handler = SimpleNamespace(handler_module_path=label, handler_name="decorate", handler=hook)
-        def handlers(kind, **_):
-            return [handler] if kind == EventType.OnDecoratingResultEvent else []
-        event = await self.native_pipeline_event(302)
         event.set_result(event.plain_result("plain before plugin hook"))
-        with patch.object(star_handlers_registry, "get_handlers_by_event_type", side_effect=handlers), \
+        with patch.object(star_handlers_registry, "get_handlers_by_event_type",
+                          side_effect=lambda kind, **_: [handler] if kind == EventType.OnDecoratingResultEvent else []), \
              patch.dict(star_map, {label: SimpleNamespace(name="Native fixture")}), \
              patch.object(self.context, "get_using_tts_provider_async", AsyncMock(return_value=None)):
             await self.native_response_stages(event, config)
         self.assertEqual(calls, ["qpet-suite-qq:GroupMessage:33301"])
-        self.assertEqual(self.native_replies, [], "the hook is not skipped, and media still cannot reach QQ")
+        self.assertEqual(self.native_replies, [], "the hook runs, but media cannot reach QQ")
 
     async def test_other_native_astrbot_events_keep_saved_reply_decorations(self):
         scoped = await self.native_pipeline_event(401)
@@ -353,11 +382,65 @@ class ActualAstrBotTests(unittest.IsolatedAsyncioTestCase):
         await stage.initialize(context)
         with patch.object(self.context, "get_using_tts_provider_async", AsyncMock(return_value=None)):
             event.set_result(event.plain_result("native unbridged text"))
-            await self.run_pipeline_stage(stage, event)
+            async for _ in stage.process(event):
+                pass
             self.assertEqual([type(item) for item in event.get_result().chain], [Reply, At, Plain])
             event.set_result(event.plain_result("x" * 1600))
-            await self.run_pipeline_stage(stage, event)
+            async for _ in stage.process(event):
+                pass
             self.assertEqual([type(item) for item in event.get_result().chain], [Node])
+
+    async def native_streaming_response(self, fragments, event_id):
+        self.config["qq"] = {"enabled": True}
+        self.config["cooperation"]["astrbotNativeEvents"] = True
+        self.write_config()
+        raw = {"post_type": "message", "self_id": "90001", "time": 1234,
+               "user_id": "22201", "group_id": "33301", "message_type": "group", "sub_type": "normal",
+               "message_id": "101", "sender": {"user_id": "22201", "nickname": "Fixture"},
+               "message": [{"type": "text", "data": {"text": "streaming fixture"}}]}
+        await self.native_pending.put({"protocol": NATIVE, "eventId": event_id, "oneBot": raw})
+        event = await asyncio.wait_for(self.context.get_event_queue().get(), timeout=5)
+        config = copy.deepcopy(DEFAULT_CONFIG)
+        config["provider_settings"]["unsupported_streaming_strategy"] = "realtime_segmenting"
+        before = copy.deepcopy(config)
+        ctx = SimpleNamespace(astrbot_config=config, plugin_manager=SimpleNamespace(context=self.context))
+        decorate, respond = ResultDecorateStage(), RespondStage()
+        await decorate.initialize(ctx)
+        await respond.initialize(ctx)
+        async def stream():
+            for components in fragments:
+                yield MessageChain(components)
+        event.set_result(MessageEventResult(result_content_type=ResultContentType.STREAMING_RESULT, async_stream=stream()))
+        try:
+            async for _ in decorate.process(event):
+                pass
+            await asyncio.wait_for(respond.process(event), timeout=10)
+        finally:
+            self.assertEqual(config, before, "Native delivery must not rewrite the saved streaming preference")
+
+    async def test_native_streaming_plain_reply_is_one_complete_delivery(self):
+        await self.native_streaming_response(
+            [[Plain("first sentence。")], [Plain("second sentence。")]], "a" * 64)
+        self.assertEqual(self.native_replies, [{"protocol": NATIVE, "eventId": "a" * 64,
+            "text": "first sentence。second sentence。"}])
+
+    async def test_native_streaming_over_limit_is_rejected_before_delivery(self):
+        with self.assertRaises(ValueError):
+            await self.native_streaming_response(
+                [[Plain("x" * 1000 + "。")], [Plain("y" * 1000 + "。")]], "b" * 64)
+        self.assertEqual(self.native_replies, [], "A later length failure must not leave an already sent first fragment")
+
+    async def test_native_streaming_non_plain_is_rejected_before_delivery(self):
+        with self.assertRaises(ValueError):
+            await self.native_streaming_response(
+                [[Plain("first sentence。")], [Image.fromURL("https://example.invalid/fixture.png")]], "c" * 64)
+        self.assertEqual(self.native_replies, [], "Reject the complete media-containing reply before sending any text")
+
+    async def test_native_streaming_cq_is_rejected_before_delivery(self):
+        with self.assertRaises(ValueError):
+            await self.native_streaming_response(
+                [[Plain("first sentence。")], [Plain("[CQ:at,qq=all]。")]], "d" * 64)
+        self.assertEqual(self.native_replies, [], "Reject the complete CQ-containing reply before sending any text")
 
     async def receive(self, request):
         self.assertEqual(request.headers.get("Authorization"), "Bearer " + TOKEN)

@@ -2,8 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace QPet;
 
-// One stable personal home; retained builds/desktop entries bootstrap the active
-// suite's immutable program generation without moving the user's data.
+// One explicit home for Q-PET data, builds, desktop files and suite markers.
 // Q_PET_HOME wins over the legacy AppData location. Q_PET_DATA_DIR remains a
 // test/compatibility override for the panel data subtree only.
 internal static class AppPaths
@@ -25,7 +24,7 @@ internal static class AppPaths
         ? SafeDirectory(value)
         : Home;
 
-    internal static string Desktop => ProgramGeneration.Resolve(Home, verifyFiles: false)?.Desktop ?? Path.Combine(Home, "desktop");
+    internal static string Desktop => Path.Combine(Home, "desktop");
     internal static string Builds => Path.Combine(Home, "builds");
 
     internal static string SafeDirectory(string path)

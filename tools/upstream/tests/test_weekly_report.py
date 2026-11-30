@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import copy
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -84,6 +85,33 @@ def report(client=None, previous=None, at=NOW):
 
 
 class WeeklyRulesTests(unittest.TestCase):
+    def test_historical_rule_profiles_remain_readable_without_relabeling_their_evidence(self):
+        # Captured from the actual synthetic collectors at b872853 (extended
+        # v1), fc4af94 (extended v2), and 878cd21 (compact unversioned v1).
+        fixtures = Path(__file__).parent / "fixtures/weekly"
+        for name in ("rules-v1-extended.json", "rules-v1-compact.json", "rules-v2-extended.json"):
+            with self.subTest(profile=name):
+                historical = json.loads((fixtures / name).read_text("utf-8"))
+                original = copy.deepcopy(historical)
+                weekly.validate(historical)
+                weekly._history_text(weekly.render(historical), historical["week"])
+                current = report(EvidenceClient(changed=False), previous=historical, at=NOW + dt.timedelta(days=7))
+                self.assertEqual(current.get("rulesVersion"), 2)
+                self.assertEqual(historical, original)
+                weekly.validate(json.loads(json.dumps(current)))
+                weekly._history_text(weekly.render(current), current["week"])
+                forged = copy.deepcopy(historical)
+                forged["sources"][0]["reasons"] = ["A different assessment was substituted."]
+                with self.assertRaises(weekly.EvidenceError):
+                    weekly.validate(forged)
+
+    def test_fresh_rules_are_explicit_and_unknown_versions_are_rejected(self):
+        value = report()
+        self.assertEqual(value.get("rulesVersion"), 2)
+        for version in (True, False, 0, 3, 2.0, "2", None):
+            with self.subTest(version=version), self.assertRaises(weekly.EvidenceError):
+                weekly.validate({**value, "rulesVersion": version})
+
     def test_same_week_document_recheck_retains_the_week_start_comparison(self):
         previous = report(EvidenceClient(changed=False), at=NOW-dt.timedelta(days=7))
         first = report(previous=previous)
@@ -136,6 +164,53 @@ class WeeklyRulesTests(unittest.TestCase):
         self.assertTrue(result["potentialImpact"])
         self.assertIn("300", " ".join(astrbot["uncertainty"]))
 
+    def test_unclassified_source_and_protocol_document_changes_are_not_no_impact(self):
+        class ChangedPath(EvidenceClient):
+            def __init__(self, name, patch):
+                super().__init__()
+                self.name, self.patch = name, patch
+            def get(self, repository, suffix):
+                value = super().get(repository, suffix)
+                if suffix.startswith("/releases?"):
+                    return [item for item in value if item["tag_name"] == "v1.0.0"]
+                if suffix.startswith("/compare/"):
+                    value["files"] = [{"filename": self.name, "status": "modified", "additions": 1,
+                                       "deletions": 0, "patch": self.patch}]
+                return value
+        baseline = report(EvidenceClient(changed=False), at=NOW-dt.timedelta(days=7))
+        for name, patch in (("src/index.ts", "+ changed implementation"),
+                            ("README.md", "+ OneBot forward WebSocket authentication changed")):
+            value = report(ChangedPath(name, patch), previous=baseline)
+            with self.subTest(path=name):
+                self.assertTrue(value["potentialImpact"])
+                self.assertTrue(all(row["risk"] == "medium" for row in value["sources"]))
+                self.assertTrue(all(row["summary"] != "本周无影响" for row in value["sources"]))
+                self.assertTrue(all(any(item["path"] == name for item in row["changes"]["files"]) for row in value["sources"]))
+        self.assertEqual(weekly.categories(""), [])
+        for patch, risk in (("", "unknown"), ("+ " + "x" * 401, "unknown"),
+                            ("+ Authentication and bearer token rotation changed", "medium"),
+                            ("+ Configuration values changed", "high"),
+                            ("+ configuration schema migration changed", "high")):
+            value = report(ChangedPath("README.md", patch), previous=baseline)
+            with self.subTest(document_patch=patch[:20]):
+                self.assertTrue(all(row["potentialImpact"] and row["risk"] == risk for row in value["sources"]))
+
+    def test_legacy_weekly_issue_is_updated_and_duplicate_formats_fail_closed(self):
+        value = report()
+        api = IssueApi()
+        old = "<!-- qpet-upstream-weekly:" + value["week"] + " -->"
+        api.items = [{"number": 57, "body": old + "\n旧周报", "user": {
+            "login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}]
+        outcome = weekly.sync_issue(api, value, AFTER)
+        self.assertEqual(outcome, {"status": "updated", "number": 57,
+                                 "url": "https://github.com/48ytw4q7zg-sudo/Q-PET/issues/57"})
+        self.assertFalse(any(method == "POST" for method, _, _ in api.calls))
+        api.items.append({"number": 58, "body": old, "user": api.items[0]["user"]})
+        api.calls.clear()
+        with self.assertRaises(weekly.EvidenceError):
+            weekly.sync_issue(api, value, AFTER)
+        self.assertFalse(any(method in {"POST", "PATCH"} for method, _, _ in api.calls))
+
     def test_unchanged_sources_have_no_impact_and_no_issue_api_calls(self):
         baseline = report(EvidenceClient(changed=False), at=NOW-dt.timedelta(days=7))
         result = report(EvidenceClient(changed=False), previous=baseline)
@@ -168,45 +243,6 @@ class WeeklyRulesTests(unittest.TestCase):
         self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
         self.assertNotEqual(first["number"], 7)
 
-    def test_weekly_marker_must_be_the_exact_first_line_before_a_bot_issue_is_adopted(self):
-        result = report()
-        marker = weekly.issue_marker(result["week"])
-        for body in ("Quoted report:\n" + marker, "\n" + marker, " " + marker, "> " + marker):
-            with self.subTest(body=body):
-                api = IssueApi()
-                api.items = [{"number": 7, "body": body, "user": copy.deepcopy(api.bot)}]
-                created = weekly.sync_issue(api, result, AFTER)
-                self.assertEqual(created["status"], "created")
-                self.assertNotEqual(created["number"], 7)
-                self.assertEqual(api.items[0]["body"], body)
-                self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
-
-    def test_weekly_marker_with_unverified_bot_identity_stops_all_writes(self):
-        result = report()
-        marker = weekly.issue_marker(result["week"])
-        for identity in (
-            {"login": "github-actions[bot]"},
-            {"login": "github-actions[bot]", "id": 17, "type": "Bot"},
-            {"login": "github-actions[bot]", "id": 41898282, "type": "User"},
-            {"login": "github-actions[bot]", "id": "41898282", "type": "Bot"},
-        ):
-            with self.subTest(identity=identity):
-                api = IssueApi()
-                api.items = [{"number": 7, "body": marker + "\n", "user": identity}]
-                with self.assertRaises(weekly.EvidenceError):
-                    weekly.sync_issue(api, result, AFTER)
-                self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
-
-    def test_duplicate_exact_bot_weekly_issues_stop_without_changing_either(self):
-        result = report()
-        api = IssueApi()
-        marker = weekly.issue_marker(result["week"])
-        api.items = [{"number": number, "body": marker + "\r\n", "user": copy.deepcopy(api.bot)}
-                     for number in (7, 8)]
-        with self.assertRaises(weekly.EvidenceError):
-            weekly.sync_issue(api, result, AFTER)
-        self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
-
     def test_changed_evidence_updates_one_issue_and_lost_create_ack_does_not_duplicate(self):
         class LostAck(IssueApi):
             def request(self, method, path, body=None, **kwargs):
@@ -221,6 +257,32 @@ class WeeklyRulesTests(unittest.TestCase):
         self.assertEqual(updated["status"], "updated")
         self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
         self.assertEqual(sum(method == "PATCH" for method, _, _ in api.calls), 1)
+
+    def test_bot_login_with_wrong_identity_stops_without_any_issue_write(self):
+        value = report()
+        for identity in ({"login": "github-actions[bot]", "id": 17, "type": "Bot"},
+                         {"login": "github-actions[bot]", "id": 41898282.0, "type": "Bot"},
+                         {"login": "github-actions[bot]", "id": 41898282, "type": "User"},
+                         {"login": "github-actions[bot]"}):
+            api = IssueApi()
+            api.items = [{"number": 7, "body": weekly.issue_marker(value["week"]), "user": identity}]
+            with self.subTest(identity=identity), self.assertRaises(weekly.EvidenceError):
+                weekly.sync_issue(api, value, AFTER)
+            self.assertFalse(any(method in {"POST", "PATCH"} for method, _, _ in api.calls))
+
+    def test_weekly_issue_author_id_requires_an_integer_for_both_marker_formats(self):
+        value = report()
+        for marker in (weekly.issue_marker(value["week"]), "<!-- qpet-upstream-weekly:" + value["week"] + " -->"):
+            for identity in (41898282.0, "41898282", True, None):
+                with self.subTest(marker=marker, identity=identity):
+                    api = IssueApi()
+                    api.items = [{"number": 57, "body": marker,
+                                  "user": {"login": "github-actions[bot]", "id": identity, "type": "Bot"}}]
+                    original = copy.deepcopy(api.items)
+                    with self.assertRaises(weekly.EvidenceError):
+                        weekly.sync_issue(api, value, AFTER)
+                    self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+                    self.assertEqual(api.items, original)
 
     def test_disabled_policy_does_not_collect_or_overwrite_the_report(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -248,10 +310,9 @@ class WeeklyRulesTests(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(weekly.EvidenceError):
                 weekly.validate(value)
 
+
     def test_history_accepts_rendered_literal_links_but_rejects_active_unreviewed_markup(self):
         marker = "<!-- qpet-upstream-weekly:v1 week=2026-W49 -->\n"
-        # These are rendered as literal source text by _md, including an
-        # upstream backslash that becomes three backslashes before the bracket.
         for excerpt in (
             "![Node.js Version](https://img.shields.io/badge/node-%3E=24.x-brightgreen)",
             "[Scopes](./openapi-scopes.md) [QQ](https://qm.qq.com/q/example)",
@@ -274,7 +335,6 @@ class WeeklyRulesTests(unittest.TestCase):
 
 class IssueApi:
     repository = "48ytw4q7zg-sudo/Q-PET"
-    bot = {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}
 
     def __init__(self):
         self.calls, self.items = [], []
@@ -284,7 +344,7 @@ class IssueApi:
         if method == "GET" and path.startswith("/issues?"):
             return self.items
         if method == "POST" and path == "/issues":
-            item = {"number": 57, "body": body["body"], "user": copy.deepcopy(self.bot)}
+            item = {"number": 57, "body": body["body"], "user": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}
             self.items.append(item)
             return item
         if method == "PATCH" and path == "/issues/57":
@@ -294,12 +354,91 @@ class IssueApi:
 
 
 class WeeklyArchiveTests(cleanup_tests.GitFixture):
-    def test_blob_api_fixture_preserves_crlf_and_trailing_bytes(self):
-        payload = b"fixture\r\n\r\n"
-        identity = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.remote,
-                                  input=payload, stdout=subprocess.PIPE, check=True).stdout.decode().strip()
-        response = self.request("GET", "/git/blobs/" + identity)
-        self.assertEqual(base64.b64decode(response["content"]), payload)
+    def test_historical_v1_and_current_v2_publish_and_preserve_the_previous_archive(self):
+        historical = json.loads((Path(__file__).parent / "fixtures/weekly/rules-v1-extended.json").read_text("utf-8"))
+        prior = workflow.publish_report(self.api, self.policy, {
+            "schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": historical})
+        path = weekly.report_path(historical["week"])
+        original = subprocess.run(["git", "cat-file", "blob", prior + ":" + path], cwd=self.remote,
+                                  capture_output=True, check=True).stdout
+        current = report(previous=historical, at=NOW + dt.timedelta(days=7))
+        commit = workflow.publish_report(self.api, self.policy, {
+            "schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": current})
+        archived = subprocess.run(["git", "cat-file", "blob", commit + ":" + path], cwd=self.remote,
+                                  capture_output=True, check=True).stdout
+        self.assertEqual(archived, original)
+        restored = workflow.decode_report(self.request("GET", "/contents/" + workflow.STATUS_PATH + "?ref=" + commit))
+        self.assertEqual(restored["weekly"], current)
+        self.assertEqual(restored["weekly"]["rulesVersion"], 2)
+
+    def test_real_document_link_shapes_survive_repeat_publication_and_next_week_history(self):
+        first_week = report()
+        first_week["sources"][0]["documents"][0]["excerpt"] = (
+            "![Node.js Version](https://img.shields.io/badge/node-%3E=24.x-brightgreen) "
+            "[Scopes](./openapi-scopes.md) [QQ](https://qm.qq.com/q/example) "
+            r"\[literal\](https://outside.invalid/reference) <div>source text</div>"
+        )
+        outer = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": first_week}
+        first = workflow.publish_report(self.api, self.policy, outer)
+        repeated = workflow.publish_report(self.api, self.policy, outer)
+        original_blob = self.command("rev-parse", first + ":" + weekly.report_path(first_week["week"]), root=self.remote)
+        self.assertEqual(self.command("rev-parse", repeated + ":" + weekly.report_path(first_week["week"]), root=self.remote), original_blob)
+        next_week = report(previous=first_week, at=NOW + dt.timedelta(days=7))
+        latest = workflow.publish_report(self.api, self.policy, {**outer, "weekly": next_week})
+        self.assertEqual(self.command("rev-parse", latest + ":" + weekly.report_path(first_week["week"]), root=self.remote), original_blob)
+        self.assertEqual(self.command("show", "-s", "--format=%P", repeated, root=self.remote), first)
+        self.assertEqual(self.command("show", "-s", "--format=%P", latest, root=self.remote), repeated)
+        self.assertEqual(self.reference("refs/heads/main")["object"]["sha"], self.main)
+
+    def test_rendered_external_markdown_stays_literal_and_roundtrips_through_history(self):
+        class LinkedEvidence(EvidenceClient):
+            def get(self, repository, suffix):
+                value = super().get(repository, suffix)
+                if unquote(urlsplit(suffix).path) == "/releases":
+                    for item in value:
+                        item["body"] = ("Read [deployment docs](https://docs.astrbot.app/deploy/). "
+                                        "![image](https://images.example.invalid/pic.png) "
+                                        r"A literal slash \\[guide](https://docs.example.invalid/).")
+                return value
+        value = report(LinkedEvidence())
+        rendered = weekly.render(value)
+        weekly._history_text(rendered, value["week"])
+        outer = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": value}
+        first = workflow.publish_report(self.api, self.policy, outer)
+        second = workflow.publish_report(self.api, self.policy, {"schemaVersion": 1, "lastAttempt": {"status": "failed"}})
+        self.assertEqual(self.command("show", second + ":" + weekly.report_path(value["week"]), root=self.remote), rendered.strip())
+        self.assertEqual(self.command("show", "-s", "--format=%P", second, root=self.remote), first)
+        marker = f"<!-- qpet-upstream-weekly:v1 week={value['week']} -->\n"
+        for link in ("[active](https://outside.invalid/)", r"[active\\](https://outside.invalid/)"):
+            with self.subTest(link=link), self.assertRaises(weekly.EvidenceError):
+                weekly._history_text(marker + link, value["week"])
+
+    def test_blob_api_preserves_utf8_and_all_newlines(self):
+        for content in ("中文报告\n\n", "中文报告\r\n\r\n", "中文报告 without final newline"):
+            with self.subTest(newlines=repr(content[-4:])):
+                payload = content.encode("utf-8")
+                expected = hashlib.sha1(b"blob " + str(len(payload)).encode("ascii") + b"\0" + payload).hexdigest()
+                identity = self.request("POST", "/git/blobs", {"content": content})["sha"]
+                self.assertEqual(identity, expected)
+                actual = self.request("GET", "/git/blobs/" + identity)
+                self.assertEqual(base64.b64decode(actual["content"]), payload)
+
+    def test_legacy_markdown_keeps_original_bytes_and_utc_week(self):
+        value = report()
+        week = value["week"]
+        legacy = (f"# Q-PET 上游周报 {week}\n\n检查时间（UTC）：2026-11-30T03:17:00Z\n\n" +
+                  "\n".join("## " + item["id"] + "\n\n风险：**low**\n" for item in weekly.SOURCES if item["kind"] == "component"))
+        blob = self.request("POST", "/git/blobs", {"content": legacy})
+        tree = self.create_tree([{ "path": weekly.report_path(week), "mode": "100644", "sha": blob["sha"]}],
+                                self.command("rev-parse", self.main + "^{tree}", root=self.remote))
+        previous = self.create_commit(tree, [])["sha"]
+        self.command("update-ref", workflow.STATUS_REF, previous, root=self.remote)
+        current = workflow.publish_report(self.api, self.policy, {"schemaVersion": 1, "lastAttempt": {"status": "failed"}})
+        self.assertEqual(self.command("show", current + ":" + weekly.report_path(week), root=self.remote), legacy.strip())
+        for invalid in (legacy.replace("2026-11-30T03:17:00Z", "2026-12-07T03:17:00Z"),
+                        legacy + "<script>untrusted</script>\n", legacy + "[unsafe](https://outside.invalid/path)\n"):
+            with self.subTest(invalid=invalid[-60:]), self.assertRaises(weekly.EvidenceError):
+                weekly._history_text(invalid, week)
 
     def test_successfully_published_report_is_exposed_for_notification_even_after_pr_failure(self):
         value = report()
@@ -331,9 +470,9 @@ class WeeklyArchiveTests(cleanup_tests.GitFixture):
                 entries.append({"mode": mode, "type": kind, "sha": identity, "path": name})
             return {"sha": sha, "tree": entries, "truncated": False}
         if method == "GET" and path.startswith("/git/blobs/"):
-            content = subprocess.run(["git", "cat-file", "blob", path.removeprefix("/git/blobs/")],
-                                     cwd=self.remote, stdout=subprocess.PIPE, check=True).stdout
-            return {"encoding": "base64", "content": base64.b64encode(content).decode()}
+            content = subprocess.run(["git", "-C", str(self.remote), "cat-file", "blob", path.removeprefix("/git/blobs/")],
+                                     capture_output=True, check=True).stdout
+            return {"encoding": "base64", "content": base64.b64encode(content).decode("ascii")}
         return super().request(method, path, body, **kwargs)
 
     def test_archive_retains_safe_weekly_markdown_but_uses_current_main_for_all_source(self):
@@ -350,25 +489,6 @@ class WeeklyArchiveTests(cleanup_tests.GitFixture):
                          self.command("show", self.main + ":source.txt", root=self.remote))
         self.assertFalse(self.command("cat-file", "-e", second + ":.github/workflows/retired.yml", root=self.remote, check=False).returncode == 0)
         self.assertEqual(self.command("show", "-s", "--format=%P", second, root=self.remote), first)
-        self.assertEqual(self.reference("refs/heads/main")["object"]["sha"], self.main)
-
-    def test_real_document_link_shapes_survive_repeat_publication_and_next_week_history(self):
-        first_week = report()
-        first_week["sources"][0]["documents"][0]["excerpt"] = (
-            "![Node.js Version](https://img.shields.io/badge/node-%3E=24.x-brightgreen) "
-            "[Scopes](./openapi-scopes.md) [QQ](https://qm.qq.com/q/example) "
-            r"\[literal\](https://outside.invalid/reference) <div>source text</div>"
-        )
-        outer = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": first_week}
-        first = workflow.publish_report(self.api, self.policy, outer)
-        repeated = workflow.publish_report(self.api, self.policy, outer)
-        original_blob = self.command("rev-parse", first + ":" + weekly.report_path(first_week["week"]), root=self.remote)
-        self.assertEqual(self.command("rev-parse", repeated + ":" + weekly.report_path(first_week["week"]), root=self.remote), original_blob)
-        next_week = report(previous=first_week, at=NOW + dt.timedelta(days=7))
-        latest = workflow.publish_report(self.api, self.policy, {**outer, "weekly": next_week})
-        self.assertEqual(self.command("rev-parse", latest + ":" + weekly.report_path(first_week["week"]), root=self.remote), original_blob)
-        self.assertEqual(self.command("show", "-s", "--format=%P", repeated, root=self.remote), first)
-        self.assertEqual(self.command("show", "-s", "--format=%P", latest, root=self.remote), repeated)
         self.assertEqual(self.reference("refs/heads/main")["object"]["sha"], self.main)
 
     def test_unsafe_historical_markdown_stops_before_notes_ref_write(self):

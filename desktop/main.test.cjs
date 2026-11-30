@@ -7,8 +7,6 @@ const path=require('node:path');
 const vm=require('node:vm');
 const {promisify}=require('node:util');
 const geometry=require('./window-geometry.cjs');
-const {createResolver}=require('./program-generation.cjs');
-const crypto=require('node:crypto');
 
 const source=fs.readFileSync(path.join(__dirname,'main.cjs'),'utf8');
 const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-7,actual+' vs '+expected);
@@ -20,58 +18,24 @@ const monitor=(width=2560,height=1600,scaleFactor=1,x=0,y=0,id=1)=>({
 
 // Run the shipping entry point. Only the OS/service boundaries are replaced;
 // geometry, IPC authorization, event handlers and persistence run unchanged.
-async function launch({saved,displays=[monitor()],qpetHome,generation=false,active=true,fromCandidate=false,flags=[]}={}){
+async function launch({saved,displays=[monitor()],qpetHome,leaseState='ready',argv=[]}={}){
   const files=new Map(),writes=[],windows=[],trays=[],timers=new Set(),ipcHandlers=new Map();
   const userData=path.resolve('/virtual/qpet-test-user'),local=qpetHome||path.join(userData,'Q-PET');
   const stateFile=path.join(local,'desktop-window.json');
   const dotnet=path.resolve('/virtual/program-files/dotnet/dotnet.exe');
-  const installedDesktop=path.join(local,'desktop'),assembly=path.join(local,'builds','test','QPet.Panel.dll');
-  files.set(path.join(installedDesktop,'runtime.json'),JSON.stringify({assembly,dotnet,qpetHome}));
-  files.set(assembly,'legacy panel');files.set(dotnet,'legacy .NET');
-  const put=(file,value)=>files.set(file,typeof value==='string'?value:JSON.stringify(value));
-  const anchor=path.resolve('/virtual/qpet-suite'),job='a'.repeat(32),commit='b'.repeat(40);
-  const candidate=path.join(anchor,'updates',job,'suite'),program=path.join(candidate,'apps','qpet');
-  const candidateDesktop=path.join(program,'desktop'),candidateDotnet=path.join(candidate,'runtime','dotnet','dotnet.exe');
-  if(generation){
-    put(path.join(local,'suite-location.json'),{schemaVersion:1,root:anchor});
-    put(path.join(anchor,'state','install.json'),{schemaVersion:1,root:anchor,qpetHome:local});
-    put(path.join(candidate,'state','install.json'),{schemaVersion:1,root:candidate,qpetHome:local,localUpdateRoot:anchor,repositoryCommit:commit});
-    put(path.join(candidate,'state','local-upstream-owner.json'),{schemaVersion:1,anchorRoot:anchor,generation:job});
-    put(candidateDotnet,'candidate .NET');
-    const hashes={};
-    for(const file of ['panel/QPet.Panel.dll','panel/QPet.Panel.deps.json','panel/QPet.Panel.runtimeconfig.json',
-      'desktop/package.json','desktop/main.cjs','desktop/program-generation.cjs','desktop/preload.cjs','desktop/window-geometry.cjs',
-      'desktop/runtime.json','desktop/node_modules/electron/dist/electron.exe']){
-      const content=file==='desktop/runtime.json'?JSON.stringify({assembly:path.join(program,'panel','QPet.Panel.dll'),
-        dotnet:candidateDotnet,qpetHome:local,qpetProgramManifest:path.join(candidate,'state','qpet-program.json')}):file;
-      put(path.join(program,...file.split('/')),content);hashes[file]=crypto.createHash('sha256').update(content).digest('hex');
-    }
-    put(path.join(candidate,'state','qpet-program.json'),{schemaVersion:1,sourceCommit:commit,root:candidate,qpetHome:local,programRoot:program,
-      assembly:'panel/QPet.Panel.dll',desktop:'desktop',dotnet:candidateDotnet,
-      dotnetSha256:crypto.createHash('sha256').update(files.get(candidateDotnet)).digest('hex'),files:hashes});
-    if(active)put(path.join(anchor,'state','local-upstream-active.json'),{schemaVersion:1,anchorRoot:anchor,activeRoot:candidate,
-      previousRoot:anchor,qpetHome:local,generation:job,sourceCommit:commit,activatedAt:new Date().toISOString()});
-  }
+  files.set(path.join(__dirname,'runtime.json'),JSON.stringify({assembly:path.join(local,'builds','test','QPet.Panel.dll'),dotnet,qpetHome,programLeaseProtocol:1}));
   if(saved!==undefined)files.set(stateFile,JSON.stringify(saved));
-  const stat=file=>{const isFile=files.has(file),isDirectory=[...files.keys()].some(key=>key.startsWith(file.endsWith(path.sep)?file:file+path.sep));
-    if(!isFile&&!isDirectory)throw Object.assign(new Error('Missing fixture: '+file),{code:'ENOENT'});
-    return {isFile:()=>isFile,isDirectory:()=>isDirectory,isSymbolicLink:()=>false,size:isFile?Buffer.byteLength(files.get(file)):0};};
   const fileSystem={
     readFileSync(file){if(files.has(file))return files.get(file);throw Object.assign(new Error('Missing fixture: '+file),{code:'ENOENT'});},
     writeFileSync(file,value){files.set(file,value);writes.push(file);},
     renameSync(from,to){assert.ok(files.has(from));files.set(to,files.get(from));files.delete(from);},
-    existsSync(file){try{stat(file);return true;}catch{return false;}},
-    statSync:stat,lstatSync:stat,
-    openSync(file){assert.ok(files.has(file));return file;},closeSync(){},
-    readSync(file,buffer,offset,length,position){return Buffer.from(files.get(file)).copy(buffer,offset,position,position+length);},
-    readdirSync(directory){return [...new Set([...files.keys()].filter(file=>file.startsWith(directory+path.sep))
-      .map(file=>file.slice(directory.length+1).split(path.sep)[0]))];}
+    existsSync(file){return file===dotnet||files.has(file);}
   };
   const app=new EventEmitter();
   Object.assign(app,{
     setName(){},setPath(name,value){this[name]=value;},setAppUserModelId(){},commandLine:{appendSwitch(){}},
-    lockCount:0,requestSingleInstanceLock(){this.lockCount++;return true;},whenReady:()=>Promise.resolve(),quitCount:0,exitCode:null,
-    quit(){this.quitCount++;this.emit('before-quit');},exit(code){this.exitCode=code;}
+    requestSingleInstanceLock:()=>true,whenReady:()=>Promise.resolve(),quitCount:0,exitCode:null,
+    quit(){this.quitCount++;this.emit('before-quit');this.emit('quit');},exit(code){this.exitCode=code;}
   });
   const ipcMain=new EventEmitter();ipcMain.handle=(channel,handler)=>ipcHandlers.set(channel,handler);
   let cursor={x:0,y:0},currentDisplays=displays,permissionHandler;
@@ -122,11 +86,7 @@ async function launch({saved,displays=[monitor()],qpetHome,generation=false,acti
       this.minimized=true;this.emit('minimize',{preventDefault(){}});
     }
     restore(){this.minimized=false;this.show();this.emit('restore');}
-    close(){
-      let prevented=false;this.emit('close',{preventDefault(){prevented=true;}});
-      if(prevented)return;
-      this.destroyed=true;this.visible=false;this.emit('closed');
-    }
+    close(){this.destroyed=true;this.visible=false;this.emit('closed');}
   }
   class Tray extends EventEmitter {
     constructor(){super();trays.push(this);}
@@ -139,35 +99,44 @@ async function launch({saved,displays=[monitor()],qpetHome,generation=false,acti
     dialog:{showErrorBox:(...args)=>dialogs.push(args)}};
   const execFile=()=>{};
   execFile[promisify.custom]=async()=>({stdout:'http://127.0.0.1:31337/\n',stderr:''});
-  const spawns=[];
-  const spawn=(command,args,options)=>{const value={command,args,options,unrefed:false,unref(){this.unrefed=true;}};spawns.push(value);return value;};
+  let leaseProcess;
+  const spawn=(command,args)=>{
+    assert.equal(command,dotnet);assert.equal(args[1],'--program-lease');
+    assert.equal(app.userData,undefined,'The lifetime lease must be acquired before selecting the personal profile');
+    leaseProcess=new EventEmitter();leaseProcess.stdout=new EventEmitter();
+    leaseProcess.stdin={closed:false,end(){this.closed=true;}};
+    leaseProcess.kill=()=>leaseProcess.emit('exit',1);
+    setImmediate(()=>{
+      if(leaseState==='ready')leaseProcess.stdout.emit('data',Buffer.from('LEASED\n'));
+      else if(leaseState==='denied')leaseProcess.emit('exit',1);
+    });
+    return leaseProcess;
+  };
   const schedule=(callback,delay,repeat)=>{
     const timer={callback,delay,repeat,unref(){return this;}};timers.add(timer);return timer;
   };
   const environment={LOCALAPPDATA:userData,ProgramFiles:path.resolve('/virtual/program-files')};
-  if(fromCandidate)environment.Q_PET_SUITE_ROOT=candidate;
   vm.runInNewContext(source,{
     require(name){
       if(name==='electron')return electron;
       if(name==='node:fs')return fileSystem;
       if(name==='node:child_process')return {execFile,spawn};
       if(name==='./window-geometry.cjs')return geometry;
-      if(name==='./program-generation.cjs')return createResolver({fs:fileSystem});
       if(name==='node:path'||name==='node:util')return require(name);
       throw new Error('Unexpected dependency '+name);
     },
-    __dirname:fromCandidate?candidateDesktop:installedDesktop,URL,console,process:{env:environment,argv:flags,pid:41},
+    __dirname,URL,console,process:{env:environment,argv,pid:41},
     setTimeout:(callback,delay)=>schedule(callback,delay,false),clearTimeout:timer=>timers.delete(timer),
     setInterval:(callback,delay)=>schedule(callback,delay,true),clearInterval:timer=>timers.delete(timer)
   },{filename:path.join(__dirname,'main.cjs')});
   await settle();
+  if(leaseState!=='ready'||argv.includes('--qpet-update-exit'))return {app,writes,windows,trays,leaseProcess,timers};
   assert.equal(app.exitCode,null,'The real entry point should start successfully');assert.deepEqual(dialogs,[]);
-  if(spawns.length)return {app,windows,trays,writes,environment,spawns,files,local,installedDesktop,candidateDesktop,candidateDotnet,candidate};
   assert.equal(windows.length,1);assert.equal(trays.length,1);
   const pet=windows[0],tray=trays[0];
   const event=override=>({sender:pet.webContents,senderFrame:{url:pet.webContents.getURL()},...override});
   return {
-    app,pet,tray,windows,screen,writes,timers,environment,
+    app,pet,tray,windows,screen,writes,timers,environment,leaseProcess,
     send(channel,value,override){ipcMain.emit(channel,event(override),value);},
     state(override){return ipcHandlers.get('qpet:window-state')(event(override));},
     saved(){return files.has(stateFile)?JSON.parse(files.get(stateFile)):null;},
@@ -180,6 +149,28 @@ async function launch({saved,displays=[monitor()],qpetHome,generation=false,acti
   };
 }
 
+test('a blocked or pending program lease creates no personal profile, window or private writes',async()=>{
+  const denied=await launch({leaseState:'denied'});
+  assert.equal(denied.app.exitCode,1);assert.equal(denied.app.userData,undefined);
+  assert.equal(denied.windows.length,0);assert.deepEqual(denied.writes,[]);
+  const pending=await launch({leaseState:'pending'});
+  assert.equal(pending.windows.length,0);assert.equal(pending.app.userData,undefined);assert.deepEqual(pending.writes,[]);
+  pending.leaseProcess.stdout.emit('data',Buffer.from('LEASED\n'));await settle();
+  assert.equal(pending.windows.length,1);
+});
+
+test('the lifetime lease survives startup, is closed on quit, and helper failure exits the desktop',async()=>{
+  const runtime=await launch();assert.equal(runtime.leaseProcess.stdin.closed,false);
+  runtime.app.quit();assert.equal(runtime.leaseProcess.stdin.closed,true);
+  const failed=await launch();failed.leaseProcess.emit('exit',1);assert.equal(failed.app.exitCode,1);
+});
+
+test('an update exit request never creates a new panel, desktop window or program lease',async()=>{
+  const request=await launch({argv:['--qpet-update-exit']});
+  assert.equal(request.app.quitCount,1);assert.equal(request.leaseProcess,undefined);
+  assert.equal(request.windows.length,0);assert.deepEqual(request.writes,[]);
+});
+
 test('a normal shortcut uses the installed Q_PET_HOME and passes it to the panel process tree',async()=>{
   const qpetHome=path.resolve('/virtual/Q-PET/.runtime/qpet');
   const runtime=await launch({qpetHome});
@@ -187,33 +178,6 @@ test('a normal shortcut uses the installed Q_PET_HOME and passes it to the panel
   assert.equal(runtime.app.userData,path.join(qpetHome,'desktop-profile'));
   runtime.send('qpet:size-level',20);runtime.flushPersistence();
   assert.ok(runtime.writes.includes(path.join(qpetHome,'desktop-window.json')+'.41.tmp'));
-});
-
-test('the retained shortcut follows the verified generation without taking its lock or rewriting home',async()=>{
-  const runtime=await launch({generation:true,flags:['--qpet-login','--unrecognized','payload']});
-  assert.equal(runtime.spawns.length,1);const spawned=runtime.spawns[0];
-  assert.equal(spawned.command,path.join(runtime.candidateDesktop,'node_modules','electron','dist','electron.exe'));
-  assert.equal(spawned.args.join('|'),[runtime.candidateDesktop,'--qpet-login'].join('|'));
-  assert.equal(spawned.options.cwd,runtime.candidateDesktop);assert.equal(spawned.unrefed,true);
-  assert.equal(runtime.environment.Q_PET_HOME,runtime.local);assert.equal(runtime.environment.Q_PET_SUITE_ROOT,runtime.candidate);
-  assert.equal(runtime.environment.DOTNET_ROOT,path.dirname(runtime.candidateDotnet));
-  assert.equal(runtime.app.userData,path.join(runtime.local,'desktop-profile'));
-  assert.equal(runtime.app.lockCount,0);assert.equal(runtime.app.quitCount,1);assert.equal(runtime.windows.length,0);
-  assert.deepEqual(runtime.writes,[]);
-});
-
-test('an active candidate opens the pet using the same personal home',async()=>{
-  const runtime=await launch({generation:true,fromCandidate:true,saved:{sizeLevel:87,pinned:false}});
-  assert.equal(runtime.state().sizeLevel,87);assert.equal(runtime.state().pinned,false);assert.equal(runtime.app.lockCount,1);
-  assert.equal(runtime.environment.Q_PET_SUITE_ROOT,path.resolve('/virtual/qpet-suite/updates/'+'a'.repeat(32)+'/suite'));
-});
-
-test('a restarted candidate after rollback follows the retained legacy desktop without replacing either directory',async()=>{
-  const runtime=await launch({generation:true,active:false,fromCandidate:true,flags:['--qpet-update-exit']});
-  assert.equal(runtime.spawns[0].args.join('|'),[runtime.installedDesktop,'--qpet-update-exit'].join('|'));
-  assert.equal(runtime.app.lockCount,0);assert.deepEqual(runtime.writes,[]);
-  assert.ok(runtime.files.has(path.join(runtime.candidateDesktop,'runtime.json')));
-  assert.ok(runtime.files.has(path.join(runtime.installedDesktop,'runtime.json')));
 });
 
 test('the desktop starts at the minimum physical size with transparent areas passing input through',async()=>{
@@ -380,17 +344,4 @@ test('a same-installation update exit uses app.quit and flushes pending private 
   assert.equal(runtime.app.quitCount,1);
   assert.equal(runtime.saved().sizeLevel,143);
   assert.equal(runtime.timers.size,0);
-});
-
-test('closing the owned pet window quits and flushes state even while it is hidden to tray',async()=>{
-  for(const hidden of [false,true]){
-    const runtime=await launch();
-    if(hidden)runtime.pet.minimize();
-    runtime.send('qpet:size-level',149);
-    assert.notEqual(runtime.saved()?.sizeLevel,149,'The persistence timer has not run yet');
-    runtime.pet.close();
-    assert.equal(runtime.pet.isDestroyed(),true,'An ordinary close is not cancelled or converted to hiding');
-    assert.equal(runtime.app.quitCount,1);assert.equal(runtime.saved().sizeLevel,149);
-    assert.equal(runtime.timers.size,0,'Graceful exit flushes persistence and stops cursor polling');
-  }
 });

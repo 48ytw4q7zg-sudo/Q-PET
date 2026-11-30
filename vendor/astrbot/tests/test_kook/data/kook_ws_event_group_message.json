@@ -110,7 +110,7 @@
         "from_type": 1
     },
     "extra": {
-        "verifyToken": "kW4FH_ASHio1hosd",
+        "verifyToken": "fixture-token-00",
         "encryptKey": "",
         "callbackUrl": "",
         "intent": 255

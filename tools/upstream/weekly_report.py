@@ -34,6 +34,13 @@ RISKS = {"low", "medium", "high", "unknown"}
 MAX_MARKDOWN = 128 * 1024
 REPORT_PREFIX = "docs/upstream-reports/"
 REPORT_TIMEZONE = dt.timezone(dt.timedelta(hours=8), "Asia/Singapore")
+RULES_VERSION = 2
+DOCUMENT_PATTERNS = (
+    ("protocol", r"onebot|websocket|鉴权|认证|心跳|重连|echo|authenticat|authoriz|api[ _-]?token|forward[ _-]?ws"),
+    ("configuration", r"schema|migrat|configuration|配置|迁移|数据库"),
+    ("license", r"licen[cs]e|copyright|copyleft|许可证|授权"),
+    ("build", r"build|toolchain|dependenc|构建|编译|依赖"),
+)
 SOURCES = (
     {"id": "llbot", "name": "LLBot", "repository": "LuckyLilliaDev/LuckyLilliaBot", "kind": "component", "documents": ("README.md",)},
     {"id": "ntqq", "name": "LLBot NTQQ", "repository": "LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol", "kind": "component", "documents": ("README.md",)},
@@ -55,7 +62,7 @@ CATEGORY_PATTERNS = (
     ("database", r"(^|[/_.-])(db|database|alembic|migrations?)([/_.-]|$)"),
     ("protocol", r"onebot|websocket|(^|[/_.-])ws([/_.-]|$)|protocol|gateway|openapi|scope|receipt|(^|/)(files?|media)(/|[.])"),
     ("cooperation", r"plugin|session|host|sdk|api|cooperat|agent|maisaka|planner|reasoning|chat_loop|desktop_pet"),
-    ("build", r"build|package|lock|requirements|pyproject|(^|/)uv[.]|deploy|(^|/)docker"),
+    ("build", r"build|package|lock|requirements|pyproject|dependencies|dependency|toolchain|(^|/)uv[.]|deploy|(^|/)docker"),
     ("documentation", r"(^|/)(docs?|documentation)(/|$)|(^|/)(readme|changelog|changes|history)([.]|$)|[.]mdx?$"),
 )
 MAPPINGS = {
@@ -66,6 +73,7 @@ MAPPINGS = {
     "cooperation": "panel/Integration/CooperationHost.cs、各组件协作插件",
     "build": "tools/suite/source_build.py、deploy/components.lock.json",
     "documentation": "UPSTREAM-UPDATES.md、组件部署与接口验证说明",
+    "source": "对应 vendor 源码、integrations/ 调用方及本地源码构建",
 }
 CHECKS = (
     "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
@@ -94,8 +102,15 @@ def valid_path(value):
             and all(part not in {"", ".", ".."} for part in value.split("/")))
 
 
-def categories(path):
-    return [name for name, pattern in CATEGORY_PATTERNS if re.search(pattern, path, re.IGNORECASE)]
+def categories(path, rules_version=RULES_VERSION, *, extended_history=False):
+    if not path:
+        return []
+    # The former extended v1 producer did not yet classify these build paths.
+    # Preserve its recorded evidence instead of silently applying newer rules.
+    return [name for name, pattern in CATEGORY_PATTERNS if re.search(
+        pattern.replace("|dependencies|dependency|toolchain", "")
+        if extended_history and rules_version == 1 and name == "build" else pattern,
+        path, re.IGNORECASE)] or ["source"]
 
 
 def report_path(week):
@@ -244,11 +259,17 @@ def _source(source, lock, previous, client, week):
                 added += counts[0]
                 deleted += counts[1]
                 matches = list(dict.fromkeys(categories(path) + categories(previous_path)))
+                patch = item.get("patch", "")
+                if "documentation" in matches and (not isinstance(patch, str) or not patch.strip() or len(patch) > 400):
+                    reason = "文档差异缺少完整的有界补丁；不能只按文件后缀排除接口、配置或构建变化。"
+                    if reason not in row["uncertainty"]:
+                        row["uncertainty"].append(reason)
                 if matches:
                     entries.append({"path": path, "previousPath": previous_path, "status": clean(item.get("status"), 30),
                                     "additions": counts[0], "deletions": counts[1], "categories": matches,
                                     "patch": clean(item.get("patch"), 400)})
             order = {name: index for index, (name, _) in enumerate(CATEGORY_PATTERNS)}
+            order["source"] = len(order)
             entries.sort(key=lambda item: (min(order[name] for name in item["categories"]), item["path"]))
             status = comparison.get("status", "unknown")
             if status not in {"ahead", "behind", "diverged", "identical"}:
@@ -288,13 +309,31 @@ def _source(source, lock, previous, client, week):
     return row
 
 
-def _assess(row):
+def _assess(row, rules_version=RULES_VERSION, *, extended_history=False):
     matched = {name for item in row["changes"]["files"] for name in item["categories"]}
+    documents = [item for item in row["changes"]["files"] if "documentation" in item["categories"]]
+    document_patches = "\n".join(item["patch"] for item in documents)
+    if rules_version >= 2 or not extended_history:
+        for name, pattern in DOCUMENT_PATTERNS:
+            if rules_version == 1:
+                pattern = pattern.replace("|authenticat|authoriz", "").replace("|configuration", "")
+            if re.search(pattern, document_patches, re.IGNORECASE):
+                matched.add(name)
+    # Extended history was emitted by the earlier eight-source collector. Its
+    # exact source shape selects this frozen assessment; live collection never
+    # uses it. Both historical formats are validated, never rewritten as v2.
+    doc_contract = extended_history and any(item.get("documentRisk") == "contract" for item in documents)
+    doc_unknown = extended_history and any(item.get("documentRisk") == "unknown" for item in documents)
+    legacy_docs = extended_history and any("documentRisk" not in item for item in documents)
+    unclassified = not extended_history and row["changes"]["returnedFiles"] > row["changes"]["relevantCount"]
     critical = bool(matched & {"license", "configuration", "database"})
     removed = any(item["status"] == "removed" for item in row["changes"]["files"])
     stable = row["stable"]
-    newer = bool(stable and stable["kind"] == "stable-release" and _version(stable["version"]) > _version(row["baseline"]["version"]))
+    newer = bool(stable and (extended_history or stable["kind"] == "stable-release")
+                 and _version(stable["version"]) > _version(row["baseline"]["version"]))
     major = bool(newer and _version(stable["version"])[0] > _version(row["baseline"]["version"])[0])
+    previews = [item for item in row["previews"] if not extended_history or
+                item["tag"] + "@" + item["commit"] not in row["previewBaseline"]]
     reasons = row["reasons"]
     if "license" in matched:
         reasons.append("LICENSE/NOTICE 变化需要重新核对分发许可。")
@@ -304,17 +343,31 @@ def _assess(row):
         reasons.append("OneBot/接口/协作代码变化；需验证鉴权、WebSocket 心跳重连、echo/回执及组件协作。")
     if "build" in matched:
         reasons.append("工具链或依赖发生变化；需验证本地固定源码构建。")
+    if "source" in matched:
+        reasons.append("其他源码变化尚未经 Q-PET 契约测试确认。" if extended_history else
+                       "其他源码变化尚未经 Q-PET 契约测试确认；需验证受管构建和调用方。")
+    if doc_contract:
+        reasons.append("文档提及 OneBot、构建或配置等契约变化，须核对原文并运行对应测试。")
+    if doc_unknown:
+        reasons.append("文档差异缺失或超出摘要上限，集成影响待确认。")
+    if unclassified:
+        reasons.append("存在关注路径规则未覆盖的变更；仍须审查源码与调用方，不能据此判定本周无影响。")
     if removed:
         reasons.append("关注范围文件被删除，调用方可能仍依赖旧接口。")
     if newer:
         reasons.append("稳定发布跨主版本，禁止未经审核直接切换。" if major else "有较新的稳定发布，仍须通过 Q-PET 集成验证。")
-    if row["previews"]:
+    if previews:
         reasons.append("观察到预览版；即使 GitHub prerelease=false，带预览后缀的标签也不进入稳定更新候选。")
     if row["uncertainty"]:
         reasons.append("证据存在缺口，不能判定完整兼容。")
-    row["potentialImpact"] = bool(matched or newer or row["previews"] or row["uncertainty"])
-    row["risk"] = "high" if critical or removed or major else "unknown" if row["uncertainty"] else "medium" if matched - {"documentation"} or newer or row["previews"] else "low"
-    row["impactScope"] = [value for key, value in MAPPINGS.items() if key in matched] or ["相关组件的部署、协议和源码构建说明"]
+    row["potentialImpact"] = bool((matched - {"documentation"} if extended_history else matched)
+                                  or doc_contract or doc_unknown or legacy_docs or unclassified or newer or previews or row["uncertainty"])
+    row["risk"] = ("high" if critical or removed or major else "unknown" if row["uncertainty"] or doc_unknown else
+                   "medium" if matched - {"documentation"} or doc_contract or unclassified or newer or previews else "low")
+    row["impactScope"] = ["vendor/、integrations/、组件源码契约测试" if extended_history and key == "source" else value
+                          for key, value in MAPPINGS.items() if key in matched] or ["相关组件的部署、协议和源码构建说明"]
+    if unclassified and "source" not in matched:
+        row["impactScope"].append("对应 vendor 源码、integrations/ 调用方及本地源码构建")
     row["summary"] = ("本周无影响" if not row["potentialImpact"] else
                       f"规则观察返回 {row['changes']['returnedFiles']} 个变更文件，关注 {row['changes']['relevantCount']} 个；风险 {row['risk']}，尚未执行兼容性测试。")
     if not reasons:
@@ -338,7 +391,7 @@ def collect(lock, client, *, base_commit, previous=None, at=None):
     year, week, _ = generated.astimezone(REPORT_TIMEZONE).isocalendar()
     with ThreadPoolExecutor(max_workers=3) as workers:
         rows = list(workers.map(lambda source: _source(source, lock, previous, client, f"{year:04d}-W{week:02d}"), SOURCES))
-    result = {"schemaVersion": 1, "week": f"{year:04d}-W{week:02d}", "generatedAt": generated.isoformat(),
+    result = {"schemaVersion": 1, "rulesVersion": RULES_VERSION, "week": f"{year:04d}-W{week:02d}", "generatedAt": generated.isoformat(),
               "baseCommit": base_commit, "modelAssisted": False, "potentialImpact": any(row["potentialImpact"] for row in rows),
               "risk": "high" if any(row["risk"] == "high" for row in rows) else "unknown" if any(row["risk"] == "unknown" for row in rows)
                       else "medium" if any(row["risk"] == "medium" for row in rows) else "low",
@@ -363,8 +416,12 @@ def _official_url(url, repository=None):
 
 def _validate(value):
     expected = {"schemaVersion", "week", "generatedAt", "baseCommit", "modelAssisted", "potentialImpact", "risk", "complete", "sources"}
-    if not isinstance(value, dict) or set(value) != expected or value["schemaVersion"] != 1 or value["modelAssisted"] is not False:
+    if (not isinstance(value, dict) or not expected <= set(value) or set(value) - expected - {"rulesVersion"}
+            or value["schemaVersion"] != 1 or value["modelAssisted"] is not False):
         raise EvidenceError("Invalid rules report schema.")
+    rules_version = value.get("rulesVersion", 1)
+    if type(rules_version) is not int or rules_version not in {1, RULES_VERSION}:
+        raise EvidenceError("Unsupported weekly assessment rules.")
     report_path(value["week"])
     checked_sha(value["baseCommit"])
     try:
@@ -380,10 +437,22 @@ def _validate(value):
     seen = set()
     source_keys = {"id", "name", "repository", "kind", "baseline", "defaultBranch", "headCommit", "stable", "previews", "changes",
                    "documents", "summary", "impactScope", "risk", "potentialImpact", "uncertainty", "reasons", "validation", "links"}
+    extended_keys = {"previewBaseline", "untrustedInstructionDetected"}
+    extended_history = isinstance(value["sources"][0], dict) and set(value["sources"][0]) == source_keys | extended_keys
     for row in value["sources"]:
-        if not isinstance(row, dict) or set(row) != source_keys or row.get("id") not in SOURCE_BY_ID or row["id"] in seen:
+        if (not isinstance(row, dict) or set(row) != source_keys | (extended_keys if extended_history else set())
+                or row.get("id") not in SOURCE_BY_ID or row["id"] in seen):
             raise EvidenceError("Invalid or repeated upstream report identity.")
         seen.add(row["id"])
+        if extended_history:
+            if type(row["untrustedInstructionDetected"]) is not bool:
+                raise EvidenceError("Invalid upstream instruction observation.")
+            previews = row["previewBaseline"]
+            if (not isinstance(previews, list) or len(previews) > 3 or any(not isinstance(item, str) for item in previews)
+                    or len(set(previews)) != len(previews)
+                    or any("@" not in item or not SEMVER.fullmatch(item.rsplit("@", 1)[0])
+                           or not SHA.fullmatch(item.rsplit("@", 1)[1]) for item in previews)):
+                raise EvidenceError("Invalid prior immutable preview observations.")
         source = SOURCE_BY_ID[row["id"]]
         if any(row[key] != source[key] for key in ("name", "repository", "kind")):
             raise EvidenceError("A rules report source differs from the fixed allowlist.")
@@ -413,10 +482,16 @@ def _validate(value):
         if changes["returnedFiles"] > 300 or changes["relevantCount"] > changes["returnedFiles"] or len(changes["files"]) > changes["relevantCount"]:
             raise EvidenceError("Inconsistent bounded diff counts.")
         for item in changes["files"]:
-            if (not isinstance(item, dict) or set(item) != {"path", "previousPath", "status", "additions", "deletions", "categories", "patch"}
+            required = {"path", "previousPath", "status", "additions", "deletions", "categories", "patch"}
+            if (not isinstance(item, dict) or not required <= set(item)
+                    or set(item) - required - ({"documentRisk"} if extended_history else set())
                     or not valid_path(item["path"]) or item["previousPath"] and not valid_path(item["previousPath"])
                     or not _text(item["status"], 30, empty=True) or not _text(item["patch"], 400, empty=True)
-                    or item["categories"] != list(dict.fromkeys(categories(item["path"]) + categories(item["previousPath"])))
+                    or item["categories"] != list(dict.fromkeys(
+                        categories(item["path"], rules_version, extended_history=extended_history) +
+                        categories(item["previousPath"], rules_version, extended_history=extended_history)))
+                    or item.get("documentRisk", "none") not in {"none", "contract", "unknown"}
+                    or item.get("documentRisk", "none") != "none" and "documentation" not in item["categories"]
                     or any(type(item[key]) is not int or not 0 <= item[key] <= 10 ** 8 for key in ("additions", "deletions"))):
                 raise EvidenceError("Invalid source diff evidence.")
         if not isinstance(row["previews"], list) or len(row["previews"]) > 3:
@@ -442,7 +517,7 @@ def _validate(value):
             if not isinstance(link, dict) or set(link) != {"label", "url"} or not _text(link["label"], 1100) or not _official_url(link["url"], row["repository"]):
                 raise EvidenceError("Untrusted report source link.")
         expected_row = {**row, "reasons": []}
-        _assess(expected_row)
+        _assess(expected_row, rules_version, extended_history=extended_history)
         if any(expected_row[key] != row[key] for key in ("risk", "potentialImpact", "impactScope", "reasons", "summary")):
             raise EvidenceError("Report conclusions differ from the fixed rules.")
     overall = "high" if any(row["risk"] == "high" for row in value["sources"]) else "unknown" if any(row["risk"] == "unknown" for row in value["sources"]) else "medium" if any(row["risk"] == "medium" for row in value["sources"]) else "low"
@@ -509,32 +584,45 @@ def render(value):
     return text
 
 
-def _markdown_escaped(text, index):
-    backslashes = 0
-    while index > 0 and text[index - 1] == "\\":
-        backslashes += 1
-        index -= 1
-    return backslashes % 2 == 1
-
-
 def _history_text(text, week):
     marker = f"<!-- qpet-upstream-weekly:v1 week={week} -->\n"
-    if not isinstance(text, str) or not text.startswith(marker) or len(text.encode("utf-8")) > MAX_MARKDOWN:
+    if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_MARKDOWN:
         raise EvidenceError("Historical weekly Markdown identity or size is invalid.")
-    body = text[len(marker):]
+    if text.startswith(marker):
+        body = text[len(marker):]
+    else:
+        # The previous six-source generator used a UTC ISO week and no HTML
+        # marker. Retain verified bytes under that original week, without
+        # relabelling them as the new Singapore-time report format.
+        prefix = f"# Q-PET 上游周报 {week}\n\n检查时间（UTC）："
+        try:
+            if not text.startswith(prefix):
+                raise ValueError()
+            stamp = text[len(prefix):].split("\n", 1)[0]
+            generated = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            year, number, _ = generated.isocalendar()
+            expected = [source["id"] for source in SOURCES if source["kind"] == "component"]
+            if (generated.utcoffset() != dt.timedelta(0) or week != f"{year:04d}-W{number:02d}"
+                    or re.findall(r"^## ([A-Za-z0-9-]+)$", text, re.MULTILINE) != expected):
+                raise ValueError()
+        except (ValueError, TypeError):
+            raise EvidenceError("Historical weekly Markdown identity or time is invalid.") from None
+        body = text
     if "<" in body or ">" in body or "![" in body or "\0" in body:
         raise EvidenceError("Historical weekly Markdown contains unsafe active markup.")
     for match in re.finditer(r"\]\(", body):
-        # _md escapes upstream brackets, so those destinations are quoted
-        # source text, not Markdown links. Even backslashes leave ']' active.
-        # Scan every delimiter: a quoted outer shape must not consume a real
-        # nested link before its destination receives the same allowlist check.
-        if _markdown_escaped(body, match.start()):
+        preceding = match.start() - 1
+        while preceding >= 0 and body[preceding] == "\\":
+            preceding -= 1
+        # The renderer escapes upstream brackets. An odd backslash run
+        # escapes the closing bracket, so this is literal text, not a link.
+        # Even runs leave an active bracket and still require an approved URL.
+        if (match.start() - 1 - preceding) % 2:
             continue
+        # Inspect every delimiter so a quoted outer destination cannot consume
+        # an active nested link before its own URL receives the allowlist check.
         closing = body.find(")", match.end())
-        if closing < 0:
-            continue
-        if not _official_url(body[match.end():closing]):
+        if closing >= 0 and not _official_url(body[match.end():closing]):
             raise EvidenceError("Historical weekly Markdown contains an unreviewed link.")
 
 
@@ -591,6 +679,10 @@ def issue_marker(week):
 
 def _find_issue(api, marker):
     matches = []
+    found = re.fullmatch(r"<!-- qpet-upstream-weekly-issue:v1 week=(\d{4}-W\d{2}) -->", marker)
+    if not found:
+        raise EvidenceError("Invalid weekly issue marker.")
+    markers = {marker, "<!-- qpet-upstream-weekly:" + found[1] + " -->"}
     for page in range(1, 11):
         values = api.request("GET", "/issues?" + urlencode({"state": "all", "per_page": 100, "page": page}))
         if not isinstance(values, list) or len(values) > 100:
@@ -598,9 +690,7 @@ def _find_issue(api, marker):
         matches += [item for item in values if isinstance(item, dict) and "pull_request" not in item
                     and isinstance(item.get("user"), dict) and item["user"].get("login") == "github-actions[bot]"
                     and isinstance(item.get("body"), str) and item["body"].splitlines()
-                    and item["body"].splitlines()[0] == marker]
-        # A quoted marker or a display name alone cannot authorize modifying an
-        # existing issue. An inconsistent bot identity also forbids a new write.
+                    and item["body"].splitlines()[0] in markers]
         if any(type(item["user"].get("id")) is not int or item["user"]["id"] != 41898282
                or item["user"].get("type") != "Bot" for item in matches):
             raise EvidenceError("Weekly issue bot identity could not be verified; no issue was changed.")

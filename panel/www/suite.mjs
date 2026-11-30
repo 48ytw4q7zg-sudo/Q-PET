@@ -83,7 +83,7 @@ export function upstreamMainDescription(value) {
   const run = value.mainCheck;
   if (!run || run.commit !== value.mainCommit) return `${label} ${sha}：尚未找到此提交的完整 CI 结果。`;
   if (run.status !== 'completed') return `${label} ${sha}：此提交的 CI 尚未完成。`;
-  if (run.conclusion === 'success') return `${label} ${sha}：此提交的${value.mainValidationSource === 'upstream-integration' ? '上游整套验证' : '完整 CI'}已通过；仍需重新安装才能更新本机。`;
+  if (run.conclusion === 'success') return `${label} ${sha}：此提交的${value.mainValidationSource === 'upstream-integration' ? '上游整套验证' : '完整 CI'}已通过；可在下方检查并预览整套升级，本机尚未切换。`;
   return `${label} ${sha}：此提交的 CI 未通过（${run.conclusion || '结果未知'}）。`;
 }
 
@@ -97,6 +97,7 @@ export function upstreamReviewDescription(value) {
   if (!value?.available) return '安装完整源码套件后，可每周检查上游变更并生成规则报告。';
   if (!value.enabled) return '每周检查已暂停；已有报告仍可查看。';
   if (value.running) return `正在收集官方版本、代码和文档证据，生成规则报告${value.modelReady ? '；已保存的模型 API 可补充摘要' : '；本次不调用模型 API'}…`;
+  if (value.attemptStatus === 'deferred') return '官方来源暂时不可达，约 30 分钟后静默重试；已有报告保留，本次尚未完成检查。';
   if (['failed', 'interrupted'].includes(value.attemptStatus)) return `${value.attemptStatus === 'interrupted' ? '上次分析中断' : '最近分析失败'}：${value.error || '未取得完整的新报告'}。已有报告保留，不能代表本次检查成功。`;
   if (value.attemptStatus === 'skipped') return '本次因离线或取证超时静默略过；保留旧报告和下次检查时间，没有调用模型 API。';
   if (value.error) return `${value.error}${value.report ? ' 下方仍显示上次报告。' : ''}`;
@@ -108,10 +109,14 @@ export function canStartReview(review, update) {
   return review?.available === true && !review.running && !update?.running && !update?.recoveryRequired;
 }
 
+export function reviewMethodLabel(report) {
+  return report?.modelAssisted ? '规则判定，模型补充摘要' : '规则报告，未使用模型摘要';
+}
+
 export function officialWeeklyLink(weekly) {
   if (weekly?.schemaVersion !== 1 || weekly.modelAssisted !== false ||
-      !/^[a-f0-9]{40}$/.test(weekly.reportCommit || '') ||
-      !/^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/.test(weekly.week || '')) return null;
+      typeof weekly.week !== 'string' || !/^[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])$/.test(weekly.week) ||
+      typeof weekly.reportCommit !== 'string' || !/^[a-f0-9]{40}$/.test(weekly.reportCommit)) return null;
   const url = `https://github.com/48ytw4q7zg-sudo/Q-PET/blob/${weekly.reportCommit}/docs/upstream-reports/${weekly.week}.md`;
   return weekly.url === url ? { label: `${weekly.week} 完整周报：源码、文档与验证建议`, url } : null;
 }
@@ -132,32 +137,22 @@ export function localUpdateDescription(value) {
   if (value.running) return value.message || '更新任务正在运行；关闭设置页不会取消已接纳的任务。';
   if (value.status === 'completed') return value.message || '新版已完成构建与切换。请检查实际组件状态和个人设置。';
   if (value.status === 'rolled_back') return value.message || '已切回保留的旧版，请检查组件状态。';
-  if (value.status === 'no_updates') return value.message || '已核对官方稳定版，本次没有需要导入的源码更新。';
-  if (value.status === 'preview_ready') return '更新预览已准备好。请阅读版本、风险与完整文件清单，再确认应用。';
+  if (value.status === 'recovered') return value.message || '中断事务已恢复，未开始新的构建。现在可以重新预览更新。';
+  if (value.status === 'preview_ready') return value.message || '预览已就绪。确认后才会备份、构建、验证并切换组件。';
+  if (value.status === 'no_updates') return value.message || '已核对所选更新来源，本次没有需要导入的源码更新。';
   if (['failed', 'conflict', 'interrupted'].includes(value.status)) return value.message || '更新未完成。请查看报告，保留现有目录后再处理。';
-  return value.message || '默认选择通过 Q-PET 完整验证的稳定版本。先检查预览，再备份、构建、自检并切换。';
+  return value.message || '先检查并预览版本、风险与文件清单。默认稳定模式只接受当前 Q-PET main 已通过整套 CI 的同一份源码。';
 }
 
-export function updatePreviewStatus(preview, channel = 'stable', now = Date.now()) {
-  if (!preview) return { ready: false, message: '请先检查并查看更新预览。' };
-  if (preview.channel !== channel) return { ready: false, message: '已切换更新模式，请重新生成对应预览。' };
-  const created = Date.parse(preview.createdAt), expires = Date.parse(preview.expiresAt);
-  if (!['stable', 'advanced'].includes(channel) || !/^[a-f0-9]{32}$/.test(preview.id || '') ||
-      !/^[a-f0-9]{64}$/.test(preview.digest || '') || !/^[a-f0-9]{40}$/.test(preview.fromCommit || '') ||
-      !/^[a-f0-9]{40}$/.test(preview.candidateCommit || '') || !Number.isFinite(created) || !Number.isFinite(expires) ||
-      !Number.isFinite(now) || created > now || expires - created !== 24 * 60 * 60 * 1000 || !Array.isArray(preview.files)) {
-    return { ready: false, message: '更新预览无效，请重新检查。' };
+export function updateConfirmation(value, confirmAdvanced) {
+  const plan = value?.preview;
+  if (value?.status !== 'preview_ready' || value.running || !/^[a-f0-9]{32}$/.test(plan?.planId || '') ||
+      !/^[a-f0-9]{64}$/.test(plan?.planHash || '') || !['stable', 'advanced', 'whole', 'whole-release'].includes(plan?.mode) ||
+      !Number.isFinite(Date.parse(plan?.expiresAt)) || Date.parse(plan.expiresAt) <= Date.now()) {
+    throw new Error('更新预览无效或已过期，请重新检查。');
   }
-  if (now >= expires) return { ready: false, message: '更新预览已过期，请重新检查。' };
-  if (!preview.files.length) return { ready: false, message: '当前版本与候选内容相同，无需更新。' };
-  return { ready: true, message: '确认后仅应用本次预览的版本；来源、文件或有效期变化时停止更新。' };
-}
-
-export function updateRequest(preview, channel, confirmAdvanced = false, now = Date.now()) {
-  const status = updatePreviewStatus(preview, channel, now);
-  if (!status.ready) throw new Error(status.message);
-  if (channel === 'advanced' && confirmAdvanced !== true) throw new Error('高级模式需要再次确认本次候选及其风险。');
-  return { previewId: preview.id, previewDigest: preview.digest, confirmAdvanced: channel === 'advanced' };
+  if (plan.mode === 'advanced' && confirmAdvanced !== true) throw new Error('请再次确认高级模式会从上游源码构建。');
+  return { planId: plan.planId, planHash: plan.planHash, confirmAdvanced: plan.mode === 'advanced' && confirmAdvanced === true };
 }
 
 export function reviewEvidenceLinks(component) {
@@ -183,7 +178,7 @@ export function upstreamStageDescription(report) {
     prepared: '源码候选已准备，尚未开始完整验证。',
     ready: '源码候选已准备，尚未开始完整验证。',
     testing: '候选正在执行完整验证；尚未合并或安装。',
-    merged: '候选已合并到 main；本机更新仍需重新安装。',
+    merged: '候选已合并到 main；可在下方检查并预览整套升级，本机尚未切换。',
     awaiting_review: '候选完整验证已通过，等待审核合并。',
     validation_failed: '候选完整验证未通过；未自动合并，现有安装不变。',
     merge_blocked: '候选合并被阻止，请查看 GitHub 规则与工作流详情；未自动覆盖 main。',
@@ -284,28 +279,28 @@ export function initSuite() {
       <p id="suite-upstream-prs" class="suite-private-note"></p>
       <section class="suite-maintenance-section" aria-labelledby="suite-review-title">
         <h3 id="suite-review-title">每周上游变更报告</h3>
-        <p class="suite-private-note">每 7 天检查 LLBot、AstrBot、MaiBot 的公开发布、默认分支代码与文档。无 API Key 或模型不可用时生成规则报告；启用模型后只发送有界公开证据补充摘要，使用供应商正常额度。风险由规则判定，实际兼容性仍需测试。电脑关闭时等待下次运行；离线静默略过。</p>
+        <p class="suite-private-note">每 7 天检查 LLBot、AstrBot、MaiBot 的公开发布、默认分支代码与文档。无 API Key 或模型不可用时生成规则报告；启用模型后只发送有界公开证据补充摘要，使用供应商正常额度。风险由规则判定，实际兼容性仍需测试。电脑关闭时等待下次运行；离线时静默等待来源重试。</p>
         <div class="suite-toolbar"><button type="button" data-suite-action="review-run">立即检查变更</button><button type="button" data-suite-action="review-toggle">暂停每周检查</button><button type="button" data-suite-action="review-ack">标记已读</button></div>
         <p id="suite-review-status" class="suite-status" role="status" aria-live="polite"></p>
         <p id="suite-review-schedule" class="suite-private-note"></p>
         <div id="suite-review-report"></div>
       </section>
       <section class="suite-maintenance-section" aria-labelledby="suite-update-title">
-        <h3 id="suite-update-title">本机源码与组件更新</h3>
-        <p class="suite-private-note">一起更新 Q-PET 本体与组件。先预览改动，再备份个人设置、构建并自检；失败自动恢复旧版本。源码构建需要额外时间与磁盘空间。</p>
-        <label>更新模式<select id="suite-update-channel"><option value="stable">稳定 · 已通过 Q-PET 完整验证</option><option value="advanced">高级 · 直接同步上游并本机构建</option></select></label>
-        <div class="suite-toolbar"><button type="button" data-suite-action="update-preview">检查并预览更新</button><button type="button" data-suite-action="update-rollback">回退到保留版本</button></div>
+        <h3 id="suite-update-title">整套与组件更新</h3>
+        <p class="suite-private-note">默认升级 Q-PET 面板、桌宠、桌面启动器和六个上游组件。先预览版本、风险与文件清单，确认后才构建、备份并切换。个人设置、登录会话、插件数据与历史会保留；冲突或验证失败停止切换，切换失败自动回退。切换时桌宠会短暂退出后重新打开；构建需要时间和额外磁盘空间。</p>
+        <label>更新来源<select id="suite-update-mode"><option value="whole">整套稳定 · main 完整 CI 通过的 Q-PET 与全部组件</option><option value="stable">组件稳定 · 仅更新上游组件与控制器</option><option value="whole-release">整套发布版 · 已发布并通过完整 CI 的安装包</option><option value="advanced">组件高级 · 拉取上游最新稳定版并在本机验证</option></select></label>
+        <div class="suite-toolbar"><button type="button" data-suite-action="update-start">检查并预览更新</button><button type="button" data-suite-action="update-rollback">回退到保留版本</button><button type="button" data-suite-action="update-recover" hidden>恢复中断更新</button></div>
         <p id="suite-update-status" class="suite-status" role="status" aria-live="polite"></p>
         <p id="suite-update-progress" class="suite-private-note"></p>
         <p id="suite-update-conflicts" class="suite-private-note" hidden></p>
-        <section id="suite-update-preview" hidden aria-label="待确认的更新预览">
-          <p id="suite-update-candidate"></p><p id="suite-update-risk"></p>
-          <p id="suite-update-ci"></p>
-          <details><summary id="suite-update-file-count">将改动的文件</summary><pre id="suite-update-files"></pre></details>
-          <p id="suite-update-preview-validity" class="suite-private-note"></p>
-          <label id="suite-update-advanced-label" class="suite-check" hidden><input id="suite-update-advanced-confirm" type="checkbox">我已查看高级候选与风险，确认在本机构建和契约测试通过后更新。</label>
-          <button type="button" data-suite-action="update-start">确认并更新此版本</button>
-        </section>
+        <div id="suite-update-plan" hidden>
+          <p id="suite-update-plan-summary"></p>
+          <ul id="suite-update-plan-versions" aria-label="候选组件版本"></ul>
+          <p id="suite-update-plan-validation" class="suite-upstream-links"></p>
+          <details><summary id="suite-update-plan-file-count">源码文件变更</summary><ul id="suite-update-plan-files"></ul></details>
+          <label id="suite-update-advanced-choice" class="suite-check" hidden><input id="suite-update-confirm-advanced" type="checkbox">再次确认：此高级候选尚未通过仓库整套 CI，将从上游源码构建；本机测试全部通过才切换。</label>
+          <button type="button" data-suite-action="update-apply">确认这份计划并升级整套</button>
+        </div>
       </section>
     </details>
     <form id="suite-form" class="suite-form" autocomplete="off">
@@ -408,8 +403,6 @@ export function initSuite() {
   const modelResult = mount.querySelector('#suite-model-result');
   const agentResult = mount.querySelector('#suite-agent-test-result');
   const elements = form.elements;
-  const updateChannel = mount.querySelector('#suite-update-channel');
-  const advancedConfirm = mount.querySelector('#suite-update-advanced-confirm');
   let snapshot = null, maintenance = null, review = null, update = null, noticedReport = '', busy = false, dirty = false, refreshing = false;
   const note = (message, error = false) => { status.textContent = message; status.dataset.error = String(error); };
   const fields = () => Object.fromEntries([...elements].filter(e => e.name).map(e => [e.name, e.type === 'checkbox' ? e.checked : e.value]));
@@ -420,7 +413,7 @@ export function initSuite() {
     const label = mount.querySelector('#suite-review-status');
     label.textContent = upstreamReviewDescription(value);
     label.dataset.error = String(['failed', 'interrupted'].includes(value.attemptStatus));
-    mount.querySelector('#suite-review-schedule').textContent = `最近尝试：${timeLabel(value.lastAttemptAt)} · 最近成功：${timeLabel(value.lastSuccessAt)} · 下次到期：${timeLabel(value.nextDueAt)}`;
+    mount.querySelector('#suite-review-schedule').textContent = `最近尝试：${timeLabel(value.lastAttemptAt)} · 最近成功：${timeLabel(value.lastSuccessAt)} · 下次到期：${timeLabel(value.nextDueAt)}${value.sourceRetryAt ? ` · 来源重试：${timeLabel(value.sourceRetryAt)}` : ''}`;
     mount.querySelector('[data-suite-action="review-toggle"]').textContent = value.enabled ? '暂停每周检查' : '启用每周检查';
     mount.querySelector('#suite-maintenance-notice').hidden = value.unread !== true;
     const tab = document.getElementById('tab-suite');
@@ -433,12 +426,13 @@ export function initSuite() {
     box.replaceChildren();
     if (report) {
       const intro = document.createElement('p'); intro.className = 'suite-review-summary';
-      intro.textContent = `${report.summary || '报告未提供摘要。'}（${timeLabel(report.generatedAt)}；${report.modelAssisted ? '规则判定，模型补充摘要' : '规则报告，未调用模型'}）`;
+      intro.textContent = `${report.summary || '报告未提供摘要。'}（${timeLabel(report.generatedAt)}；${reviewMethodLabel(report)}）`;
       box.append(intro);
       const weekly = officialWeeklyLink(report.officialWeekly);
       if (weekly) {
-        const link = document.createElement('a'); link.textContent = weekly.label; link.href = weekly.url;
-        link.target = '_blank'; link.rel = 'noopener noreferrer'; box.append(link);
+        const links = document.createElement('p'); links.className = 'suite-upstream-links';
+        const anchor = document.createElement('a'); anchor.textContent = weekly.label; anchor.href = weekly.url;
+        anchor.target = '_blank'; anchor.rel = 'noopener noreferrer'; links.append(anchor); box.append(links);
       }
       const risks = { low: '低', medium: '中', high: '高', unknown: '待确认' };
       for (const component of Array.isArray(report.components) ? report.components : []) {
@@ -466,7 +460,7 @@ export function initSuite() {
   }
 
   function renderUpdate(value) {
-    if (value.preview?.id !== update?.preview?.id) advancedConfirm.checked = false;
+    const previousPlan = update?.preview?.planHash;
     update = value;
     const label = mount.querySelector('#suite-update-status');
     label.textContent = localUpdateDescription(value);
@@ -476,29 +470,52 @@ export function initSuite() {
       quiescing: '停止受管组件', configuring: '绑定新运行路径', verifying: '检查激活后的状态', queued: '已接纳更新', done: '任务结束', recovery: '恢复中断任务', rollback: '回退旧版', backing_up: '保存原有数据', stopping: '停止受管组件',
       activating: '切换组件', restarting: '启动组件', rolling_back: '回退旧版', completed: '更新完成',
       rolled_back: '回退完成', no_updates: '没有新版', failed: '更新失败', conflict: '存在冲突', interrupted: '任务中断' })[value.stage] || value.stage || '尚未开始';
-    mount.querySelector('#suite-update-progress').textContent = `${stage}${value.startedAt ? ` · 开始 ${timeLabel(value.startedAt)}` : ''}${value.finishedAt ? ` · 结束 ${timeLabel(value.finishedAt)}` : ''}${value.restartRequired ? ' · 请从 Start-QPetSuite.cmd 重新打开，核对正在运行的版本。' : ''}${value.dataPolicy === 'previous-generation-snapshot' ? ' · 回退恢复上一代的数据快照；更新后新增的数据仍保留在新版目录，不会被删除。' : ''}${value.autoRolledBack ? ' · 此次切换失败，已自动恢复之前的版本。' : ''}${value.recoveryRequired ? ' · 恢复尚未完成，请保留目录和报告，先使用更新或回退入口恢复。' : ''}`;
+    mount.querySelector('#suite-update-progress').textContent = `${stage}${value.startedAt ? ` · 开始 ${timeLabel(value.startedAt)}` : ''}${value.finishedAt ? ` · 结束 ${timeLabel(value.finishedAt)}` : ''}${value.restartRequired ? ' · 请从 Start-QPetSuite.cmd 重新打开，核对正在运行的版本。' : ''}${value.dataPolicy === 'previous-generation-snapshot' ? ' · 回退恢复上一代的数据快照；更新后新增的数据仍保留在新版目录，不会被删除。' : ''}${value.autoRolledBack ? ' · 此次切换失败，已自动恢复之前的版本。' : ''}${value.recoveryRequired ? ' · 恢复尚未完成，请保留目录和报告，先点击“恢复中断更新”。' : ''}`;
     const conflicts = mount.querySelector('#suite-update-conflicts');
     const paths = Array.isArray(value.conflicts) ? value.conflicts.slice(0, 20) : [];
     conflicts.hidden = !paths.length;
     conflicts.textContent = paths.length ? `需要处理的源码冲突：${paths.join('；')}。请保留本地修改，解决冲突后再更新。` : '';
-    const preview = value.status === 'preview_ready' ? value.preview : null;
-    mount.querySelector('#suite-update-preview').hidden = !preview;
-    if (preview) {
-      const mode = preview.channel === 'advanced' ? '高级候选' : '已验证稳定候选';
-      mount.querySelector('#suite-update-candidate').textContent = `${mode}：${preview.fromCommit.slice(0, 12)} → ${preview.candidateCommit.slice(0, 12)}。预览有效至 ${timeLabel(preview.expiresAt)}。`;
-      mount.querySelector('#suite-update-risk').textContent = `兼容性风险：${({ low: '低', medium: '中', high: '高' })[preview.riskLevel] || '待确认'}。${(preview.reasons || []).join(' ')}`;
-      const ci = mount.querySelector('#suite-update-ci'); ci.replaceChildren();
-      if (preview.ci) {
-        ci.append(document.createTextNode(preview.ci.usingPreviousVerified ? '最新 main 尚未验证完成，本次采用之前已通过完整验证的版本。 ' : '此精确提交已通过完整验证。 '));
-        const href = safeUpstreamLink(preview.ci.url);
-        if (href) { const link = document.createElement('a'); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = '查看验证结果'; ci.append(link); }
-      } else ci.textContent = '该候选尚无 Q-PET 云端整套验证；只有本机构建与测试全部通过才会切换。';
-      mount.querySelector('#suite-update-file-count').textContent = `完整文件清单 · ${preview.files.length} 项`;
-      mount.querySelector('#suite-update-files').textContent = preview.files.map(file => `${({ added: '新增', modified: '修改', deleted: '删除' })[file.change] || file.change}  ${file.path}`).join('\n');
-      mount.querySelector('#suite-update-advanced-label').hidden = preview.channel !== 'advanced';
+    mount.querySelector('[data-suite-action="update-recover"]').hidden = !value.recoveryRequired;
+    const plan = value.status === 'preview_ready' ? value.preview : null;
+    mount.querySelector('#suite-update-plan').hidden = !plan;
+    if (plan && previousPlan !== plan.planHash) {
+      const risks = { low: '低', medium: '中', high: '高' };
+      const scope = plan.scope === 'qpet-program-and-upstream-components' ? 'Q-PET 桌宠程序、桌面启动器与全部上游组件' : '上游组件与套件控制器';
+      mount.querySelector('[data-suite-action="update-apply"]').textContent = plan.scope === 'qpet-program-and-upstream-components' ? '确认这份计划并升级整套' : '确认这份计划并更新组件';
+      mount.querySelector('#suite-update-plan-summary').textContent = `${({ stable: '组件稳定', advanced: '组件高级', whole: '整套稳定', 'whole-release': '整套发布版' })[plan.mode] || ''}模式 · 范围：${scope} · 候选 ${plan.candidateCommit} · 风险 ${risks[plan.risk] || '待确认'} · 预览有效至 ${timeLabel(plan.expiresAt)}。确认后若候选、CI 或本机源码变化，将要求重新预览。`;
+      const versions = mount.querySelector('#suite-update-plan-versions'); versions.replaceChildren();
+      for (const row of plan.versions || []) {
+        const item = document.createElement('li');
+        item.textContent = `${row.id}：${row.fromVersion}（${row.fromCommit.slice(0, 8)}）→ ${row.toVersion}（${row.toCommit.slice(0, 8)}）`;
+        versions.append(item);
+      }
+      const validation = mount.querySelector('#suite-update-plan-validation'); validation.replaceChildren();
+      if (plan.mode === 'whole') {
+        const source = document.createElement('p');
+        source.textContent = '来源：Q-PET 当前 main 的精确 CI 通过提交；没有发布 tag。确认后重新构建并切换桌宠服务、桌面启动器及全部组件，个人数据保持在原目录。';
+        validation.append(source);
+      }
+      if (plan.release) {
+        const release = document.createElement('p');
+        release.textContent = `发布版本：${plan.release.tag} · 文件：${plan.release.name} · SHA-256：${plan.release.sha256} · ${plan.release.size} 字节。整套更新会重新构建桌宠服务、桌面启动器及组件，暂时退出桌宠后切换并重新打开；现有个人数据保持在原目录。${plan.changes?.length ? '' : '组件源码与发布版一致；本次仍会重新构建并替换桌宠程序。'}`;
+        validation.append(release);
+        if (safeUpstreamLink(plan.release.url)) {
+          const link = document.createElement('a'); link.textContent = '查看已发布的原始安装包'; link.href = safeUpstreamLink(plan.release.url);
+          link.target = '_blank'; link.rel = 'noopener noreferrer'; validation.append(link);
+        }
+      }
+      if (safeUpstreamLink(plan.validationUrl)) {
+        const link = document.createElement('a'); link.textContent = '查看该候选的完整 CI'; link.href = safeUpstreamLink(plan.validationUrl);
+        link.target = '_blank'; link.rel = 'noopener noreferrer'; validation.append(link);
+      }
+      const files = mount.querySelector('#suite-update-plan-files'); files.replaceChildren();
+      for (const row of plan.changes || []) {
+        const item = document.createElement('li'); item.textContent = `${({ added: '新增', removed: '删除', modified: '修改' })[row.status] || row.status} · ${row.path}`; files.append(item);
+      }
+      mount.querySelector('#suite-update-plan-file-count').textContent = `源码文件变更（${plan.changes?.length || 0}）`;
+      mount.querySelector('#suite-update-advanced-choice').hidden = plan.mode !== 'advanced';
+      mount.querySelector('#suite-update-confirm-advanced').checked = false;
     }
-    const retention = value.retentionProtected ? ' 含独有新数据或待恢复任务的备份和代际将继续保留。' : '';
-    if (value.backupsRetained) mount.querySelector('#suite-update-progress').textContent += ` · 已保留 ${value.backupsRetained} 份事务备份（目标 ${value.backupRetention || 3} 份）。${retention}`;
     disable();
   }
 
@@ -556,15 +573,11 @@ export function initSuite() {
     const run = value.automationRun;
     mount.querySelector('#suite-upstream-automation').textContent = `GitHub 周检工作流：${state}${run ? ` · 最近运行${run.status === 'completed' ? run.conclusion === 'success' ? '成功' : `未成功（${run.conclusion || '结果未知'}）` : '尚未完成'} · ${timestamp(run.at)}` : ' · 尚无运行记录'}${value.stale ? '。当前为旧记录或检查未完成。' : '。'}`;
     const report = value.report;
-    const reportLabel = mount.querySelector('#suite-upstream-report');
-    reportLabel.textContent = upstreamReportDescription(report);
-    const weekly = officialWeeklyLink(report?.weekly);
-    if (weekly) {
-      const link = document.createElement('a'); link.textContent = weekly.label; link.href = weekly.url;
-      link.target = '_blank'; link.rel = 'noopener noreferrer'; reportLabel.append(document.createTextNode(' '), link);
-    }
+    mount.querySelector('#suite-upstream-report').textContent = upstreamReportDescription(report);
     const mainLink = upstreamMainLink(value);
+    const weekly = officialWeeklyLink(report?.weekly);
     mount.querySelector('#suite-upstream-links').replaceChildren(link('周检工作流', value.workflowUrl), link('检查报告', value.reportUrl),
+      ...(weekly ? [link(weekly.label, weekly.url)] : []),
       ...(mainLink ? [link(mainLink.label, mainLink.url)] : []),
       ...(value.latestTestedUrl && value.latestTestedCommit !== value.mainCommit ? [link(`最近通过 CI 的 ${value.latestTestedCommit.slice(0, 8)}`, value.latestTestedUrl)] : []));
     mount.querySelector('#suite-upstream-components').replaceChildren(...(value.components || []).map(row => {
@@ -619,6 +632,8 @@ export function initSuite() {
 
   function disable() {
     const repair = snapshot?.status?.relocationRequired === true;
+    let canApply = false;
+    try { updateConfirmation(update, mount.querySelector('#suite-update-confirm-advanced').checked); canApply = true; } catch { }
     for (const button of mount.querySelectorAll('button')) {
       const command = button.dataset.suiteAction;
       const refresh = command === 'refresh';
@@ -627,15 +642,16 @@ export function initSuite() {
         : command === 'review-run' ? !canStartReview(review, update)
         : command === 'review-toggle' ? !review?.available || review?.running || update?.running || update?.recoveryRequired
         : command === 'review-ack' ? !review?.unread || update?.running || update?.recoveryRequired
-        : command === 'update-preview' ? !update?.available || update?.running || update?.recoveryRequired || review?.running || repair
-        : command === 'update-start' ? !update?.available || update?.status !== 'preview_ready' || update?.running || update?.recoveryRequired || review?.running || repair || !updatePreviewStatus(update?.preview, updateChannel.value).ready || (updateChannel.value === 'advanced' && !advancedConfirm.checked)
+        : command === 'update-start' ? !update?.available || update?.running || update?.recoveryRequired || review?.running || repair
+        : command === 'update-apply' ? !canApply || !update?.available || update?.running || update?.recoveryRequired || review?.running || repair
         : command === 'update-rollback' ? !update?.rollbackAvailable || update?.running || review?.running || repair
+        : command === 'update-recover' ? !update?.available || !update?.recoveryRequired || update?.running || review?.running || repair
         : !refresh && (snapshot?.installed !== true || repair || update?.running || update?.recoveryRequired);
       button.disabled = busy || blocked;
     }
+    mount.querySelector('#suite-update-mode').disabled = busy || update?.running === true || repair;
+    mount.querySelector('#suite-update-confirm-advanced').disabled = busy || update?.running === true || repair;
     for (const field of form.querySelectorAll('input, textarea, select')) field.disabled = busy || repair || update?.running === true || update?.recoveryRequired === true;
-    updateChannel.disabled = advancedConfirm.disabled = busy || repair || update?.running === true || update?.recoveryRequired === true;
-    mount.querySelector('#suite-update-preview-validity').textContent = updatePreviewStatus(update?.preview, updateChannel.value).message;
     roles();
   }
 
@@ -754,19 +770,18 @@ export function initSuite() {
     busy = true; disable(); note('正在处理，请稍候…');
     try {
       if (command.startsWith('review-')) {
-        if (command === 'review-run' && dirty) throw new Error('请先保存模型与组件设置，再使用保存的 API 分析变更。');
+        if (command === 'review-run' && dirty) throw new Error('请先保存模型与组件设置，再分析变更。');
         const route = command === 'review-run' ? 'run' : command === 'review-toggle' ? 'settings' : 'ack';
         const body = command === 'review-toggle' ? { enabled: !review?.enabled } : command === 'review-ack' ? { reportId: review?.report?.id } : {};
         const value = await request(`/api/suite/upstreams/review/${route}`, body);
         renderReview(value); note(upstreamReviewDescription(value), ['failed', 'interrupted'].includes(value.attemptStatus));
-      } else if (['update-preview', 'update-start', 'update-rollback'].includes(command)) {
-        if (dirty) throw new Error('请先保存或还原表单中的修改，再更新。');
-        const body = command === 'update-preview' ? { channel: updateChannel.value }
-          : command === 'update-start' ? updateRequest(update?.preview, updateChannel.value, advancedConfirm.checked) : {};
-        if (command === 'update-start' && updateChannel.value === 'advanced' && !window.confirm('确认应用刚才预览的高级候选？构建和契约测试通过后才切换；失败将保留或恢复旧版。')) { note('已保留预览，尚未开始更新。'); return; }
-        const route = command === 'update-preview' ? 'preview' : command === 'update-start' ? 'update' : 'rollback';
-        const value = await request(`/api/suite/upstreams/${route}`, body);
-        advancedConfirm.checked = false;
+      } else if (['update-start', 'update-apply', 'update-rollback', 'update-recover'].includes(command)) {
+        if (dirty && command !== 'update-recover') throw new Error('请先保存或还原表单中的修改，再更新组件。');
+        const route = command === 'update-start' ? '/api/suite/upstreams/update/preview' : command === 'update-apply' ? '/api/suite/upstreams/update'
+          : command === 'update-recover' ? '/api/suite/upstreams/recover' : '/api/suite/upstreams/rollback';
+        const body = command === 'update-start' ? { mode: mount.querySelector('#suite-update-mode').value }
+          : command === 'update-apply' ? updateConfirmation(update, mount.querySelector('#suite-update-confirm-advanced').checked) : {};
+        const value = await request(route, body);
         renderUpdate(value); note(localUpdateDescription(value), ['failed', 'conflict', 'interrupted'].includes(value.status));
       } else if (command === 'upstreams-check') {
         const value = await request('/api/suite/upstreams/check', {});
@@ -807,9 +822,8 @@ export function initSuite() {
     }
     finally { busy = false; disable(); }
   });
-  updateChannel.addEventListener('change', () => { advancedConfirm.checked = false; disable(); });
-  advancedConfirm.addEventListener('change', disable);
   form.addEventListener('input', () => { dirty = true; roles(); });
+  mount.querySelector('#suite-update-confirm-advanced').addEventListener('change', disable);
   form.addEventListener('change', event => {
     dirty = true;
     if (event.target.name === 'modelChoice' && event.target.value) elements.modelId.value = event.target.value;

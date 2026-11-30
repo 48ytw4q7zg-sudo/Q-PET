@@ -14,6 +14,8 @@ internal static class LocalUpstreamUpdateChecks
         var repository = Path.Combine(root, "repository");
         var at = DateTimeOffset.Parse("2026-11-30T12:00:00Z");
         var sha = new string('a', 40);
+        var planId = new string('b', 32);
+        var planHash = new string('b', 64);
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         void Write(string file, JsonObject value)
         {
@@ -28,28 +30,18 @@ internal static class LocalUpstreamUpdateChecks
         };
         void Owner(string actual) => Write(Path.Combine(actual, "state", "owner.json"),
             new() { ["schemaVersion"] = 1, ["application"] = "Q-PET Suite" });
-        LocalUpstreamUpdate.UpdateRequest Approval(string? actual = null, string channel = "stable")
+        JsonObject Plan(string actual, string mode = "stable") => new()
         {
-            var id = new string('e', 32);
-            var digest = new string('d', 64);
-            Write(Path.Combine(actual ?? anchor, "state", "local-upstream-preview.json"), new()
-            {
-                ["schemaVersion"] = 1, ["preview"] = new JsonObject
-                {
-                    ["id"] = id, ["digest"] = digest, ["channel"] = channel,
-                    ["fromCommit"] = sha, ["candidateCommit"] = new string('b', 40),
-                    ["createdAt"] = at, ["expiresAt"] = at.AddHours(24), ["riskLevel"] = channel == "stable" ? "low" : "high",
-                    ["reasons"] = new JsonArray(), ["files"] = new JsonArray(new JsonObject { ["path"] = "panel/Program.cs", ["change"] = "modified" }),
-                    ["ci"] = channel == "stable" ? new JsonObject
-                    {
-                        ["runId"] = 23, ["runAttempt"] = 1,
-                        ["url"] = "https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/23",
-                        ["mainHeadCommit"] = new string('b', 40), ["usingPreviousVerified"] = false
-                    } : null
-                }
-            });
-            return new(id, digest);
-        }
+            ["schemaVersion"] = 1, ["planId"] = planId, ["planHash"] = planHash, ["mode"] = mode,
+            ["anchorRoot"] = actual, ["activeRoot"] = actual, ["qpetHome"] = home,
+            ["createdAt"] = at.ToString("O"), ["expiresAt"] = at.AddHours(24).ToString("O"),
+            ["candidateCommit"] = sha, ["scope"] = "upstream-components-and-controller", ["risk"] = "high",
+            ["changes"] = new JsonArray(new JsonObject { ["path"] = "panel/example.cs", ["status"] = "modified" }),
+            ["versions"] = new JsonArray(new[] { "llbot", "ntqq", "onebot11", "astrbot", "maibot", "maiOneBot" }.Select(id =>
+                (JsonNode)new JsonObject { ["id"] = id, ["fromVersion"] = "1.0.0", ["toVersion"] = "1.0.1", ["fromCommit"] = sha, ["toCommit"] = sha }).ToArray()),
+            ["validation"] = new JsonObject { ["commit"] = sha, ["runId"] = 105, ["url"] = "https://private.invalid/secret" }
+        };
+        void WritePlan(string actual) => Write(Path.Combine(actual, "updates", planId, "plan.json"), Plan(actual));
         var uninstalled = new LocalUpstreamUpdate(anchor, home, supportedPlatform: true);
         check(!uninstalled.Get().Available && !Directory.Exists(anchor) && !Directory.Exists(home),
             "reading updater state for an uninstalled suite creates no private directories or files");
@@ -57,8 +49,11 @@ internal static class LocalUpstreamUpdateChecks
             "unsupported platforms return a fixed unavailable updater capability");
         Write(Path.Combine(anchor, "state", "install.json"), Installation(anchor));
         Owner(anchor);
+        WritePlan(anchor);
         Directory.CreateDirectory(Path.Combine(repository, "tools"));
         File.WriteAllText(Path.Combine(repository, "tools", "Update-QPetSuite.ps1"), "# Fixture entry; never executed.");
+        Directory.CreateDirectory(Path.Combine(repository, "tools", "upstream"));
+        File.WriteAllText(Path.Combine(repository, "tools", "upstream", "local_update.py"), "PLAN_PROTOCOL = 1\n");
         Write(Path.Combine(anchor, "config", "suite.json"), new() { ["apiKey"] = "private-preserved-suite-key" });
         Write(Path.Combine(home, "settings.json"), new() { ["memory"] = "private-preserved-memory" });
 
@@ -82,42 +77,26 @@ internal static class LocalUpstreamUpdateChecks
         {
             cancelled.Cancel();
             var refused = false;
-            try { await controller.StartAsync(cancelled.Token); } catch (OperationCanceledException) { refused = true; }
+            try { await controller.ConfirmAsync(planId, planHash, false, cancelled.Token); } catch (OperationCanceledException) { refused = true; }
             check(refused && starts.IsEmpty && !File.Exists(Path.Combine(anchor, "state", "local-upstream-update-panel.json")),
                 "cancellation before acceptance cannot create or launch an update job");
         }
-        var missingPreview = false;
-        try { await controller.StartAsync(CancellationToken.None); } catch (SuiteOperationException) { missingPreview = true; }
-        check(missingPreview && starts.IsEmpty, "an apply without a reviewed preview cannot launch a worker");
-        var advancedDenied = false;
-        try { await controller.StartAsync(Approval(channel: "advanced"), CancellationToken.None); }
-        catch (SuiteOperationException) { advancedDenied = true; }
-        check(advancedDenied && starts.IsEmpty, "advanced source updates require a second explicit confirmation");
-        var changedDenied = false;
-        try { await controller.StartAsync(Approval() with { PreviewDigest = new string('f', 64) }, CancellationToken.None); }
-        catch (SuiteOperationException) { changedDenied = true; }
-        check(changedDenied && starts.IsEmpty, "a replaced preview digest is rejected before a worker is launched");
-        var expiredDenied = false;
-        try { await new LocalUpstreamUpdate(anchor, home, Launch, Inspect, () => at.AddDays(2), true).StartAsync(Approval(), CancellationToken.None); }
-        catch (SuiteOperationException) { expiredDenied = true; }
-        check(expiredDenied && starts.IsEmpty, "an expired preview cannot authorize a later update");
-        var began = await controller.StartAsync(Approval(), CancellationToken.None);
+        var began = await controller.ConfirmAsync(planId, planHash, false, CancellationToken.None);
         var launched = starts.Single();
         check(began is { Running: true, Action: "update", Status: "running" } && began.JobId.Length == 32 &&
             launched.UseShellExecute && !launched.RedirectStandardInput && !launched.RedirectStandardOutput && !launched.RedirectStandardError &&
             launched.WorkingDirectory == anchor && launched.ArgumentList.SequenceEqual(new[]
             {
                 "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                Path.Combine(repository, "tools", "Update-QPetSuite.ps1"), "-Root", anchor, "-QPetHome", home, "-JobId", began.JobId,
-                "-PreviewId", new string('e', 32), "-PreviewDigest", new string('d', 64)
+                Path.Combine(repository, "tools", "Update-QPetSuite.ps1"), "-Root", anchor, "-QPetHome", home, "-JobId", began.JobId, "-PlanId", planId, "-PlanHash", planHash
             }),
             "the updater launches one detached fixed script with structured installed bindings and no panel-owned output pipes");
-        var duplicate = await Controller().StartAsync(Approval(), CancellationToken.None);
+        var duplicate = await Controller().ConfirmAsync(planId, planHash, false, CancellationToken.None);
         check(duplicate.JobId == began.JobId && starts.Count == 1 && Controller().Get().Running,
             "a fresh controller recovers the accepted process and duplicate starts never launch another worker");
         workers[nextPid] = LocalUpstreamUpdate.WorkerState.Gone;
         var handoff = Controller().Get();
-        duplicate = await Controller().StartAsync(Approval(), CancellationToken.None);
+        duplicate = await Controller().ConfirmAsync(planId, planHash, false, CancellationToken.None);
         check(handoff is { Running: true, Stage: "queued" } && duplicate.JobId == began.JobId && starts.Count == 1,
             "an early launcher exit has a bounded handoff grace that cannot accept a duplicate before the supervisor report arrives");
         check(new LocalUpstreamUpdate(anchor, home, Launch, Inspect, () => at.AddSeconds(31), true).Get() is { Running: false, Status: "interrupted" },
@@ -175,7 +154,7 @@ internal static class LocalUpstreamUpdateChecks
         Write(reportFile, rollbackReport);
         check(Controller().Get() is { Status: "rolled_back", Running: false, DataPolicy: "previous-generation-snapshot", RetainedNewerData: true },
             "rollback reports the restored data snapshot and retained newer data without implying they were merged");
-        var again = await controller.StartAsync(Approval(), CancellationToken.None);
+        var again = await controller.ConfirmAsync(planId, planHash, false, CancellationToken.None);
         var conflict = Report(again, "conflict", "preparing");
         conflict["conflicts"] = new JsonArray("vendor/maibot/src/example.py", "../private/token", "/private/token",
             "C:\\private\\token", "panel/example.cs", "config/private-provider-secret.json");
@@ -190,12 +169,12 @@ internal static class LocalUpstreamUpdateChecks
         noUpdates["checkVerified"] = true;
         Write(reportFile, noUpdates);
         check(controller.Get().Status == "no_updates", "a verified no-op update has a distinct terminal state");
-        var newest = await controller.StartAsync(Approval(), CancellationToken.None);
+        var newest = await controller.ConfirmAsync(planId, planHash, false, CancellationToken.None);
         workers[nextPid] = LocalUpstreamUpdate.WorkerState.Gone;
         workers[6001] = LocalUpstreamUpdate.WorkerState.Running;
         Write(reportFile, runningReport);
         var beforeReplay = starts.Count;
-        var ownedEarlier = await Controller().StartAsync(Approval(), CancellationToken.None);
+        var ownedEarlier = await Controller().ConfirmAsync(planId, planHash, false, CancellationToken.None);
         check(ownedEarlier.JobId == began.JobId && ownedEarlier.Running && starts.Count == beforeReplay,
             "an older report with a live bound supervisor takes precedence over a newer descriptor and cannot unlock another update");
         workers[6001] = LocalUpstreamUpdate.WorkerState.Gone;
@@ -212,7 +191,7 @@ internal static class LocalUpstreamUpdateChecks
         var damaged = controller.Get();
         check(damaged.ErrorCode == "state_invalid" && !JsonSerializer.Serialize(damaged, json).Contains("private-broken"),
             "malformed worker reports never expose their contents or create a false completion");
-        foreach (var malformed in new[] { "[]", "{}", new string('x', 256 * 1024 + 1) })
+        foreach (var malformed in new[] { "[]", "{}", new string('x', 8 * 1024 * 1024 + 1) })
         {
             File.WriteAllText(reportFile, malformed);
             check(controller.Get().ErrorCode == "state_invalid",
@@ -314,6 +293,7 @@ internal static class LocalUpstreamUpdateChecks
         var concurrentAnchor = Path.Combine(root, "concurrent");
         Write(Path.Combine(concurrentAnchor, "state", "install.json"), Installation(concurrentAnchor));
         Owner(concurrentAnchor);
+        WritePlan(concurrentAnchor);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<LocalUpstreamUpdate.WorkerIdentity>(TaskCreationOptions.RunContinuationsAsynchronously);
         var concurrentStarts = 0;
@@ -327,9 +307,9 @@ internal static class LocalUpstreamUpdateChecks
         LocalUpstreamUpdate ConcurrentController() => new(concurrentAnchor, home, SlowLaunch,
             _ => alive ? LocalUpstreamUpdate.WorkerState.Running : LocalUpstreamUpdate.WorkerState.Gone, () => at, true);
         using var browser = new CancellationTokenSource();
-        var accepted = ConcurrentController().StartAsync(Approval(concurrentAnchor), browser.Token);
+        var accepted = ConcurrentController().ConfirmAsync(planId, planHash, false, browser.Token);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        var pending = await ConcurrentController().StartAsync(Approval(concurrentAnchor), CancellationToken.None);
+        var pending = await ConcurrentController().ConfirmAsync(planId, planHash, false, CancellationToken.None);
         browser.Cancel();
         release.SetResult(new(7001, at, "fixed-worker-fixture"));
         var acceptedResult = await accepted.WaitAsync(TimeSpan.FromSeconds(3));
@@ -338,53 +318,288 @@ internal static class LocalUpstreamUpdateChecks
         alive = false;
         var failedLauncher = new LocalUpstreamUpdate(concurrentAnchor, home,
             _ => throw new IOException("private-launch-failure"), _ => LocalUpstreamUpdate.WorkerState.Gone, () => at.AddSeconds(31), true);
-        var failed = await failedLauncher.StartAsync(Approval(concurrentAnchor), CancellationToken.None);
+        var failed = await failedLauncher.ConfirmAsync(planId, planHash, false, CancellationToken.None);
         check(failed is { Status: "failed", Running: false, ErrorCode: "launch_failed" } &&
             !JsonSerializer.Serialize(failed, json).Contains("private-launch-failure"),
             "launcher failures are durable fixed diagnostics and never expose private exception text");
 
-        var previewAnchor = Path.Combine(root, "preview-fixture");
+        var previewAnchor = Path.Combine(root, "preview");
         Write(Path.Combine(previewAnchor, "state", "install.json"), Installation(previewAnchor));
         Owner(previewAnchor);
-        LocalUpstreamUpdate PreviewController() => new(previewAnchor, home, Launch, Inspect, () => at, true);
-        var beforePreview = starts.Count;
-        var checking = await PreviewController().PreviewAsync("stable", CancellationToken.None);
-        check(checking is { Action: "preview", Channel: "stable", Running: true } && starts.Count == beforePreview + 1 &&
-            starts.Last().ArgumentList.TakeLast(2).SequenceEqual(new[] { "-PreviewChannel", "stable" }),
-            "preview launches the fixed worker in explicit stable-check mode without an apply request");
-        Approval(previewAnchor);
-        var previewPath = Path.Combine(previewAnchor, "state", "local-upstream-preview.json");
-        var publicState = JsonNode.Parse(File.ReadAllText(previewPath))!.AsObject();
-        var publicPreview = publicState["preview"]!.AsObject();
-        publicPreview["id"] = checking.JobId;
-        publicPreview["ci"]!["mainHeadCommit"] = new string('c', 40);
-        publicPreview["ci"]!["usingPreviousVerified"] = true;
-        publicPreview["rawApiKey"] = "private-unrecognized-preview-field";
-        Write(previewPath, publicState);
-        var previewReport = Report(checking, "preview_ready", "done");
-        previewReport["channel"] = "stable";
+        var previewLaunches = new List<ProcessStartInfo>();
+        var previewClock = at;
+        var previewController = new LocalUpstreamUpdate(previewAnchor, home, start =>
+        {
+            previewLaunches.Add(start);
+            return Task.FromResult(new LocalUpstreamUpdate.WorkerIdentity(8001, previewClock, start.FileName));
+        }, _ => LocalUpstreamUpdate.WorkerState.Gone, () => previewClock, true);
+        foreach (var mode in new[] { "nightly", "stable; command" })
+        {
+            var denied = false;
+            try { await previewController.PreviewAsync(mode, CancellationToken.None); } catch (SuiteOperationException) { denied = true; }
+            check(denied && previewLaunches.Count == 0, "an invalid preview channel never launches an updater");
+        }
+        var missingPreview = false;
+        try { await previewController.ConfirmAsync(planId, planHash, false, CancellationToken.None); }
+        catch (SuiteOperationException) { missingPreview = true; }
+        check(missingPreview && previewLaunches.Count == 0, "applying without a saved preview never launches a worker");
+        var previewJob = await previewController.PreviewAsync("stable", CancellationToken.None);
+        check(previewJob.Action == "preview" && previewLaunches.Single().ArgumentList.TakeLast(3).SequenceEqual(new[] { "-Preview", "-Mode", "stable" }),
+            "the first button launches only the default stable preview command");
+        var previewReport = Report(previewJob, "preview_ready", "done");
         previewReport["checkVerified"] = true;
-        previewReport["finishedAt"] = at.ToString("O");
-        previewReport["preview"] = publicPreview.DeepClone();
-        previewReport["backupRetention"] = 3; previewReport["backupsRetained"] = 4; previewReport["retentionProtected"] = true;
+        previewReport["preview"] = Plan(previewAnchor);
+        previewReport["private"] = "private-token-never-echo";
         var previewReportPath = Path.Combine(previewAnchor, "state", "local-upstream-update.json");
         Write(previewReportPath, previewReport);
-        workers[nextPid] = LocalUpstreamUpdate.WorkerState.Gone;
-        var readyPreview = PreviewController().Get();
-        check(readyPreview is { Status: "preview_ready", Running: false, Preview.Ci.UsingPreviousVerified: true } &&
-            readyPreview.Preview.Id == checking.JobId && readyPreview.Preview.Files.Single().Path == "panel/Program.cs" &&
-            readyPreview.Message.Contains("上次已验证") && readyPreview is { BackupRetention: 3, BackupsRetained: 4, RetentionProtected: true } &&
-            !JsonSerializer.Serialize(readyPreview, json).Contains("private-"),
-            "immutable preview evidence survives restart, identifies the prior verified main SHA and reports protected extra backups without private fields");
-        previewReport["preview"]!["files"]![0]!["path"] = "../private/home.json";
-        Write(previewReportPath, previewReport);
-        check(PreviewController().Get().ErrorCode == "state_invalid", "an escaping preview file list cannot be presented for approval");
-        previewReport["preview"] = publicPreview.DeepClone();
-        Write(previewReportPath, previewReport);
-        var advancedRequest = Approval(previewAnchor, "advanced") with { ConfirmAdvanced = true };
-        var advancedStart = await PreviewController().StartAsync(advancedRequest, CancellationToken.None);
-        check(advancedStart is { Action: "update", Channel: "advanced", Running: true } &&
-            starts.Last().ArgumentList.Last() == "-ConfirmAdvanced",
-            "explicit advanced confirmation is passed with the immutable preview identity to the detached worker");
+        var previewState = previewController.Get();
+        var exposedPreview = JsonSerializer.Serialize(previewState, json);
+        check(previewState is { Running: false, Status: "preview_ready", Preview.Mode: "stable" } &&
+            previewState.Preview.Changes.Single().Path == "panel/example.cs" && previewState.Preview.Versions.Length == 6 &&
+            previewState.Preview.ValidationUrl == "https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/105" &&
+            !exposedPreview.Contains("private") && !exposedPreview.Contains(previewAnchor) && !exposedPreview.Contains(home),
+            "preview exposes the bound versions and source files but never raw metadata, arbitrary URLs or private directories");
+        var protocolWorker = Path.Combine(repository, "tools", "upstream", "local_update.py");
+        foreach (var wholeMode in new[] { "whole", "whole-release" })
+        {
+            var protocolAnchor = Path.Combine(root, "component-only-controller-" + wholeMode);
+            Write(Path.Combine(protocolAnchor, "state", "install.json"), Installation(protocolAnchor));
+            Owner(protocolAnchor);
+            var protocolStarts = 0;
+            var protocolController = new LocalUpstreamUpdate(protocolAnchor, home, start =>
+            {
+                protocolStarts++;
+                return Task.FromResult(new LocalUpstreamUpdate.WorkerIdentity(8101, at, start.FileName));
+            }, _ => LocalUpstreamUpdate.WorkerState.Gone, () => at, true);
+            var denied = false;
+            try { await protocolController.PreviewAsync(wholeMode, CancellationToken.None); }
+            catch (SuiteOperationException) { denied = true; }
+            check(denied && protocolStarts == 0,
+                wholeMode + " preview refuses a component-only controller before launching it");
+        }
+        File.WriteAllText(protocolWorker, "PLAN_PROTOCOL = 1\nWHOLE_SUITE_PROTOCOL = 1\n");
+        var wholeAnchor = Path.Combine(root, "whole-preview");
+        Write(Path.Combine(wholeAnchor, "state", "install.json"), Installation(wholeAnchor));
+        Owner(wholeAnchor);
+        var wholeStarts = new List<ProcessStartInfo>();
+        var wholeController = new LocalUpstreamUpdate(wholeAnchor, home, start =>
+        {
+            wholeStarts.Add(start);
+            return Task.FromResult(new LocalUpstreamUpdate.WorkerIdentity(8101, at, start.FileName));
+        }, _ => LocalUpstreamUpdate.WorkerState.Gone, () => at, true);
+        var wholeJob = await wholeController.PreviewAsync("whole-release", CancellationToken.None);
+        check(wholeStarts.Single().ArgumentList.TakeLast(3).SequenceEqual(new[] { "-Preview", "-Mode", "whole-release" }),
+            "whole-suite selection only launches the shared preview worker");
+        var wholePlan = Plan(wholeAnchor, "whole-release");
+        wholePlan["scope"] = "qpet-program-and-upstream-components";
+        var wholeTag = "q-pet-suite-2026.11.30-aaaaaaa";
+        var wholeName = $"Q-PET-Suite-{wholeTag}-Windows-x64.zip";
+        wholePlan["release"] = new JsonObject { ["tag"] = wholeTag, ["name"] = wholeName, ["commit"] = sha,
+            ["url"] = $"https://github.com/48ytw4q7zg-sudo/Q-PET/releases/download/{wholeTag}/{wholeName}",
+            ["size"] = 100L, ["sha256"] = new string('f', 64), ["private"] = "private-release-field" };
+        var wholeReport = Report(wholeJob, "preview_ready", "done");
+        wholeReport["checkVerified"] = true;
+        wholeReport["preview"] = wholePlan.DeepClone();
+        Write(Path.Combine(wholeAnchor, "state", "local-upstream-update.json"), wholeReport);
+        var wholePreview = wholeController.Get();
+        check(wholePreview.Preview is { Mode: "whole-release", Scope: "qpet-program-and-upstream-components", Release.Tag: "q-pet-suite-2026.11.30-aaaaaaa" } &&
+            !JsonSerializer.Serialize(wholePreview, json).Contains("private-"),
+            "whole preview exposes exact scope, published tag and bounded asset proof through the same private-field allowlist");
+        var wholePath = Path.Combine(wholeAnchor, "updates", planId, "plan.json");
+        wholePlan["scope"] = "upstream-components-and-controller";
+        Write(wholePath, wholePlan);
+        var wholeDenied = false;
+        try { await wholeController.ConfirmAsync(planId, planHash, false, CancellationToken.None); }
+        catch (SuiteOperationException) { wholeDenied = true; }
+        check(wholeDenied && wholeStarts.Count == 1, "whole confirmation refuses a plan that omits the program replacement scope");
+        wholePlan["scope"] = "qpet-program-and-upstream-components";
+        Write(wholePath, wholePlan);
+        File.WriteAllText(protocolWorker, "PLAN_PROTOCOL = 1\n");
+        var wholeProtocolDenied = false;
+        try { await wholeController.ConfirmAsync(planId, planHash, false, CancellationToken.None); }
+        catch (SuiteOperationException) { wholeProtocolDenied = true; }
+        check(wholeProtocolDenied && wholeStarts.Count == 1,
+            "whole confirmation rechecks controller capability after its successful preview");
+        var wholeRetainedTools = Path.Combine(wholeAnchor, "control", "tools");
+        Directory.CreateDirectory(Path.Combine(wholeRetainedTools, "upstream"));
+        var wholeRetainedScript = Path.Combine(wholeRetainedTools, "Update-QPetSuite.ps1");
+        var wholeRetainedWorker = Path.Combine(wholeRetainedTools, "upstream", "local_update.py");
+        File.WriteAllText(wholeRetainedScript, "# Retained whole controller fixture; never executed.");
+        File.WriteAllText(wholeRetainedWorker, "PLAN_PROTOCOL = 1\nWHOLE_SUITE_PROTOCOL = 2\n");
+        wholeProtocolDenied = false;
+        try { await wholeController.ConfirmAsync(planId, planHash, false, CancellationToken.None); }
+        catch (SuiteOperationException) { wholeProtocolDenied = true; }
+        check(wholeProtocolDenied && wholeStarts.Count == 1,
+            "whole confirmation refuses an unsupported retained controller protocol version");
+        File.WriteAllText(wholeRetainedWorker, "PLAN_PROTOCOL = 1\nWHOLE_SUITE_PROTOCOL = 1\n");
+        await wholeController.ConfirmAsync(planId, planHash, false, CancellationToken.None);
+        check(wholeStarts.Count == 2 && wholeStarts.Last().ArgumentList.TakeLast(4).SequenceEqual(new[] { "-PlanId", planId, "-PlanHash", planHash }) &&
+            !wholeStarts.Last().ArgumentList.Contains("-WholeSuite"),
+            "whole replacement reaches execution only as the same immutable confirmed plan, without a direct whole-update switch");
+        check(wholeStarts.Last().ArgumentList.Contains(wholeRetainedScript) &&
+            !wholeStarts.Last().ArgumentList.Contains(Path.Combine(repository, "tools", "Update-QPetSuite.ps1")),
+            "whole confirmation selects a compatible retained controller over component-only historical source");
+        File.WriteAllText(protocolWorker, "PLAN_PROTOCOL = 1\nWHOLE_SUITE_PROTOCOL = 1\n");
+        var advancedPlan = Plan(previewAnchor, "advanced");
+        var planPath = Path.Combine(previewAnchor, "updates", planId, "plan.json");
+        Write(planPath, advancedPlan);
+        var extraConfirmation = false;
+        try { await previewController.ConfirmAsync(planId, planHash, false, CancellationToken.None); }
+        catch (SuiteOperationException) { extraConfirmation = true; }
+        check(extraConfirmation && previewLaunches.Count == 1, "advanced source builds require the separate explicit confirmation");
+        var wrongHash = false;
+        try { await previewController.ConfirmAsync(planId, new string('c', 64), true, CancellationToken.None); }
+        catch (SuiteOperationException) { wrongHash = true; }
+        check(wrongHash && previewLaunches.Count == 1, "confirmation must refer to the reviewed plan hash");
+        previewClock = at.AddDays(1);
+        var expiredPlan = false;
+        try { await previewController.ConfirmAsync(planId, planHash, true, CancellationToken.None); }
+        catch (SuiteOperationException) { expiredPlan = true; }
+        check(expiredPlan && previewLaunches.Count == 1, "an expired preview cannot launch a build");
+        previewClock = at;
+        var confirmed = await previewController.ConfirmAsync(planId, planHash, true, CancellationToken.None);
+        check(confirmed.Action == "update" && previewLaunches.Count == 2 &&
+            previewLaunches.Last().ArgumentList.TakeLast(5).SequenceEqual(new[] { "-PlanId", planId, "-PlanHash", planHash, "-ConfirmAdvanced" }),
+            "only the reviewed plan and explicit advanced choice reach the fixed build entry point");
+        var failedBeforePointer = Report(confirmed, "failed", "done");
+        failedBeforePointer["errorCode"] = "rollback_failed";
+        failedBeforePointer["recoveryRequired"] = true;
+        failedBeforePointer["rollbackAvailable"] = false;
+        Write(previewReportPath, failedBeforePointer);
+        var recoveryJob = await previewController.RecoverAsync(CancellationToken.None);
+        check(recoveryJob.Action == "recover" && previewLaunches.Count == 3 &&
+            previewLaunches.Last().ArgumentList.Last() == "-RecoverPending" && !previewLaunches.Last().ArgumentList.Contains("-PlanId"),
+            "a failed first switch can launch recovery without a rollback generation or a new update confirmation");
+        var restoredReport = Report(recoveryJob, "recovered", "done");
+        Write(previewReportPath, restoredReport);
+        check(previewController.Get().Status == "interrupted", "a recovery label alone cannot unlock an unsettled transaction");
+        restoredReport["recoveryVerified"] = true;
+        Write(previewReportPath, restoredReport);
+        check(previewController.Get() is { Status: "recovered", Running: false, RecoveryRequired: false },
+            "verified journal recovery unlocks new previews without reporting a newly installed version");
+
+        var legacyAnchor = Path.Combine(root, "historical-control");
+        var legacyRepository = Path.Combine(root, "legacy-repository");
+        var legacyInstall = Installation(legacyAnchor);
+        legacyInstall["repository"] = legacyRepository;
+        Write(Path.Combine(legacyAnchor, "state", "install.json"), legacyInstall);
+        Owner(legacyAnchor);
+        Directory.CreateDirectory(Path.Combine(legacyRepository, "tools", "upstream"));
+        File.WriteAllText(Path.Combine(legacyRepository, "tools", "Update-QPetSuite.ps1"), "# Pre-preview entry; never executed.");
+        File.WriteAllText(Path.Combine(legacyRepository, "tools", "upstream", "local_update.py"), "# No preview protocol.\n");
+        var retainedTools = Path.Combine(legacyAnchor, "control", "tools");
+        Directory.CreateDirectory(Path.Combine(retainedTools, "upstream"));
+        File.WriteAllText(Path.Combine(retainedTools, "Update-QPetSuite.ps1"), "# Current retained entry; never executed.");
+        File.WriteAllText(Path.Combine(retainedTools, "upstream", "local_update.py"), "PLAN_PROTOCOL = 1\n");
+        ProcessStartInfo? compatibleLaunch = null;
+        var compatible = new LocalUpstreamUpdate(legacyAnchor, home, start =>
+        {
+            compatibleLaunch = start;
+            return Task.FromResult(new LocalUpstreamUpdate.WorkerIdentity(9001, at, start.FileName));
+        }, _ => LocalUpstreamUpdate.WorkerState.Gone, () => at, true);
+        await compatible.PreviewAsync("stable", CancellationToken.None);
+        check(compatibleLaunch is not null && compatibleLaunch.ArgumentList.Contains(Path.Combine(retainedTools, "Update-QPetSuite.ps1")) &&
+            !compatibleLaunch.ArgumentList.Contains(Path.Combine(legacyRepository, "tools", "Update-QPetSuite.ps1")),
+            "after rollback to old source, preview uses a retained controller that supports the live panel protocol");
+        File.Delete(Path.Combine(retainedTools, "upstream", "local_update.py"));
+        check(compatible.Get() is { Available: false, ErrorCode: "updater_unsupported" },
+            "when both historical and retained controllers are old, the UI requires installer repair instead of invoking an immediate legacy update");
+
+        (LocalUpstreamUpdate Controller, List<ProcessStartInfo> Starts, string Anchor, string Journal,
+            string SourceScript, string RetainedScript) MaintenanceFixture(string name, string action, string marker, bool retainedWhole)
+        {
+            var maintenanceAnchor = Path.Combine(root, "maintenance-" + name);
+            var maintenanceRepository = Path.Combine(maintenanceAnchor, "repository");
+            var currentGeneration = new string('d', 32);
+            var previousGeneration = new string('e', 32);
+            var nextGeneration = new string('f', 32);
+            var maintenanceActive = action == "recover" && marker == "journal" ? maintenanceAnchor :
+                Path.Combine(maintenanceAnchor, "updates", currentGeneration, "suite");
+            var maintenancePrevious = Path.Combine(maintenanceAnchor, "updates", previousGeneration, "suite");
+            var maintenanceNext = Path.Combine(maintenanceAnchor, "updates", nextGeneration, "suite");
+            foreach (var directory in new[] { maintenanceAnchor, maintenanceActive, maintenancePrevious, maintenanceNext }.Distinct())
+            {
+                var metadata = Installation(directory, directory == maintenanceAnchor ? null : maintenanceAnchor);
+                metadata["repository"] = maintenanceRepository;
+                if (marker == "active" && directory == maintenanceActive || marker == "previous" && directory == maintenancePrevious)
+                    metadata["wholeSuiteProgram"] = directory == maintenanceActive ? currentGeneration : previousGeneration;
+                Write(Path.Combine(directory, "state", "install.json"), metadata);
+                Owner(directory);
+                if (directory != maintenanceAnchor)
+                    Write(Path.Combine(directory, "state", "local-upstream-owner.json"), new()
+                    { ["schemaVersion"] = 1, ["anchorRoot"] = maintenanceAnchor, ["generation"] = Path.GetFileName(Path.GetDirectoryName(directory)) });
+            }
+            if (maintenanceActive != maintenanceAnchor)
+                Write(Path.Combine(maintenanceAnchor, "state", "local-upstream-active.json"), new()
+                {
+                    ["schemaVersion"] = 1, ["anchorRoot"] = maintenanceAnchor, ["activeRoot"] = maintenanceActive,
+                    ["previousRoot"] = maintenancePrevious, ["qpetHome"] = home, ["generation"] = currentGeneration,
+                    ["activatedAt"] = at.ToString("O"), ["sourceCommit"] = sha
+                });
+            var journal = Path.Combine(maintenanceAnchor, "state", "local-upstream-transaction.json");
+            Write(journal, new()
+            {
+                ["schemaVersion"] = 1, ["jobId"] = planId, ["phase"] = action == "recover" ? "quiescing" : "completed",
+                ["qpetHome"] = home, ["oldRoot"] = action == "recover" ? maintenanceActive : maintenancePrevious,
+                ["nextRoot"] = action == "recover" ? maintenanceNext : maintenanceActive,
+                ["oldProgram"] = marker == "journal" ? "legacy" : null,
+                ["nextProgram"] = marker == "journal" ? nextGeneration : null
+            });
+            var report = Report(new() { JobId = planId, Action = "update", StartedAt = at }, action == "recover" ? "failed" : "completed", "done");
+            report["errorCode"] = action == "recover" ? "rollback_failed" : "";
+            report["recoveryRequired"] = action == "recover";
+            report["rollbackAvailable"] = action == "rollback";
+            report["activated"] = true; report["healthVerified"] = true;
+            Write(Path.Combine(maintenanceAnchor, "state", "local-upstream-update.json"), report);
+            var sourceScript = Path.Combine(maintenanceRepository, "tools", "Update-QPetSuite.ps1");
+            var retainedScript = Path.Combine(maintenanceAnchor, "control", "tools", "Update-QPetSuite.ps1");
+            foreach (var script in new[] { sourceScript, retainedScript })
+            {
+                var tools = Path.GetDirectoryName(script)!;
+                Directory.CreateDirectory(Path.Combine(tools, "upstream"));
+                File.WriteAllText(script, "# Maintenance protocol fixture; never executed.");
+                File.WriteAllText(Path.Combine(tools, "upstream", "local_update.py"), "PLAN_PROTOCOL = 1\n" +
+                    (script == retainedScript && retainedWhole ? "WHOLE_SUITE_PROTOCOL = 1\n" : ""));
+            }
+            var maintenanceStarts = new List<ProcessStartInfo>();
+            var maintenance = new LocalUpstreamUpdate(maintenanceAnchor, home, start =>
+            {
+                maintenanceStarts.Add(start);
+                return Task.FromResult(new LocalUpstreamUpdate.WorkerIdentity(9201, at, start.FileName));
+            }, _ => LocalUpstreamUpdate.WorkerState.Gone, () => at, true);
+            return (maintenance, maintenanceStarts, maintenanceAnchor, journal, sourceScript, retainedScript);
+        }
+        foreach (var action in new[] { "recover", "rollback" })
+        {
+            foreach (var marker in new[] { "journal", "active", "previous", "component" })
+            foreach (var supportedWhole in marker == "component" ? new[] { false } : new[] { true, false })
+            {
+                var fixture = MaintenanceFixture(action + "-" + marker + "-" + supportedWhole, action, marker, supportedWhole);
+                var refused = false;
+                try
+                {
+                    if (action == "recover") await fixture.Controller.RecoverAsync(CancellationToken.None);
+                    else await fixture.Controller.RollbackAsync(CancellationToken.None);
+                }
+                catch (SuiteOperationException) { refused = true; }
+                var needsWhole = marker != "component";
+                check(needsWhole && !supportedWhole ? refused && fixture.Starts.Count == 0 :
+                    !refused && fixture.Starts.Count == 1 && fixture.Starts[0].ArgumentList.Contains(needsWhole ? fixture.RetainedScript : fixture.SourceScript),
+                    action + " uses the required controller capability for " + marker + " metadata; retained whole support=" + supportedWhole);
+            }
+        }
+        foreach (var malformed in new[] { "home", "generation", "program" })
+        {
+            var fixture = MaintenanceFixture("invalid-" + malformed, "recover", "journal", true);
+            var journal = JsonNode.Parse(File.ReadAllBytes(fixture.Journal))!.AsObject();
+            if (malformed == "home") journal["qpetHome"] = Path.Combine(root, "different-private-home");
+            else if (malformed == "generation") journal["nextRoot"] = Path.Combine(root, "unowned-generation");
+            else journal["oldProgram"] = true;
+            Write(fixture.Journal, journal);
+            var refused = false;
+            try { await fixture.Controller.RecoverAsync(CancellationToken.None); }
+            catch (SuiteOperationException) { refused = true; }
+            check(refused && fixture.Starts.Count == 0, "malformed " + malformed + " transaction evidence cannot select a recovery worker");
+        }
     }
 }

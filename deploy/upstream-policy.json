@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "enabled": true,
   "channel": "stable",
-  "autoMerge": false,
+  "autoMerge": true,
   "repository": "48ytw4q7zg-sudo/Q-PET",
   "defaultBranch": "main",
   "workflow": "suite.yml",

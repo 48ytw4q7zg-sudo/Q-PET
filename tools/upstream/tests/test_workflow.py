@@ -625,6 +625,125 @@ class PublicationTests(unittest.TestCase):
         self.assertFalse(any(call[:2] == ("POST", "/pulls") for call in self.api.calls))
 
 
+class MergedMainValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.repository = "48ytw4q7zg-sudo/Q-PET"
+        self.head, self.base = "c" * 40, "a" * 40
+        self.current_main = self.head
+        self.calls, self.runs = [], []
+        self.lose_ack, self.move_on_dispatch, self.hide_run = False, False, False
+        self.prior_dispatch = False
+        self.workflow_id = 17
+
+    def run_record(self, **changes):
+        return {"id": 789, "workflow_id": self.workflow_id, "path": ".github/workflows/suite.yml",
+                "head_sha": self.head, "head_branch": "main", "event": "workflow_dispatch",
+                "repository": {"full_name": self.repository}, "head_repository": {"full_name": self.repository}, "status": "queued", "conclusion": None, **changes}
+
+    def request(self, method, path, body=None, **_kwargs):
+        self.calls.append((method, path, body))
+        if method == "GET" and path == "/git/ref/heads/main":
+            return {"ref": "refs/heads/main", "object": {"type": "commit", "sha": self.current_main}}
+        if method == "GET" and path == "/actions/workflows/suite.yml":
+            return {"id": self.workflow_id, "path": ".github/workflows/suite.yml", "state": "active"}
+        if method == "GET" and path.startswith("/actions/workflows/17/runs?"):
+            return {"total_count": len(self.runs), "workflow_runs": self.runs}
+        if method == "GET" and path == "/actions/runs/789":
+            return next(row for row in self.runs if row["id"] == 789)
+        if method == "GET" and path.startswith("/actions/runs/456/attempts/"):
+            jobs = ([{"name": "Run independent checks for merged main", "steps": [
+                {"name": "Dispatch or locate the exact merged main suite run", "status": "completed", "conclusion": "failure"}]}]
+                if self.prior_dispatch else [])
+            return {"total_count": len(jobs), "jobs": jobs}
+        if method == "POST" and path == "/actions/workflows/suite.yml/dispatches":
+            self.assertEqual(body, {"ref": "main"})
+            if self.move_on_dispatch:
+                self.current_main = "f" * 40
+            if not self.hide_run:
+                self.runs.append(self.run_record(head_sha=self.current_main))
+            if self.lose_ack:
+                raise workflow.GitHubRequestError("Uncertain dispatch fixture", uncertain=True)
+            return None
+        raise AssertionError((method, path, body))
+
+    def dispatch(self, attempt="1"):
+        with patch.object(workflow, "policy_at", return_value={"repository": self.repository, "defaultBranch": "main"}), \
+             patch.object(workflow, "GitHub", return_value=self), patch.object(workflow.time, "sleep"), \
+             patch.dict(os.environ, {"GH_TOKEN": "fixture", "GITHUB_RUN_ID": "456", "GITHUB_RUN_ATTEMPT": attempt}):
+            return workflow.dispatch_main_validation(ROOT, self.head)
+
+    def test_confirmed_merge_dispatches_one_suite_and_reports_only_observed_run_state(self):
+        result = self.dispatch()
+        self.assertEqual(result["commit"], self.head)
+        self.assertEqual(result["runStatus"], "queued")
+        self.assertIsNone(result["conclusion"])
+        self.assertEqual(result["runUrl"], "https://github.com/" + self.repository + "/actions/runs/789")
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.calls), 1)
+
+    def test_existing_exact_main_run_is_reused_without_dispatch(self):
+        self.runs = [self.run_record(event="push", status="completed", conclusion="success")]
+        result = self.dispatch()
+        self.assertEqual(result["dispatch"], "existing")
+        self.assertEqual(result["runId"], 789)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.calls))
+
+    def test_lost_dispatch_ack_is_read_back_without_repeating_post(self):
+        self.lose_ack = True
+        result = self.dispatch()
+        self.assertEqual(result["runId"], 789)
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.calls), 1)
+
+    def test_main_move_before_or_during_dispatch_never_claims_the_other_commit(self):
+        self.current_main = "f" * 40
+        with self.assertRaises(workflow.WorkflowError):
+            self.dispatch()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.calls))
+        self.current_main, self.move_on_dispatch = self.head, True
+        with self.assertRaises(workflow.WorkflowError):
+            self.dispatch()
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.calls), 1)
+
+    def test_unobserved_accepted_dispatch_is_pending_and_uncertain_is_unknown(self):
+        self.hide_run = True
+        result = self.dispatch()
+        self.assertEqual(result["dispatch"], "accepted-run-pending")
+        self.assertEqual(result["runStatus"], "pending")
+        self.assertEqual(result["runUrl"], "")
+        self.lose_ack = True
+        result = self.dispatch()
+        self.assertEqual(result["dispatch"], "unconfirmed")
+        self.assertEqual(result["runStatus"], "unknown")
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.calls), 2)
+
+    def test_job_retry_with_prior_started_dispatch_reads_back_and_does_not_post_again(self):
+        self.prior_dispatch = True
+        result = self.dispatch(attempt="2")
+        self.assertEqual(result["dispatch"], "unconfirmed")
+        self.assertFalse(any(method == "POST" for method, _, _ in self.calls))
+        self.runs = [self.run_record()]
+        result = self.dispatch(attempt="2")
+        self.assertEqual(result["runId"], 789)
+        self.assertFalse(any(method == "POST" for method, _, _ in self.calls))
+
+    def test_mismatched_run_identity_stops_before_a_duplicate_dispatch(self):
+        for changes in ({"head_sha": "f" * 40}, {"head_branch": "feature"}, {"workflow_id": 99},
+                        {"repository": {"full_name": "untrusted/fork"}}, {"head_repository": {"full_name": "untrusted/fork"}}):
+            self.runs = [self.run_record(**changes)]
+            with self.subTest(changes=changes), self.assertRaises(workflow.WorkflowError):
+                self.dispatch()
+        self.assertFalse(any(method == "POST" for method, _, _ in self.calls))
+
+    def test_followup_job_alone_has_actions_write_and_uses_the_trusted_base_controller(self):
+        text = (ROOT / ".github/workflows/upstream.yml").read_text()
+        self.assertEqual(text.count("actions: write"), 1)
+        dispatch = text.split("  validate_main:\n", 1)[1]
+        self.assertIn("needs: [prepare, finalize]", dispatch)
+        self.assertIn("needs.finalize.outputs.main_commit", dispatch)
+        self.assertIn("ref: ${{ needs.prepare.outputs.base_sha }}", dispatch)
+        self.assertNotIn("contents: write", dispatch)
+        self.assertNotIn("pull-requests: write", dispatch)
+
+
 class AtomicFinalizationTests(unittest.TestCase):
     """Use an actual Git receive operation to exercise the base-advance race."""
     def setUp(self):
@@ -652,7 +771,8 @@ class AtomicFinalizationTests(unittest.TestCase):
         self.pr = {"state": "open", "draft": False, "body": workflow.MARKER,
                    "base": {"sha": self.base, "ref": "main", "repo": {"full_name": self.policy["repository"]}},
                    "head": {"sha": self.head, "ref": self.branch, "repo": {"full_name": self.policy["repository"]}}}
-        self.calls, self.stages = [], []
+        self.calls, self.stages, self.outputs = [], [], []
+        self.fail_stage = False
         self.merged_sha = None
         self.advance_main = False
         self.lose_ack = False
@@ -702,9 +822,14 @@ class AtomicFinalizationTests(unittest.TestCase):
         raise AssertionError((method, path))
 
     def finalize(self, result="success"):
+        def stage(*_args, **changes):
+            self.stages.append(changes)
+            if self.fail_stage:
+                raise workflow.WorkflowError("Fixture report publication failed after merge.")
         with patch.object(workflow, "policy_at", return_value=self.policy), \
              patch.object(workflow, "GitHub", return_value=self), \
-             patch.object(workflow, "update_stage_report", side_effect=lambda *_a, **kw: self.stages.append(kw)), \
+             patch.object(workflow, "update_stage_report", side_effect=stage), \
+             patch.object(workflow, "output", side_effect=lambda **values: self.outputs.append(values)), \
              patch.object(workflow.time, "sleep"), \
              patch.dict(os.environ, {"GITHUB_RUN_ID": "456", "GH_TOKEN": "fixture"}):
             workflow.finalize(self.repo, 123, self.head, self.base, self.tree, result, True)
@@ -715,7 +840,15 @@ class AtomicFinalizationTests(unittest.TestCase):
         self.assertEqual(self.run_git("show", "-s", "--format=%T %P", self.merged_sha),
                          self.tree + " " + self.base + " " + self.head)
         self.assertEqual(self.stages[-1]["status"], "merged")
+        self.assertEqual(self.outputs, [{"main_commit": self.merged_sha}])
         self.assertFalse(any(method == "PUT" and path.endswith("/merge") for method, path, _ in self.calls))
+
+    def test_confirmed_main_output_survives_later_report_publication_failure(self):
+        self.fail_stage = True
+        with self.assertRaisesRegex(workflow.WorkflowError, "after merge"):
+            self.finalize()
+        self.assertEqual(self.run_git("rev-parse", "main", directory=self.remote), self.merged_sha)
+        self.assertEqual(self.outputs, [{"main_commit": self.merged_sha}])
 
     def test_concurrent_base_commit_is_atomically_preserved_without_force_or_retry(self):
         self.advance_main = True
@@ -723,6 +856,7 @@ class AtomicFinalizationTests(unittest.TestCase):
             self.finalize()
         self.assertEqual(self.run_git("rev-parse", "main", directory=self.remote), self.concurrent)
         self.assertEqual(self.stages[-1]["status"], "merge_blocked")
+        self.assertEqual(self.outputs, [])
         self.assertEqual(sum(path == "/git/refs/heads/main" for _, path, _ in self.calls), 1)
 
     def test_lost_write_ack_is_resolved_by_reading_the_ref_without_resending(self):
@@ -741,6 +875,7 @@ class AtomicFinalizationTests(unittest.TestCase):
         with self.assertRaises(workflow.WorkflowError):
             self.finalize("failure")
         self.assertIsNone(self.merged_sha)
+        self.assertEqual(self.outputs, [])
         self.assertEqual(self.run_git("rev-parse", "main", directory=self.remote), self.base)
 
     def test_confirmed_merge_retains_candidate_until_manual_archive_and_confirmation(self):
