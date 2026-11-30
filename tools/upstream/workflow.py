@@ -39,6 +39,49 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def github_error_diagnostics(error: HTTPError) -> dict[str, str]:
+    """Classify a bounded GitHub error without reflecting server-controlled text."""
+    reason = "unknown"
+    try:
+        payload = error.read(16 * 1024)
+        # A full buffer may be a truncated response. Do not parse or echo it.
+        value = json.loads(payload) if len(payload) < 16 * 1024 else None
+        message = value.get("message", "") if isinstance(value, dict) else ""
+        message = message.casefold() if isinstance(message, str) else ""
+        denied_scope = message.partition(" without ")[2]
+        if (error.code == 403 and message.startswith("refusing to allow ") and "workflow" in message
+                and "workflow" in denied_scope and ("permission" in denied_scope or "scope" in denied_scope)):
+            reason = "workflow-write-restricted"
+        elif message and (error.code == 429 or "rate limit exceeded" in message or "secondary rate limit" in message):
+            reason = "rate-limited"
+        elif error.code == 403 and message.startswith(("resource not accessible by integration",
+                                                      "resource not accessible by personal access token")):
+            reason = "integration-permission-denied"
+        elif any(term in message for term in ("protected branch", "protected reference", "repository rule violations")):
+            reason = "protected-reference"
+        elif error.code in (409, 422) and any(term in message for term in (
+                "not a fast forward", "reference already exists", "reference update failed")):
+            reason = "reference-conflict"
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    details = {"reason": reason}
+    permission = r"(?:actions|administration|checks|contents|issues|metadata|pull_requests|statuses|workflows)=(?:read|write|none)"
+    allowed_headers = {
+        "X-Accepted-GitHub-Permissions": permission + r"(?:[,;] *" + permission + r")*",
+        "X-GitHub-Request-Id": r"[0-9a-fA-F]{1,16}(?::[0-9a-fA-F]{1,16}){4}",
+        "Retry-After": r"[0-9]{1,10}",
+        "X-RateLimit-Remaining": r"[0-9]{1,10}",
+        "X-RateLimit-Reset": r"[0-9]{1,10}",
+    }
+    for name, pattern in allowed_headers.items():
+        value = error.headers.get(name) if error.headers is not None else None
+        if (isinstance(value, str) and 0 < len(value) <= 256
+                and all(32 <= ord(character) <= 126 for character in value)
+                and re.fullmatch(pattern, value.strip())):
+            details[name] = value.strip()
+    return details
+
+
 class GitHub:
     def __init__(self, repository: str, token: str):
         if not REPOSITORY.fullmatch(repository) or not token:
@@ -63,8 +106,10 @@ class GitHub:
         except HTTPError as error:
             if missing and error.code == 404:
                 return None
-            # Do not print request headers, tokens, or arbitrary response bodies.
-            raise WorkflowError(f"GitHub API returned HTTP {error.code} for {method} {path.split('?')[0]}.") from None
+            # Only fixed reason names and validated public response metadata
+            # are printable. Never reflect a response message, URL or token.
+            details = json.dumps(github_error_diagnostics(error), sort_keys=True)
+            raise WorkflowError(f"GitHub API returned HTTP {error.code} for {method} {path.split('?')[0]}. Diagnostics: {details}") from None
         except OSError:
             raise WorkflowError(f"GitHub API did not confirm {method} {path.split('?')[0]} because the connection failed.") from None
 

@@ -133,6 +133,73 @@ class MergeGateTests(unittest.TestCase):
         self.assertNotIn("secrets: inherit", text)
 
 
+class ApiErrorDiagnosticsTests(unittest.TestCase):
+    token = "github_pat_FAKE_PRIVATE_FIXTURE_DO_NOT_PRINT"
+
+    def failed_request(self, body, headers=None, *, code=403, missing=False):
+        stream = io.BytesIO(body)
+        error = HTTPError("https://api.github.com/private?token=" + self.token,
+                          code, "untrusted error text " + self.token, headers or {}, stream)
+        api = workflow.GitHub("48ytw4q7zg-sudo/Q-PET", self.token)
+        with patch.object(api.opener, "open", side_effect=error) as opened:
+            if missing:
+                result = api.request("GET", "/git/ref/notes/qpet-upstream-status", missing=True)
+            else:
+                with self.assertRaises(workflow.WorkflowError) as caught:
+                    api.request("PATCH", "/git/refs/notes/qpet-upstream-status?secret=" + self.token)
+                result = str(caught.exception)
+            opened.assert_called_once()
+        return result, stream.tell()
+
+    def test_workflow_permission_denial_has_only_fixed_reason_and_validated_headers(self):
+        headers = {"X-Accepted-GitHub-Permissions": "contents=write; workflows=write",
+                   "X-GitHub-Request-Id": "ABCD:123:456:789:ABCDEF12",
+                   "Retry-After": "60", "X-RateLimit-Remaining": "4999", "X-RateLimit-Reset": "1796040000"}
+        for scope in ("`workflows` permission", "`workflow` scope"):
+            with self.subTest(scope=scope):
+                body = json.dumps({"message": "Refusing to allow a GitHub App to create or update workflow "
+                    "`.github/workflows/private.yml` without " + scope,
+                    "documentation_url": "https://untrusted.invalid/" + self.token}).encode()
+                message, _ = self.failed_request(body, headers)
+                details = json.loads(message.split(" Diagnostics: ", 1)[1])
+                self.assertEqual(details, {"reason": "workflow-write-restricted", **headers})
+                self.assertNotIn(self.token, message)
+                self.assertNotIn("private.yml", message)
+                self.assertNotIn("untrusted.invalid", message)
+
+    def test_malicious_response_text_and_headers_cannot_disclose_tokens(self):
+        headers = {"X-Accepted-GitHub-Permissions": "contents=write; " + self.token + "=write",
+                   "X-GitHub-Request-Id": self.token, "Retry-After": "1\n" + self.token,
+                   "X-RateLimit-Remaining": "0" + self.token, "X-RateLimit-Reset": self.token,
+                   "Authorization": "Bearer " + self.token, "Location": "https://untrusted.invalid/" + self.token}
+        body = json.dumps({"message": "Forbidden: " + self.token,
+                           "errors": [{"message": self.token}], "documentation_url": self.token}).encode()
+        for permission in (headers["X-Accepted-GitHub-Permissions"], "contents=write\r\n" + self.token,
+                           "contents=write;" * 30):
+            with self.subTest(permission=permission):
+                selected = {**headers, "X-Accepted-GitHub-Permissions": permission}
+                message, _ = self.failed_request(body, selected)
+                self.assertEqual(json.loads(message.split(" Diagnostics: ", 1)[1]), {"reason": "unknown"})
+                self.assertNotIn(self.token, message)
+                self.assertNotIn("untrusted.invalid", message)
+                self.assertNotIn("Authorization", message)
+                self.assertNotIn("\n", message)
+
+    def test_oversized_and_non_json_error_bodies_remain_unknown_and_bounded(self):
+        prefix = json.dumps({"message": "Refusing to allow an app to create workflow without workflows permission"}).encode()
+        for body in (prefix + b" " * (16 * 1024), b"not JSON " + self.token.encode(), b"\xff\xfe"):
+            with self.subTest(size=len(body)):
+                message, consumed = self.failed_request(body)
+                self.assertEqual(json.loads(message.split(" Diagnostics: ", 1)[1]), {"reason": "unknown"})
+                self.assertLessEqual(consumed, 16 * 1024)
+                self.assertNotIn(self.token, message)
+
+    def test_missing_404_still_returns_none_without_reading_the_error_body(self):
+        value, consumed = self.failed_request(self.token.encode(), code=404, missing=True)
+        self.assertIsNone(value)
+        self.assertEqual(consumed, 0)
+
+
 class FakeGitHub:
     def __init__(self, base):
         self.repository = "48ytw4q7zg-sudo/Q-PET"
