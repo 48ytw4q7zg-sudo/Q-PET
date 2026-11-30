@@ -2,7 +2,7 @@
 param([Parameter(Mandatory=$true)][string]$Root,
       [Parameter(Mandatory=$true)][string]$QPetHome,
       [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{32}$')][string]$JobId,
-      [switch]$Rollback)
+      [switch]$Rollback, [switch]$WholeSuite)
 $ErrorActionPreference = 'Stop'
 # A desktop launched from PowerShell 7 can inherit its module search path.
 # Prefer the current Windows PowerShell modules for every updater child.
@@ -25,6 +25,7 @@ try {
     $env:Q_PET_SUITE_ROOT = $anchor
     $arguments = @((Join-Path $PSScriptRoot 'upstream/local_update.py'), '--root', $anchor,
         '--qpet-home', $homePath, '--job-id', $JobId)
+    if ($WholeSuite) { $arguments += '--whole-suite' }
     if ($Rollback) { $arguments += '--rollback' }
     & $python @arguments
     exit $LASTEXITCODE

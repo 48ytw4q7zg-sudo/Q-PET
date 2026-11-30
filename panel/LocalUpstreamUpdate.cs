@@ -41,6 +41,8 @@ internal sealed class LocalUpstreamUpdate
         ["invalid_installation"] = InvalidInstallation,
         ["update_busy"] = "已有组件安装、启动、停止或更新操作正在进行，请完成后重试。",
         ["source_invalid"] = "更新源码未通过完整性或来源校验。",
+        ["whole_suite_unverified_source"] = "当前版本包含本地上游快照，或不是新版官方包可验证的旧版。未替换任何代码；请先确认这些本地变更。",
+        ["whole_suite_release_incompatible"] = "已发布的新版还不支持隔离构建 Q-PET。未执行安装；请等待兼容的官方整套发布。",
         ["upstream_blocked"] = "上游更新尚未满足执行条件。",
         ["check_failed"] = "本次上游检查未完成，请稍后重新检查。",
         ["prepare_failed"] = "更新准备失败，详情保留在本机任务报告中。",
@@ -251,7 +253,7 @@ internal sealed class LocalUpstreamUpdate
         var value = Read(JobFile, 32 * 1024);
         if (value is null) return null;
         var job = value.Deserialize<Job>(Json) ?? throw new InvalidDataException("Invalid updater job.");
-        if (!JobIdPattern.IsMatch(job.JobId) || job.Action is not ("update" or "rollback") ||
+        if (!JobIdPattern.IsMatch(job.JobId) || job.Action is not ("update" or "whole_suite" or "rollback") ||
             !SamePath(CompanionSuite.AbsoluteDirectory(job.AnchorRoot), anchor) ||
             !SamePath(CompanionSuite.AbsoluteDirectory(job.QpetHome), home) ||
             job.DeadlineAt - job.StartedAt != JobLimit || job.StartedAt > now().AddMinutes(1) ||
@@ -349,7 +351,7 @@ internal sealed class LocalUpstreamUpdate
             var action = Text(report["action"]);
             var status = Text(report["status"]);
             var stage = Text(report["stage"]);
-            if (!Schema(report) || !JobIdPattern.IsMatch(id) || action is not ("update" or "rollback") ||
+            if (!Schema(report) || !JobIdPattern.IsMatch(id) || action is not ("update" or "whole_suite" or "rollback") ||
                 status is not ("queued" or "running" or "conflict" or "failed" or "completed" or "rolled_back" or "no_updates") ||
                 !Stages.ContainsKey(stage) || Date(report["startedAt"]) is null)
                 throw new InvalidDataException("Invalid updater report.");
@@ -431,6 +433,7 @@ internal sealed class LocalUpstreamUpdate
     }
 
     internal Task<Snapshot> StartAsync(CancellationToken ct) => BeginAsync("update", ct);
+    internal Task<Snapshot> UpdateWholeSuiteAsync(CancellationToken ct) => BeginAsync("whole_suite", ct);
     internal Task<Snapshot> RollbackAsync(CancellationToken ct) => BeginAsync("rollback", ct);
 
     private async Task<Snapshot> BeginAsync(string action, CancellationToken ct)
@@ -478,6 +481,7 @@ internal sealed class LocalUpstreamUpdate
                     foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                         installation.Script, "-Root", anchor, "-QPetHome", home, "-JobId", job.JobId }) start.ArgumentList.Add(arg);
                     if (action == "rollback") start.ArgumentList.Add("-Rollback");
+                    if (action == "whole_suite") start.ArgumentList.Add("-WholeSuite");
                     accepted = await launch(start);
                     if (accepted.Pid <= 0) throw new InvalidOperationException("Worker did not return a process identity.");
                 }

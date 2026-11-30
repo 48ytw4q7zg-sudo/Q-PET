@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Assembly,[switch]$Launch,[string]$QPetHome)
+param([string]$Assembly,[switch]$Launch,[switch]$NoShortcut,[string]$QPetHome)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $assets=Join-Path $repo 'desktop'
@@ -32,8 +32,11 @@ if(!(Test-Path -LiteralPath $electron) -or !(Test-Path -LiteralPath $version) -o
     }finally{Pop-Location}
 }
 if(!(Test-Path -LiteralPath $electron) -or ([IO.File]::ReadAllText($version).Trim().TrimStart('v') -ne $wanted)){throw 'Electron version check failed.'}
+$linkPath=$null
+if(!$NoShortcut){
 $shell=New-Object -ComObject WScript.Shell
 $linkPath=Join-Path ([Environment]::GetFolderPath('Programs')) 'Q-PET Desktop.lnk'
 $link=$shell.CreateShortcut($linkPath);$link.TargetPath=$electron;$link.Arguments='"'+$desk+'"';$link.WorkingDirectory=$desk;$link.IconLocation=Join-Path $desk 'icon.ico';$link.Save()
+}
 if($Launch){Start-Process -FilePath $electron -ArgumentList ('"'+$desk+'"') -WorkingDirectory $desk}
 [pscustomobject]@{DesktopDirectory=$desk;Electron=$wanted;Shortcut=$linkPath}

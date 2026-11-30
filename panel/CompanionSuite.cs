@@ -122,14 +122,14 @@ internal sealed class CompanionSuite(string dataDirectory) : IDisposable
         return Reviews().MarkRead(reportId);
     }
 
-    internal async Task<LocalUpstreamUpdate.Snapshot> StartUpdateAsync(bool rollback, CancellationToken ct)
+    internal async Task<LocalUpstreamUpdate.Snapshot> StartUpdateAsync(bool rollback, CancellationToken ct, bool wholeSuite = false)
     {
         await operation.WaitAsync(ct);
         try
         {
             RequireInstalled();
             if (Reviews().Get().Running) throw new SuiteOperationException("模型变更分析仍在运行，请等待报告完成后更新组件。");
-            return rollback ? await Updates().RollbackAsync(ct) : await Updates().StartAsync(ct);
+            return rollback ? await Updates().RollbackAsync(ct) : wholeSuite ? await Updates().UpdateWholeSuiteAsync(ct) : await Updates().StartAsync(ct);
         }
         finally { operation.Release(); }
     }

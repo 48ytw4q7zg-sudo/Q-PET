@@ -239,6 +239,11 @@ internal static class Program
             await RequireEmptyMaintenanceRequest(request, ct);
             return Results.Json(await suite.StartUpdateAsync(false, ct), Json);
         });
+        app.MapPost("/api/suite/upstreams/whole-suite", async (HttpRequest request, CancellationToken ct) =>
+        {
+            await RequireEmptyMaintenanceRequest(request, ct);
+            return Results.Json(await suite.StartUpdateAsync(false, ct, wholeSuite: true), Json);
+        });
         app.MapPost("/api/suite/upstreams/rollback", async (HttpRequest request, CancellationToken ct) =>
         {
             await RequireEmptyMaintenanceRequest(request, ct);

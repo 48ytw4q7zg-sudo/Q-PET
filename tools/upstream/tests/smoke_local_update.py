@@ -86,10 +86,10 @@ def main():
     if settings["qq"]["enabled"] or settings["model"]["enabled"] or (anchor / local.POINTER).exists():
         raise RuntimeError("The local update gate requires a fresh, unconfigured source installation.")
     with local.LifecycleLocks(anchor, home) as locks:
-        exercise(repository, anchor, home, locks)
+        exercise(repository, anchor, home, locks, whole=True)
 
 
-def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleLocks):
+def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleLocks, *, whole=False):
     runtime = local.WindowsRuntime(anchor, home, time.monotonic() + 3600)
     created = {}
     for directory in (anchor / "instances/llbot", anchor / "instances/astrbot/data", anchor / "instances/maibot", home / "social"):
@@ -100,6 +100,7 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         sentinel.write_bytes(b"Q-PET preserved private fixture\0" + os.urandom(64))
         created[sentinel] = sentinel.read_bytes()
     initial_settings = local.read(anchor / "config/suite.json")
+    initial_program = local.read(home / "desktop/runtime.json") if whole else None
     expected_commit = git(repository, "rev-parse", "HEAD").stdout.decode().strip()
     generation_check = Path(os.environ["RUNNER_TEMP"]) / ("qpet-generation-" + uuid.uuid4().hex + ".ps1")
     generation_check.write_text(GENERATION_CHECK, encoding="utf-8")
@@ -157,7 +158,7 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         # both use the verified default configuration with QQ/model disabled.
         runtime.start(anchor, {"components": ["astrbot", "maibot"], "desktop": False})
         verify_generation(anchor)
-        transaction = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, locks=locks)
+        transaction = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, whole=whole, locks=locks)
         runtime.start, runtime.panel = guarded_start, guarded_panel
         transaction.execute(reviewed_candidate)
         report = local.read(anchor / local.REPORT)
@@ -168,6 +169,12 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         # A healthy port and a new wrapper PID are insufficient: the wrapper
         # must not have followed the still-old activation pointer at startup.
         verify_generation(transaction.new, anchor)
+        if whole:
+            updated_program = local.read(home / "desktop/runtime.json")
+            if (updated_program["assembly"] == initial_program["assembly"]
+                    or transaction.new not in Path(updated_program["dotnet"]).parents
+                    or local.current_owner(home) != transaction.job):
+                raise RuntimeError("The activated runtime did not include the staged Q-PET build.")
         local.require_preserved(initial_settings, local.read(transaction.new / "config/suite.json"))
         for path, content in created.items():
             if path.read_bytes() != content:
@@ -184,6 +191,8 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         if report["status"] != "rolled_back" or local.active_root(anchor, home) != anchor or not report["retainedNewerData"]:
             raise RuntimeError("The actual rollback did not restore the previous runtime.")
         verify_generation(anchor, transaction.new)
+        if whole and (local.read(home / "desktop/runtime.json") != initial_program or local.current_owner(home) != "legacy"):
+            raise RuntimeError("Rollback did not restore the original Q-PET program.")
         if newer.read_bytes() != b"new conversation after activation" or shared.read_bytes() != b"new Q-PET history after activation":
             raise RuntimeError("Rollback discarded data created after activation.")
         print(json.dumps({"actualWindowsInstall": True, "isolatedRuntimeSmokes": 5,

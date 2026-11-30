@@ -257,7 +257,7 @@ export function initSuite() {
       <section class="suite-maintenance-section" aria-labelledby="suite-update-title">
         <h3 id="suite-update-title">本机源码与组件更新</h3>
         <p class="suite-private-note">一键拉取官方稳定版，自动保留可合并的 Q-PET 集成修改，构建并验证后切换本机组件。设置、登录会话、插件数据与历史保留在本机；冲突或验证失败会停止切换。构建可能需要较长时间和额外磁盘空间。</p>
-        <div class="suite-toolbar"><button type="button" data-suite-action="update-start">一键更新上游并构建</button><button type="button" data-suite-action="update-rollback">回退到保留版本</button></div>
+        <div class="suite-toolbar"><button type="button" data-suite-action="update-start">一键更新上游并构建</button><button type="button" data-suite-action="update-whole-suite">一键升级整套（含 Q-PET）</button><button type="button" data-suite-action="update-rollback">回退到保留版本</button></div>
         <p id="suite-update-status" class="suite-status" role="status" aria-live="polite"></p>
         <p id="suite-update-progress" class="suite-private-note"></p>
         <p id="suite-update-conflicts" class="suite-private-note" hidden></p>
@@ -548,7 +548,7 @@ export function initSuite() {
         : command === 'review-run' ? !review?.available || !review?.modelReady || review?.running || update?.running || update?.recoveryRequired
         : command === 'review-toggle' ? !review?.available || review?.running || update?.running || update?.recoveryRequired
         : command === 'review-ack' ? !review?.unread || update?.running || update?.recoveryRequired
-        : command === 'update-start' ? !update?.available || update?.running || review?.running || repair
+        : ['update-start', 'update-whole-suite'].includes(command) ? !update?.available || update?.running || review?.running || repair
         : command === 'update-rollback' ? !update?.rollbackAvailable || update?.running || review?.running || repair
         : !refresh && (snapshot?.installed !== true || repair || update?.running || update?.recoveryRequired);
       button.disabled = busy || blocked;
@@ -676,9 +676,9 @@ export function initSuite() {
         const body = command === 'review-toggle' ? { enabled: !review?.enabled } : command === 'review-ack' ? { reportId: review?.report?.id } : {};
         const value = await request(`/api/suite/upstreams/review/${route}`, body);
         renderReview(value); note(upstreamReviewDescription(value), ['failed', 'interrupted'].includes(value.attemptStatus));
-      } else if (command === 'update-start' || command === 'update-rollback') {
+      } else if (['update-start', 'update-whole-suite', 'update-rollback'].includes(command)) {
         if (dirty) throw new Error('请先保存或还原表单中的修改，再更新组件。');
-        const value = await request(command === 'update-start' ? '/api/suite/upstreams/update' : '/api/suite/upstreams/rollback', {});
+        const value = await request(command === 'update-start' ? '/api/suite/upstreams/update' : command === 'update-whole-suite' ? '/api/suite/upstreams/whole-suite' : '/api/suite/upstreams/rollback', {});
         renderUpdate(value); note(localUpdateDescription(value), ['failed', 'conflict', 'interrupted'].includes(value.status));
       } else if (command === 'upstreams-check') {
         const value = await request('/api/suite/upstreams/check', {});

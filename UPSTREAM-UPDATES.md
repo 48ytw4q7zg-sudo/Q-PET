@@ -202,3 +202,27 @@ if ($LASTEXITCODE -ne 0) { throw '推送未完成。' }
 - **本机安装失败：** 保留具体错误和 `.runtime`，处理对应组件后重跑安装器。返回旧源码也应重新安装；不能假定更换一个版本号就回滚了上游已经迁移的数据。
 
 功能边界见 [CAPABILITIES.md](CAPABILITIES.md)，发送回执与实际测试分层见 [COOPERATION.md](COOPERATION.md)，上游作者与许可见 [CREDITS.md](CREDITS.md)。
+
+### Update Q-PET itself and all bundled components
+
+In **Integrated components**, choose **一键升级整套（含 Q-PET）** to install
+the next published stable Windows source suite, including Q-PET, LLBot,
+AstrBot and MaiBot. The separate **一键更新上游并构建** action still checks
+the component repositories and does not replace the Q-PET program.
+
+The whole-suite installer accepts only a newer descendant of the installed
+official source commit. It matches GitHub's published asset size and SHA-256,
+the peeled release tag and every packaged source blob to the official Git tree.
+Local source edits and non-official local component snapshots require manual
+review rather than a silent replacement. The release must support isolated
+program staging; older releases will not be run as install candidates.
+
+The candidate builds under a private generation first. It does not register
+a new startup shortcut, write over your data home or touch the current desktop
+while building. Before switching, the updater stops the current processes and
+preserves their data. It then verifies the new panel from its exact build and
+checks the running component paths; failure triggers journal-based recovery.
+The existing shortcut continues to point to the stable desktop path. Rollback
+uses the previous program and component generation and does not discard data
+created in the newer one. During the switch the desktop can briefly close;
+do not launch a second copy manually until the transaction reports a result.

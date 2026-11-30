@@ -25,7 +25,8 @@ import time
 from typing import Callable
 
 import manage
-from upstream_lib import Blocked, OfficialClient, UpdateError, git, safe_path
+from suite_program import ProgramError, current_owner, recover_desktop_directory, prepare as prepare_program, switch as switch_program
+from upstream_lib import Blocked, OfficialClient, OfficialHTTPError, UpdateError, git, safe_path
 
 JOB = re.compile(r"[0-9a-f]{32}\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
@@ -34,7 +35,7 @@ REPORT = "state/local-upstream-update.json"
 POINTER = "state/local-upstream-active.json"
 JOURNAL = "state/local-upstream-transaction.json"
 TERMINAL = {"completed", "rolled_back", "failed", "conflict", "no_updates"}
-SKIP_ROOT = {"runtime", "control", "cache", "updates", "apps"}
+SKIP_ROOT = {"runtime", "control", "cache", "updates", "apps", "qpet-program"}
 MANAGED_STATE = {"owner.json", "install.json", "processes.json", "control.lock", "relocation-pending.json"}
 
 
@@ -576,9 +577,9 @@ class WindowsRuntime:
     def panel(self, root, state):
         self.operation("PanelStart", root, "health_failed", state)
 
-    def build(self, source: Path, root: Path):
+    def build(self, source: Path, root: Path, whole: bool = False):
         self.run([self.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(source / "tools/Install-QPetSuite.ps1"),
-                  "-Root", str(root), "-QPetHome", str(self.home), "-SourceMode", "Vendor", "-NoStart", "-SkipQPet", "-NoBind"], "build_failed", 5400, log=True)
+                  "-Root", str(root), "-QPetHome", str(self.home), "-SourceMode", "Vendor", "-NoStart", "-StageQPet" if whole else "-SkipQPet", "-NoBind"], "build_failed", 5400, log=True)
 
     def configure(self, source: Path, root: Path):
         state = installed(root, self.home)
@@ -590,7 +591,8 @@ class WindowsRuntime:
         tests = source / "tools/suite/tests"
         astr = root / "runtime/uv-tools/astrbot/Scripts/python.exe"
         mai = root / "runtime/uv-tools/maibot/Scripts/python.exe"
-        desktop = read(self.home / "desktop/runtime.json")
+        program = root / "qpet-program/desktop/runtime.json"
+        desktop = read(program if program.is_file() else self.home / "desktop/runtime.json")
         cases = [
             [str(tests / "smoke_llbot_runtime.py"), "--node", paths["llbotExecutable"], "--core", str(Path(paths["llbot"]).parent)],
             [str(tests / "smoke_native_runtimes.py"), "--suite-root", str(root)],
@@ -604,7 +606,7 @@ class WindowsRuntime:
 
 
 class Transaction:
-    def __init__(self, anchor: Path, home: Path, job: str, runtime, rollback: bool = False, *, locks: LifecycleLocks):
+    def __init__(self, anchor: Path, home: Path, job: str, runtime, rollback: bool = False, *, whole: bool = False, locks: LifecycleLocks):
         if not JOB.fullmatch(job):
             raise LocalFailure("invalid_installation")
         self.anchor, self.home, self.job, self.runtime = plain(anchor), plain(home), job, runtime
@@ -617,7 +619,8 @@ class Transaction:
         self.runtime.log_directory = self.directory / "logs"
         self.source, self.new = self.directory / "source", self.directory / "suite"
         self.rollback = rollback
-        self.report = {"schemaVersion": 1, "jobId": job, "action": "rollback" if rollback else "update", "status": "running",
+        self.whole = whole
+        self.report = {"schemaVersion": 1, "jobId": job, "action": "rollback" if rollback else "whole_suite" if whole else "update", "status": "running",
             "stage": "validating", "startedAt": manage.now(), "updatedAt": manage.now(), "finishedAt": None,
             "rollbackAvailable": (self.anchor / POINTER).exists(), "errorCode": None,
             "fromCommit": source_commit(self.old_state), "toCommit": "", "activated": False, "healthVerified": False,
@@ -653,6 +656,9 @@ class Transaction:
     def activate(self, target: Path, state: dict):
         self.stage("activating")
         self.journal(phase="activating")
+        program = read(self.anchor / JOURNAL).get("nextProgram")
+        if program:
+            switch_program(self.home, program)
         if self.rollback:
             # A retained installation can predate the exact-root wrapper.
             # Its wrapper follows the anchor, so select the rollback target
@@ -679,6 +685,64 @@ class Transaction:
         atomic(self.anchor / REPORT, completion)
         self.journal(phase="completed")
 
+    def prepare_whole(self):
+        import zipfile
+        from suite_release import ReleaseError
+        try:
+            return self._prepare_verified_whole()
+        except (ReleaseError, zipfile.BadZipFile):
+            code = "check_failed" if self.report["stage"] == "checking" else "prepare_failed"
+            raise LocalFailure(code) from None
+
+    def _prepare_verified_whole(self):
+        from suite_release import official_release, official_index, download_release, staged_source
+        client = OfficialClient(self.anchor / "cache/local-upstream")
+        release = official_release(client)
+        current = source_commit(self.old_state)
+        if current == release.commit:
+            self.finish("no_updates", checkVerified=True)
+            return None
+        # A newer published clean snapshot must not silently downgrade or
+        # replace a local source candidate whose official ancestry is unknown.
+        from upstream_lib import API
+        from suite_release import REPOSITORY
+        if not COMMIT.fullmatch(current):
+            raise LocalFailure("whole_suite_unverified_source")
+        try:
+            relation = client.get_json(f"{API}repos/{REPOSITORY}/compare/{current}...{release.commit}")
+        except OfficialHTTPError as error:
+            if error.status == 404:
+                raise LocalFailure("whole_suite_unverified_source") from None
+            raise
+        if not isinstance(relation, dict) or relation.get("status") != "ahead":
+            raise LocalFailure("whole_suite_unverified_source")
+        origin = plain(Path(self.old_state["repository"]))
+        old_tree = official_index(client, current)["files"]
+        for name, identity in old_tree.items():
+            try:
+                path = origin / safe_path(name)
+                if identity["mode"] == "120000" and path.is_symlink():
+                    plain(path.parent)
+                    data = os.readlink(path).encode("utf-8")
+                    actual = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+                else:
+                    actual = blob_digest(plain(path))
+            except OSError:
+                raise LocalFailure("source_invalid") from None
+            if actual != identity["blob"]:
+                raise LocalFailure("source_invalid")
+        if shutil.disk_usage(self.directory).free < 4 * 1024 ** 3:
+            raise LocalFailure("prepare_failed")
+        self.stage("preparing", checkVerified=True, toCommit=release.commit)
+        index = official_index(client, release.commit)
+        archive = self.directory / release.name
+        download_release(release, archive)
+        staged_source(archive, self.source, release, index)
+        installer = plain(self.source / "tools/Install-QPetSuite.ps1").read_text("utf-8-sig")
+        if "[switch]$StageQPet" not in installer:
+            raise LocalFailure("whole_suite_release_incompatible")
+        return {"stage": {"status": "ready"}}
+
     def execute(self, prepare: Callable | None = None):
         self.locks.hold(self.old)
         if active_root(self.anchor, self.home) != self.old:
@@ -704,6 +768,10 @@ class Transaction:
             self.stage("checking")
             if prepare:
                 ready = prepare(self)
+            elif self.whole:
+                ready = self.prepare_whole()
+                if ready is None:
+                    return
             else:
                 base = self.directory / "base"
                 source_snapshot(plain(Path(self.old_state["repository"])), base)
@@ -723,13 +791,24 @@ class Transaction:
             if ready.get("stage", {}).get("status") != "ready":
                 raise LocalFailure("prepare_failed")
             self.stage("building", checkVerified=True)
-            self.runtime.build(self.source, self.new)
+            if self.whole:
+                self.runtime.build(self.source, self.new, whole=True)
+            else:
+                self.runtime.build(self.source, self.new)
             record = installed(self.new, self.home)
             record["localUpdateRoot"] = str(self.anchor)
+            if self.whole:
+                record["wholeSuiteProgram"] = self.job
+                record["repositoryCommit"] = self.report["toCommit"]
+                record["repositoryDirty"] = False
+            elif self.old_state.get("wholeSuiteProgram"):
+                record["wholeSuiteProgram"] = self.old_state["wholeSuiteProgram"]
             atomic(self.new / "state/install.json", record)
             atomic(self.new / "state/local-upstream-owner.json", {"schemaVersion": 1, "anchorRoot": str(self.anchor), "generation": self.job})
             self.stage("testing")
             self.runtime.test(self.source, self.new)
+            if self.whole:
+                prepare_program(self.home, self.new / "qpet-program", self.job)
             target = self.new
         # The candidate installer needs its own root lock while building. Take
         # over only after build/tests finish, but before stopping old processes
@@ -739,8 +818,13 @@ class Transaction:
         if (not isinstance(state, dict) or not isinstance(state.get("components"), list)
                 or any(value not in {"llbot", "astrbot", "maibot"} for value in state["components"]) or not isinstance(state.get("desktop"), bool)):
             raise LocalFailure("stop_failed")
+        has_program = self.whole or self.old_state.get("wholeSuiteProgram") or installed(target, self.home).get("wholeSuiteProgram")
+        old_program = current_owner(self.home) if has_program else None
+        next_program = installed(target, self.home).get("wholeSuiteProgram", "legacy") if has_program else None
+        if has_program and old_program != self.old_state.get("wholeSuiteProgram", "legacy"):
+            raise LocalFailure("invalid_installation")
         self.journal(schemaVersion=1, jobId=self.job, phase="quiescing", oldRoot=str(self.old), nextRoot=str(target),
-                     qpetHome=str(self.home), previousPointer=previous, restart=state)
+                     qpetHome=str(self.home), previousPointer=previous, restart=state, oldProgram=old_program, nextProgram=next_program)
         self.stage("quiescing")
         self.runtime.stop_panel(self.old)
         self.runtime.stop(self.old)
@@ -781,8 +865,12 @@ class Transaction:
             if journal.get("jobId") == self.job and journal.get("phase") not in {"completed", "recovered"}:
                 self.stage("recovery")
                 if journal.get("phase") in {"activating", "published"}:
+                    if journal.get("oldProgram"):
+                        recover_desktop_directory(self.home)
                     self.runtime.stop_panel(target)
                     self.runtime.stop(target)
+                if journal.get("oldProgram") and journal.get("phase") in {"activating", "published"}:
+                    switch_program(self.home, journal["oldProgram"])
                 previous = journal.get("previousPointer")
                 if previous is None:
                     if (self.anchor / POINTER).exists():
@@ -799,7 +887,7 @@ class Transaction:
                     activated=False, healthVerified=False, autoRolledBack=restored)
 
 
-def work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool = False) -> int:
+def work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool = False, whole: bool = False) -> int:
     # Private source merges must not execute global Git filters, hooks, signing
     # commands, or credential helpers supplied by an unrelated installation.
     for key in tuple(os.environ):
@@ -809,12 +897,12 @@ def work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool 
     # Unlike an execute-only ExitStack, this scope also protects every error,
     # previous-journal recovery and timeout-recovery path until it is finished.
     with LifecycleLocks(anchor, home, anchor_held=True) as locks:
-        return _locked_work(anchor, home, job, rollback, recover_only, locks)
+        return _locked_work(anchor, home, job, rollback, recover_only, locks, whole)
 
 
-def _locked_work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool, locks: LifecycleLocks) -> int:
+def _locked_work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool, locks: LifecycleLocks, whole: bool = False) -> int:
     runtime = WindowsRuntime(anchor, home, time.monotonic() + (300 if recover_only else TOTAL_SECONDS - 360))
-    transaction = Transaction(anchor, home, job, runtime, rollback, locks=locks)
+    transaction = Transaction(anchor, home, job, runtime, rollback, whole=whole, locks=locks)
     if recover_only:
         if (anchor / REPORT).exists():
             transaction.report = read(anchor / REPORT)
@@ -847,6 +935,8 @@ def _locked_work(anchor: Path, home: Path, job: str, rollback: bool, recover_onl
         code = "upstream_blocked"
     except LocalFailure as error:
         code = error.code
+    except ProgramError:
+        code = "configuration_failed"
     except (UpdateError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         code = {"checking": "check_failed", "preparing": "prepare_failed"}.get(transaction.report["stage"], "internal_error")
     try:
@@ -861,7 +951,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--qpet-home", type=Path, required=True)
     parser.add_argument("--job-id", required=True)
-    parser.add_argument("--rollback", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--rollback", action="store_true")
+    action.add_argument("--whole-suite", action="store_true")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--recover", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -869,7 +961,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     anchor, home = plain(args.root), plain(args.qpet_home)
     if args.worker:
-        return work(anchor, home, args.job_id, args.rollback, args.recover)
+        return work(anchor, home, args.job_id, args.rollback, args.recover, args.whole_suite)
     try:
         # The supervisor outlives the panel and bounds even native build tools.
         # Its lock survives worker termination while recovery restarts the old
@@ -880,6 +972,8 @@ def main(argv: list[str] | None = None) -> int:
             command = [sys.executable, str(Path(__file__).absolute()), "--root", str(anchor), "--qpet-home", str(home), "--job-id", args.job_id, "--worker"]
             if args.rollback:
                 command += ["--rollback"]
+            if args.whole_suite:
+                command += ["--whole-suite"]
             worker = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 return worker.wait(timeout=TOTAL_SECONDS - 360)
