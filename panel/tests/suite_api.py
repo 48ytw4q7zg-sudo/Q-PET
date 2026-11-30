@@ -69,12 +69,22 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
         assert status == 200 and not value["installed"]
         assert b"fixture-private-" not in body and "surprise" not in body.decode()
         assert value["configuration"]["model"]["apiKeyConfigured"] is True
+        for endpoint in ("review", "update"):
+            code, maintenance = request(f"/api/suite/upstreams/{endpoint}")
+            observed = json.loads(maintenance)
+            assert code == 200 and not observed["available"] and not observed["running"]
+            assert b"fixture-private-" not in maintenance
         assert request("/api/suite", headers={"Host": "outside.invalid"})[0] == 403
         assert request("/api/suite", headers={"Sec-Fetch-Site": "cross-site"})[0] == 403
         for route, data in [
             ("/api/suite/action", {"command": "start", "component": "All"}),
             ("/api/suite/configuration", {"qq": {"enabled": True}}),
             ("/api/suite/open", {"component": "llbot"}),
+            ("/api/suite/upstreams/review/run", {}),
+            ("/api/suite/upstreams/review/settings", {"enabled": True}),
+            ("/api/suite/upstreams/review/ack", {"reportId": "fixture-report"}),
+            ("/api/suite/upstreams/update", {}),
+            ("/api/suite/upstreams/rollback", {}),
         ]:
             assert request(route, data, {"Origin": "https://outside.invalid"})[0] == 403
             assert request(route, data, {"X-Q-Pet": ""})[0] == 403
@@ -82,6 +92,11 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
         for data in [{"command": "start", "component": 3}, {"command": "start", "component": "../llbot"},
                      {"command": "start; whoami", "component": "All"}, []]:
             assert request("/api/suite/action", data)[0] == 400
+        for endpoint in ("review/run", "update", "rollback"):
+            for body in ([], {"repository": "https://outside.invalid/source"}, {"script": "../other.ps1"}, {"force": True}):
+                assert request(f"/api/suite/upstreams/{endpoint}", body)[0] == 400
+        for body in ({"enabled": "true"}, {"enabled": True, "interval": 0}, {}):
+            assert request("/api/suite/upstreams/review/settings", body)[0] == 400
         assert config.read_bytes() == original
         assert not (suite / "state").exists()
         assert request("/suite.mjs")[0] == 200 and request("/suite.css")[0] == 200

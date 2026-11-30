@@ -136,7 +136,7 @@ jobs:
   source-install:
     name: Build and install the complete Windows source suite
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -205,6 +205,14 @@ jobs:
           $maibotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/maibot/Scripts/python.exe'
           $astrbotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/astrbot/Scripts/python.exe'
           & $state.paths.python ./tools/suite/tests/smoke_cooperative_runtime.py --maibot-python $maibotPython --astrbot-python $astrbotPython --qpet-dll $desktop.assembly --dotnet $desktop.dotnet
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Update a real installed generation and roll back while preserving private data
+        if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
+        shell: powershell
+        timeout-minutes: 45
+        run: |
+          $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          & $state.paths.python ./tools/upstream/tests/smoke_local_update.py --root .runtime/suite --qpet-home .runtime/qpet
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Move the complete project, repair paths and run actual components again
         if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}

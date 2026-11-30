@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Import-Module (Join-Path $PSScriptRoot 'suite\QPetSuite.psm1') -Force -DisableNameChecking
 try {
-    $Root = Resolve-QPetSuiteRoot $Root
+    $Root = Get-QPetSuiteAnchorRoot (Resolve-QPetSuiteRoot $Root)
     Assert-QPetSuiteWindows
     $controller = Join-Path $Root 'control\tools\Start-QPetSuite.ps1'
     if (!(Test-Path -LiteralPath $controller -PathType Leaf)) { throw 'Install the suite before enabling login startup.' }

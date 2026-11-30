@@ -1,8 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capabilityPatch, personaPatch, capabilityDescription,
-  upstreamDescription, upstreamMainDescription, upstreamMainLink, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription } from '../www/suite.mjs';
+  upstreamDescription, upstreamMainDescription, upstreamMainLink, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription,
+  upstreamReviewDescription, localUpdateDescription, reviewEvidenceLinks } from '../www/suite.mjs';
 import { socialSettingsPatch } from '../www/social.mjs';
+
+test('weekly review shows paused, unavailable and failed states without presenting an old report as fresh', () => {
+  assert.match(upstreamReviewDescription({ available: false }), /安装完整源码/);
+  assert.match(upstreamReviewDescription({ available: true, enabled: false, report: {} }), /已暂停/);
+  assert.match(upstreamReviewDescription({ available: true, enabled: true, modelReady: false }), /尚未发起/);
+  const value = { available: true, enabled: true, modelReady: true, report: { potentialImpact: false } };
+  assert.match(upstreamReviewDescription({ ...value, attemptStatus: 'failed' }), /不能代表本次检查成功/);
+  assert.match(upstreamReviewDescription({ ...value, attemptStatus: 'interrupted' }), /中断/);
+  assert.match(upstreamReviewDescription({ ...value, running: true }), /正在收集/);
+  assert.match(upstreamReviewDescription(value), /证据范围与限制/);
+  assert.match(upstreamReviewDescription({ ...value, report: { potentialImpact: true } }), /可能影响/);
+});
+
+test('report links require both a supplied evidence id and a real GitHub HTTPS URL', () => {
+  const component = { evidenceIds: ['real', 'redirect', 'credentials'], evidence: [
+    { id: 'real', title: 'Official comparison', url: 'https://github.com/example/upstream/compare/a...b' },
+    { id: 'invented', url: 'https://github.com/example/upstream/pull/99' },
+    { id: 'redirect', url: 'javascript:alert(1)' },
+    { id: 'credentials', url: 'https://secret@github.com/example/upstream/commit/a' },
+  ] };
+  assert.deepEqual(reviewEvidenceLinks(component), [{ id: 'real', title: 'Official comparison', url: component.evidence[0].url }]);
+  assert.deepEqual(reviewEvidenceLinks({ evidence: component.evidence }), []);
+});
+
+test('local update reports are honest about a live, failed or completed transaction', () => {
+  assert.match(localUpdateDescription({ available: true, running: true, status: 'completed' }), /正在运行/);
+  assert.match(localUpdateDescription({ available: true, running: false, status: 'failed' }), /未完成/);
+  assert.match(localUpdateDescription({ available: true, status: 'completed' }), /构建与切换/);
+  assert.match(localUpdateDescription({ available: true, status: 'rolled_back' }), /切回/);
+  assert.equal(localUpdateDescription({ available: true, status: 'conflict', message: '集成补丁发生冲突，未切换。' }), '集成补丁发生冲突，未切换。');
+});
 
 test('group input accepts Chinese separators, preserves IDs as strings and removes exact duplicates', () => {
   assert.deepEqual(parseGroups('123456，987654\n123456；12345678901234567890'),

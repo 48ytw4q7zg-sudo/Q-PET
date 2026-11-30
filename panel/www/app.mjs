@@ -390,7 +390,7 @@ async function poll() {
 
 function initTabs() {
   const tabs = [...document.querySelectorAll('[role="tab"]')];
-  const activate = (tab, focus = true) => {
+  const activate = (tab, focus = true, updateHash = true) => {
     for (const t of tabs) {
       const on = t === tab;
       t.setAttribute('aria-selected', on ? 'true' : 'false');
@@ -398,6 +398,7 @@ function initTabs() {
       $(t.getAttribute('aria-controls')).hidden = !on;
     }
     if (focus) tab.focus();
+    if (updateHash) history.replaceState(null, '', '#' + tab.id.replace(/^tab-/, ''));
   };
   for (const t of tabs) {
     t.addEventListener('click', () => activate(t, false));
@@ -411,6 +412,12 @@ function initTabs() {
       if (n !== null) { e.preventDefault(); activate(tabs[n]); }
     });
   }
+  const fromHash = () => {
+    const requested = tabs.find(tab => tab.id === 'tab-' + location.hash.slice(1));
+    if (requested) activate(requested, false, false);
+  };
+  fromHash();
+  window.addEventListener('hashchange', fromHash);
 }
 
 function initSettings() {

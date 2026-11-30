@@ -29,6 +29,10 @@ try {
     Assert-That (!(Test-Path -LiteralPath $planRoot)) 'Plan must not create the runtime directory.'
     Assert-That (@($plan.components).Count -eq 6) 'All six pinned components must be in the plan.'
     Assert-That ($plan.sourceMode -ceq 'Vendor') 'A fresh install must use local vendored source by default.'
+    $candidatePlan = (& $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $planRoot -Plan -NoStart -SkipQPet -NoBind | Out-String) | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and !$candidatePlan.qpet -and !$candidatePlan.startAfterInstall) 'A staged candidate must disable Q-PET publication and process start.'
+    & $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $planRoot -Plan -NoBind 2>$null | Out-Null
+    Assert-That ($LASTEXITCODE -ne 0 -and !(Test-Path -LiteralPath $planRoot)) 'NoBind must reject any installer that can publish or start Q-PET.'
     $buildPlan = (& $shell -NoProfile -File (Join-Path $repo 'tools/Build-QPetSources.ps1') -Root $planRoot -Plan | Out-String) | ConvertFrom-Json
     Assert-That (!$buildPlan.modifiesFiles -and !$buildPlan.performsDownloads -and !(Test-Path -LiteralPath $planRoot)) 'Build planning must not create files or download tools.'
 
@@ -64,7 +68,8 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
     # rather than trusting gitignore (Copy-Item does not consult it).
     $copySource = Join-Path $testRoot 'controller source'
     foreach ($relative in @('tools/Install-QPetSuite.ps1', 'tools/Start-QPetSuite.ps1', 'tools/Stop-QPetSuite.ps1',
-        'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'tools/suite/configure.py',
+        'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'tools/suite/configure.py', 'tools/Update-QPetSuite.ps1',
+        'tools/upstream/local_update.py', 'tools/upstream/local_runtime.ps1', 'tools/upstream/__pycache__/private.pyc',
         'deploy/components.lock.json', 'deploy/suite.example.json', 'deploy/upstream-policy.json',
         'third_party/upstream-status.json', 'deploy/local/secret.txt', 'deploy/suite.json',
         'tools/suite/__pycache__/private.pyc', 'integrations/bridge/plugin.py', 'integrations/bridge/__pycache__/private.pyc')) {
@@ -77,9 +82,25 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
     Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/integrations/bridge/plugin.py')) 'The bridge source must be deployed.'
     Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/deploy/upstream-policy.json')) 'The read-only panel must receive the locked upstream policy.'
     Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/third_party/upstream-status.json')) 'The installation baseline report must remain available offline.'
-    foreach ($relative in @('deploy/local', 'deploy/suite.json', 'tools/suite/__pycache__', 'integrations/bridge/__pycache__')) {
+    Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/tools/upstream/local_update.py')) 'The installed controller must carry its detached updater.'
+    foreach ($relative in @('deploy/local', 'deploy/suite.json', 'tools/suite/__pycache__', 'tools/upstream/__pycache__', 'integrations/bridge/__pycache__')) {
         Assert-That (!(Test-Path -LiteralPath (Join-Path $copyTarget ('control/' + $relative)))) 'Private/ignored data must never be copied into the controller.'
     }
+    $anchorFixture = Join-Path $testRoot 'update anchor'
+    $generationId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    $generationFixture = Join-Path $anchorFixture ('updates/' + $generationId + '/suite')
+    $homeFixture = Join-Path $testRoot 'update home'
+    Write-QPetSuiteJson (Join-Path $anchorFixture 'state/install.json') @{ root = $anchorFixture; qpetHome = $homeFixture }
+    Write-QPetSuiteJson (Join-Path $generationFixture 'state/install.json') @{ root = $generationFixture; qpetHome = $homeFixture; localUpdateRoot = $anchorFixture }
+    Write-QPetSuiteJson (Join-Path $generationFixture 'state/local-upstream-owner.json') @{ schemaVersion = 1; anchorRoot = $anchorFixture; generation = $generationId }
+    Write-QPetSuiteJson (Join-Path $anchorFixture 'state/local-upstream-active.json') @{ schemaVersion = 1; anchorRoot = $anchorFixture;
+        activeRoot = $generationFixture; qpetHome = $homeFixture; generation = $generationId; sourceCommit = ('a' * 40) }
+    Assert-That ((Resolve-QPetSuiteRoot $anchorFixture) -ceq $generationFixture) 'Existing launchers must select the committed active generation.'
+    Assert-That ((Resolve-QPetSuiteRoot $generationFixture) -ceq $generationFixture) 'Generation entry points must preserve the stable anchor.'
+    Assert-That ((Resolve-QPetSuiteRoot $anchorFixture -IgnoreActivation) -ceq $anchorFixture) 'Isolated installers must never follow an active pointer.'
+    Assert-That ((Get-QPetSuiteAnchorRoot $generationFixture) -ceq $anchorFixture) 'Generation ownership must bind the original installation.'
+    Remove-Item -LiteralPath (Join-Path $generationFixture 'state/local-upstream-owner.json')
+    Assert-Throws { Resolve-QPetSuiteRoot $anchorFixture } 'An activation without proven generation ownership must be rejected.'
     $gitPath = (Get-Command git -ErrorAction Stop).Source
     $provenanceRoot = Join-Path $testRoot 'source provenance'
     [void][IO.Directory]::CreateDirectory($provenanceRoot)

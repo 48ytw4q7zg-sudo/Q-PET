@@ -152,7 +152,7 @@ internal static class Program
         var models = new ModelLibrary(DataDirectory, AppDirectory); models.Refresh();
         var sessions = Environment.GetEnvironmentVariable("Q_PET_SESSIONS_DIR") ?? Path.Combine(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"), "sessions");
         await using var service = new PanelService(DataDirectory, sessions, models);
-        var suite = new CompanionSuite(DataDirectory);
+        using var suite = new CompanionSuite(DataDirectory);
         CooperationHost? bridgeHost=null;
         string? bridgeError=null;
         var bridgeRetry=DateTimeOffset.MinValue;
@@ -208,6 +208,42 @@ internal static class Program
         app.MapGet("/api/suite/astrbot-configs", async (CancellationToken ct) => Results.Json(await suite.AstrBotConfigurationsAsync(ct), Json));
         app.MapGet("/api/suite/upstreams", () => Results.Json(suite.UpstreamState(), Json));
         app.MapPost("/api/suite/upstreams/check", async (CancellationToken ct) => Results.Json(await suite.CheckUpstreamsAsync(ct), Json));
+        app.MapGet("/api/suite/upstreams/review", () => Results.Json(suite.ReviewState(), Json));
+        app.MapPost("/api/suite/upstreams/review/run", async (HttpRequest request, CancellationToken ct) =>
+        {
+            await RequireEmptyMaintenanceRequest(request, ct);
+            return Results.Json(await suite.StartReviewAsync(app.Lifetime.ApplicationStopping, ct), Json);
+        });
+        app.MapPost("/api/suite/upstreams/review/settings", async (HttpRequest request, CancellationToken ct) =>
+        {
+            using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+            var value = body.RootElement;
+            if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 1 ||
+                !value.TryGetProperty("enabled", out var enabled) || enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new ArgumentException("请提供明确的每周分析开关。");
+            return Results.Json(suite.ConfigureReview(enabled.GetBoolean()), Json);
+        });
+        app.MapPost("/api/suite/upstreams/review/ack", async (HttpRequest request, CancellationToken ct) =>
+        {
+            using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+            var value = body.RootElement;
+            if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 1 ||
+                !value.TryGetProperty("reportId", out var id) || id.ValueKind != JsonValueKind.String ||
+                id.GetString() is not { Length: > 0 and <= 80 } reportId)
+                throw new ArgumentException("请指定当前报告，再标记已读。");
+            return Results.Json(suite.AcknowledgeReview(reportId), Json);
+        });
+        app.MapGet("/api/suite/upstreams/update", () => Results.Json(suite.UpdateState(), Json));
+        app.MapPost("/api/suite/upstreams/update", async (HttpRequest request, CancellationToken ct) =>
+        {
+            await RequireEmptyMaintenanceRequest(request, ct);
+            return Results.Json(await suite.StartUpdateAsync(false, ct), Json);
+        });
+        app.MapPost("/api/suite/upstreams/rollback", async (HttpRequest request, CancellationToken ct) =>
+        {
+            await RequireEmptyMaintenanceRequest(request, ct);
+            return Results.Json(await suite.StartUpdateAsync(true, ct), Json);
+        });
         app.MapGet("/api/cooperation",()=>Results.Json(new{
             runtime=service.Social.Cooperation.Snapshot,tasks=service.Social.Cooperation.RecentTasks,
             host=new{running=bridgeHost is not null,port=bridgeHost?.Port,error=bridgeError}},Json));
@@ -376,6 +412,7 @@ internal static class Program
         try
         {
             await SyncBridgeAsync(ct);
+            suite.TickMaintenance(ct);
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
             while (await timer.WaitForNextTickAsync(ct))
             {
@@ -383,11 +420,19 @@ internal static class Program
                 models.Refresh(); await service.TickAsync(ct);
                 await service.Social.TickAsync(DateTimeOffset.UtcNow,ct);
                 await SyncBridgeAsync(ct);
+                suite.TickMaintenance(ct);
                 if (announcement.IsFaulted) await announcement;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         finally { if(bridgeHost is not null)await bridgeHost.DisposeAsync();await app.StopAsync(); try { await announcement; } catch (OperationCanceledException) when (ct.IsCancellationRequested) { } }
+    }
+
+    private static async Task RequireEmptyMaintenanceRequest(HttpRequest request, CancellationToken ct)
+    {
+        using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+        if (body.RootElement.ValueKind != JsonValueKind.Object || body.RootElement.EnumerateObject().Any())
+            throw new ArgumentException("此维护操作不接受自定义路径、仓库或命令，请使用页面按钮。");
     }
 
     private static async Task McpAsync()

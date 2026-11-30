@@ -93,6 +93,34 @@ export function upstreamMainLink(value) {
   return url ? { label: value.mainValidationSource === 'upstream-integration' ? '当前 main 的上游整套验证' : '当前 main 的 CI', url } : null;
 }
 
+export function upstreamReviewDescription(value) {
+  if (!value?.available) return '安装完整源码套件后，可使用已保存的模型 API 分析上游变更。';
+  if (!value.enabled) return '每周模型分析已暂停；已有报告仍可查看。';
+  if (!value.modelReady) return '等待启用并保存可用的模型 API。尚未发起付费请求。';
+  if (value.running) return '正在收集官方版本、代码和文档证据，并使用已保存的模型 API 分析集成影响…';
+  if (['failed', 'interrupted'].includes(value.attemptStatus)) return `${value.attemptStatus === 'interrupted' ? '上次分析中断' : '最近分析失败'}：${value.error || '未取得完整的新报告'}。已有报告保留，不能代表本次检查成功。`;
+  if (value.error) return `${value.error}${value.report ? ' 下方仍显示上次报告。' : ''}`;
+  if (value.report) return value.report.potentialImpact ? '发现可能影响一体化集成的变更，请查看影响、风险与验证建议。' : '本次报告未识别出明显集成影响；仍应查看证据范围与限制。';
+  return '每 7 天检查一次；到期时在 Q-PET 运行且模型 API 已启用的条件下执行。';
+}
+
+export function localUpdateDescription(value) {
+  if (!value?.available) return value?.message || '此安装尚未具备本机更新入口，请先安装当前完整源码套件。';
+  if (value.running) return value.message || '更新任务正在运行；关闭设置页不会取消已接纳的任务。';
+  if (value.status === 'completed') return value.message || '新版已完成构建与切换。请检查实际组件状态和个人设置。';
+  if (value.status === 'rolled_back') return value.message || '已切回保留的旧版，请检查组件状态。';
+  if (value.status === 'no_updates') return value.message || '已核对官方稳定版，本次没有需要导入的源码更新。';
+  if (['failed', 'conflict', 'interrupted'].includes(value.status)) return value.message || '更新未完成。请查看报告，保留现有目录后再处理。';
+  return value.message || '拉取上游稳定版，自动合并可兼容的集成补丁；通过本机验证后切换，保留旧目录供回退。';
+}
+
+export function reviewEvidenceLinks(component) {
+  const ids = new Set(Array.isArray(component?.evidenceIds) ? component.evidenceIds : []);
+  return (Array.isArray(component?.evidence) ? component.evidence : [])
+    .filter(item => ids.has(item.id) && safeUpstreamLink(item.url))
+    .map(item => ({ id: item.id, title: String(item.title || item.id), url: safeUpstreamLink(item.url) }));
+}
+
 export function cooperationReceiptDescription(task) {
   const confirmed = (Array.isArray(task.receipts) ? task.receipts : []).filter(receipt => receipt.status === 'sent');
   const parts = confirmed.map(receipt =>
@@ -173,6 +201,9 @@ export function initSuite() {
     <p class="suite-intro">先填写一个模型接口并选择对话引擎，即可在桌面聊天。MaiBot 可以通过 AstrBot 使用插件与工具，Q-PET 统一控制桌宠与消息发送。接入 QQ 时，再填写账号、允许的会话并在 LLBot 登录。</p>
     <ol class="suite-steps"><li>填写 API，获取并测试模型</li><li>选择对话引擎，保存并启动</li><li>需要 QQ 时完成 LLBot 登录</li></ol>
     <p id="suite-status" class="suite-status" role="status" aria-live="polite">正在读取组件状态…</p>
+    <div id="suite-maintenance-notice" class="suite-maintenance-notice" role="status" aria-live="polite" hidden>
+      <span>上游有可能影响 Q-PET 集成的变更。</span><button type="button" data-suite-action="review-show">查看变更报告</button>
+    </div>
     <p id="suite-path" class="suite-path"></p>
     <p id="suite-build-mode" class="suite-private-note"></p>
     <details class="suite-source-details"><summary>查看本地源码、运行环境与实际位置</summary><div id="suite-source-facts"></div></details>
@@ -193,7 +224,7 @@ export function initSuite() {
       <p id="suite-cooperation-status" role="status">正在读取内部连接…</p>
       <ul id="suite-cooperation-tasks" class="suite-task-list"></ul>
     </section>
-    <details class="suite-upstreams">
+    <details class="suite-upstreams" id="suite-maintenance-details">
       <summary>上游维护与版本</summary>
       <p id="suite-upstream-policy" class="suite-private-note"></p>
       <div class="suite-toolbar"><button type="button" data-suite-action="upstreams-check">立即检查版本</button><span id="suite-upstream-links" class="suite-upstream-links"></span></div>
@@ -204,7 +235,22 @@ export function initSuite() {
       <p id="suite-upstream-report" class="suite-private-note"></p>
       <div class="suite-version-scroll"><table class="suite-version-table"><thead><tr><th>组件</th><th>本机已安装</th><th>安装锁版本</th><th>上游最新稳定版</th><th>仓库检查候选</th></tr></thead><tbody id="suite-upstream-components"></tbody></table></div>
       <p id="suite-upstream-prs" class="suite-private-note"></p>
-      <p class="suite-private-note">上游新版本、仓库已验证版本和本机已安装版本分别显示。更新 PR 合并后，更新项目源码并运行 Install-QPetSuite.cmd 才会更新本机。此处只读取公开 GitHub 信息，不会停止组件或更改配置。</p>
+      <section class="suite-maintenance-section" aria-labelledby="suite-review-title">
+        <h3 id="suite-review-title">每周模型变更报告</h3>
+        <p class="suite-private-note">使用已保存的模型 API，每 7 天分析 LLBot、AstrBot、MaiBot 的发布、默认分支代码与文档。发送的是公开变更证据，使用供应商的正常 API 额度。电脑关闭或模型停用时不执行，下次运行时补查。</p>
+        <div class="suite-toolbar"><button type="button" data-suite-action="review-run">立即分析变更</button><button type="button" data-suite-action="review-toggle">暂停每周分析</button><button type="button" data-suite-action="review-ack">标记已读</button></div>
+        <p id="suite-review-status" class="suite-status" role="status" aria-live="polite"></p>
+        <p id="suite-review-schedule" class="suite-private-note"></p>
+        <div id="suite-review-report"></div>
+      </section>
+      <section class="suite-maintenance-section" aria-labelledby="suite-update-title">
+        <h3 id="suite-update-title">本机源码与组件更新</h3>
+        <p class="suite-private-note">一键拉取官方稳定版，自动保留可合并的 Q-PET 集成修改，构建并验证后切换本机组件。设置、登录会话、插件数据与历史保留在本机；冲突或验证失败会停止切换。构建可能需要较长时间和额外磁盘空间。</p>
+        <div class="suite-toolbar"><button type="button" data-suite-action="update-start">一键更新上游并构建</button><button type="button" data-suite-action="update-rollback">回退到保留版本</button></div>
+        <p id="suite-update-status" class="suite-status" role="status" aria-live="polite"></p>
+        <p id="suite-update-progress" class="suite-private-note"></p>
+        <p id="suite-update-conflicts" class="suite-private-note" hidden></p>
+      </section>
     </details>
     <form id="suite-form" class="suite-form" autocomplete="off">
       <fieldset>
@@ -305,9 +351,84 @@ export function initSuite() {
   const modelResult = mount.querySelector('#suite-model-result');
   const agentResult = mount.querySelector('#suite-agent-test-result');
   const elements = form.elements;
-  let snapshot = null, maintenance = null, busy = false, dirty = false, refreshing = false;
+  let snapshot = null, maintenance = null, review = null, update = null, noticedReport = '', busy = false, dirty = false, refreshing = false;
   const note = (message, error = false) => { status.textContent = message; status.dataset.error = String(error); };
   const fields = () => Object.fromEntries([...elements].filter(e => e.name).map(e => [e.name, e.type === 'checkbox' ? e.checked : e.value]));
+  const timeLabel = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : '未记录';
+
+  function renderReview(value) {
+    review = value;
+    const label = mount.querySelector('#suite-review-status');
+    label.textContent = upstreamReviewDescription(value);
+    label.dataset.error = String(['failed', 'interrupted'].includes(value.attemptStatus));
+    mount.querySelector('#suite-review-schedule').textContent = `最近尝试：${timeLabel(value.lastAttemptAt)} · 最近成功：${timeLabel(value.lastSuccessAt)} · 下次到期：${timeLabel(value.nextDueAt)}`;
+    mount.querySelector('[data-suite-action="review-toggle"]').textContent = value.enabled ? '暂停每周分析' : '启用每周分析';
+    mount.querySelector('#suite-maintenance-notice').hidden = value.unread !== true;
+    const tab = document.getElementById('tab-suite');
+    if (tab) tab.textContent = value.unread ? '统一组件 · 更新提醒' : '统一组件';
+    const report = value.report, box = mount.querySelector('#suite-review-report');
+    if (value.unread && report?.id && noticedReport !== report.id) {
+      noticedReport = report.id;
+      mount.querySelector('#suite-maintenance-details').open = true;
+    }
+    box.replaceChildren();
+    if (report) {
+      const intro = document.createElement('p'); intro.className = 'suite-review-summary';
+      intro.textContent = `${report.summary || '报告未提供摘要。'}（${timeLabel(report.generatedAt)}；${report.modelAssisted ? '模型辅助分析' : '来源记录'}）`;
+      box.append(intro);
+      const risks = { low: '低', medium: '中', high: '高', unknown: '待确认' };
+      for (const component of Array.isArray(report.components) ? report.components : []) {
+        const card = document.createElement('article'); card.className = 'suite-review-card';
+        const title = document.createElement('h4'); title.textContent = `${component.name || component.component} · 兼容性风险：${risks[component.risk] || risks.unknown}`;
+        const summary = document.createElement('p'); summary.textContent = component.summary || '';
+        const impact = document.createElement('p'); impact.textContent = `影响范围：${component.impact || '需要进一步核对。'}`;
+        const checks = document.createElement('ul'); checks.setAttribute('aria-label', '建议验证项');
+        for (const item of Array.isArray(component.validation) ? component.validation : []) {
+          const li = document.createElement('li'); li.textContent = String(item); checks.append(li);
+        }
+        const links = document.createElement('div'); links.className = 'suite-upstream-links';
+        for (const item of reviewEvidenceLinks(component)) {
+          const anchor = document.createElement('a'); anchor.textContent = item.title; anchor.href = item.url;
+          anchor.target = '_blank'; anchor.rel = 'noopener noreferrer'; links.append(anchor);
+        }
+        card.append(title, summary, impact, checks, links); box.append(card);
+      }
+      if (Array.isArray(report.limitations) && report.limitations.length) {
+        const limits = document.createElement('p'); limits.className = 'suite-private-note';
+        limits.textContent = `证据范围与限制：${report.limitations.join('；')}`; box.append(limits);
+      }
+    }
+    disable();
+  }
+
+  function renderUpdate(value) {
+    update = value;
+    const label = mount.querySelector('#suite-update-status');
+    label.textContent = localUpdateDescription(value);
+    label.dataset.error = String(['failed', 'conflict', 'interrupted'].includes(value.status));
+    const stage = ({ pending: '等待执行', preparing: '准备源码', checking: '查询上游', importing: '合并上游源码',
+      building: '构建新版', validating: '核对当前安装', testing: '验证新版运行时', copying: '复制与校验个人数据',
+      quiescing: '停止受管组件', configuring: '绑定新运行路径', verifying: '检查激活后的状态', queued: '已接纳更新', done: '任务结束', recovery: '恢复中断任务', rollback: '回退旧版', backing_up: '保存原有数据', stopping: '停止受管组件',
+      activating: '切换组件', restarting: '启动组件', rolling_back: '回退旧版', completed: '更新完成',
+      rolled_back: '回退完成', no_updates: '没有新版', failed: '更新失败', conflict: '存在冲突', interrupted: '任务中断' })[value.stage] || value.stage || '尚未开始';
+    mount.querySelector('#suite-update-progress').textContent = `${stage}${value.startedAt ? ` · 开始 ${timeLabel(value.startedAt)}` : ''}${value.finishedAt ? ` · 结束 ${timeLabel(value.finishedAt)}` : ''}${value.restartRequired ? ' · 请从 Start-QPetSuite.cmd 重新打开，核对正在运行的版本。' : ''}${value.dataPolicy === 'previous-generation-snapshot' ? ' · 回退恢复上一代的数据快照；更新后新增的数据仍保留在新版目录，不会被删除。' : ''}${value.autoRolledBack ? ' · 此次切换失败，已自动恢复之前的版本。' : ''}${value.recoveryRequired ? ' · 恢复尚未完成，请保留目录和报告，先使用更新或回退入口恢复。' : ''}`;
+    const conflicts = mount.querySelector('#suite-update-conflicts');
+    const paths = Array.isArray(value.conflicts) ? value.conflicts.slice(0, 20) : [];
+    conflicts.hidden = !paths.length;
+    conflicts.textContent = paths.length ? `需要处理的源码冲突：${paths.join('；')}。请保留本地修改，解决冲突后再更新。` : '';
+    disable();
+  }
+
+  async function refreshLocalMaintenance() {
+    await Promise.all([
+      request('/api/suite/upstreams/review').then(renderReview).catch(error => {
+        mount.querySelector('#suite-review-status').textContent = `报告读取失败：${error.message}`;
+      }),
+      request('/api/suite/upstreams/update').then(renderUpdate).catch(error => {
+        mount.querySelector('#suite-update-status').textContent = `更新状态读取失败：${error.message}`;
+      }),
+    ]);
+  }
 
   async function refreshCooperation() {
     const label = mount.querySelector('#suite-cooperation-status');
@@ -385,7 +506,7 @@ export function initSuite() {
   function roles() {
     const cooperative = elements.mode.value === 'cooperative';
     const agent = elements.dialogueAgent.value;
-    const locked = busy || snapshot?.status?.relocationRequired === true;
+    const locked = busy || update?.running === true || update?.recoveryRequired === true || snapshot?.status?.relocationRequired === true;
     elements.mode.querySelector('option[value="cooperative"]').disabled = snapshot?.installed && snapshot?.status?.sourceMode !== 'Vendor';
     mount.querySelector('#suite-independent-groups').hidden = cooperative;
     mount.querySelector('[data-cooperative]').hidden = !cooperative;
@@ -411,11 +532,19 @@ export function initSuite() {
   function disable() {
     const repair = snapshot?.status?.relocationRequired === true;
     for (const button of mount.querySelectorAll('button')) {
-      const refresh = button.dataset.suiteAction === 'refresh';
-      const maintenanceCheck = button.dataset.suiteAction === 'upstreams-check';
-      button.disabled = busy || (maintenanceCheck ? maintenance?.available !== true : !refresh && (snapshot?.installed !== true || repair));
+      const command = button.dataset.suiteAction;
+      const refresh = command === 'refresh';
+      if (command === 'review-show') { button.disabled = false; continue; }
+      const blocked = command === 'upstreams-check' ? maintenance?.available !== true
+        : command === 'review-run' ? !review?.available || !review?.modelReady || review?.running || update?.running || update?.recoveryRequired
+        : command === 'review-toggle' ? !review?.available || review?.running || update?.running || update?.recoveryRequired
+        : command === 'review-ack' ? !review?.unread || update?.running || update?.recoveryRequired
+        : command === 'update-start' ? !update?.available || update?.running || review?.running || repair
+        : command === 'update-rollback' ? !update?.rollbackAvailable || update?.running || review?.running || repair
+        : !refresh && (snapshot?.installed !== true || repair || update?.running || update?.recoveryRequired);
+      button.disabled = busy || blocked;
     }
-    for (const field of form.querySelectorAll('input, textarea, select')) field.disabled = busy || repair;
+    for (const field of form.querySelectorAll('input, textarea, select')) field.disabled = busy || repair || update?.running === true || update?.recoveryRequired === true;
     roles();
   }
 
@@ -513,7 +642,7 @@ export function initSuite() {
     if (busy || refreshing) return;
     refreshing = true;
     try {
-      const [value] = await Promise.all([request('/api/suite'), refreshCooperation(), refreshUpstreams()]);
+      const [value] = await Promise.all([request('/api/suite'), refreshCooperation(), refreshUpstreams(), refreshLocalMaintenance()]);
       render(value); if (announce) note(value.message || '状态已刷新。');
     }
     catch (error) { note(error.message, true); }
@@ -524,11 +653,25 @@ export function initSuite() {
     const button = event.target.closest('button[data-suite-action]');
     if (!button || button.disabled || busy) return;
     const command = button.dataset.suiteAction;
+    if (command === 'review-show') {
+      const details = mount.querySelector('#suite-maintenance-details'); details.open = true;
+      mount.querySelector('#suite-review-title').scrollIntoView({ behavior: 'smooth', block: 'start' }); return;
+    }
     if (command === 'refresh') { await refresh(true); return; }
     const model = modelPatch(fields());
     busy = true; disable(); note('正在处理，请稍候…');
     try {
-      if (command === 'upstreams-check') {
+      if (command.startsWith('review-')) {
+        if (command === 'review-run' && dirty) throw new Error('请先保存模型与组件设置，再使用保存的 API 分析变更。');
+        const route = command === 'review-run' ? 'run' : command === 'review-toggle' ? 'settings' : 'ack';
+        const body = command === 'review-toggle' ? { enabled: !review?.enabled } : command === 'review-ack' ? { reportId: review?.report?.id } : {};
+        const value = await request(`/api/suite/upstreams/review/${route}`, body);
+        renderReview(value); note(upstreamReviewDescription(value), ['failed', 'interrupted'].includes(value.attemptStatus));
+      } else if (command === 'update-start' || command === 'update-rollback') {
+        if (dirty) throw new Error('请先保存或还原表单中的修改，再更新组件。');
+        const value = await request(command === 'update-start' ? '/api/suite/upstreams/update' : '/api/suite/upstreams/rollback', {});
+        renderUpdate(value); note(localUpdateDescription(value), ['failed', 'conflict', 'interrupted'].includes(value.status));
+      } else if (command === 'upstreams-check') {
         const value = await request('/api/suite/upstreams/check', {});
         renderUpstreams(value); note(upstreamDescription(value), value.lastAttemptStatus === 'failed' || !value.available);
       } else if (command === 'models') {
@@ -591,6 +734,7 @@ export function initSuite() {
   void refresh(true);
   const timer = setInterval(() => {
     if (!document.hidden && !document.getElementById('panel-suite')?.hidden) void refresh();
+    else if (!document.hidden) void refreshLocalMaintenance();
   }, 10000);
   window.addEventListener('pagehide', () => clearInterval(timer), { once: true });
 }

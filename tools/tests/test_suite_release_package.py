@@ -28,6 +28,9 @@ def fixture_files() -> dict[str, bytes]:
     files["SHA256SUMS.txt"] = "".join(
         f"{hashlib.sha256(content).hexdigest()}  {name}\n" for name, content in sorted(files.items())
     ).encode()
+    files["RELEASE-GIT-INDEX.json"] = json.dumps({"schemaVersion": 1, "commit": COMMIT, "files": {
+        name: {"mode": "100644", "blob": hashlib.sha1(b"blob " + str(len(content)).encode() + b"\0" + content).hexdigest()}
+        for name, content in files.items()}}).encode()
     files["RELEASE-MANIFEST.json"] = json.dumps({
         "commit": COMMIT, "version": VERSION, "sourceMode": "Vendor", "target": "Windows x64",
     }).encode()
@@ -50,7 +53,7 @@ class PackageIntegrityTests(unittest.TestCase):
 
     def test_complete_source_installer_verifies_without_git(self):
         files = fixture_files()
-        self.assertEqual(self.verify(files), len(files) - 3)
+        self.assertEqual(self.verify(files), len(files) - 4)
 
     def test_corrupted_source_rejected(self):
         files = fixture_files()
@@ -87,6 +90,37 @@ class PackageIntegrityTests(unittest.TestCase):
                 files["RELEASE-MANIFEST.json"] = json.dumps(manifest).encode()
                 with self.assertRaisesRegex(ValueError, "selected commit/version"):
                     self.verify(files)
+
+    def test_mode_index_must_bind_all_packaged_blobs_to_the_commit(self):
+        for change in ("blob", "mode", "commit", "missing"):
+            files = fixture_files()
+            index = json.loads(files["RELEASE-GIT-INDEX.json"])
+            if change == "commit":
+                index["commit"] = "b" * 40
+            elif change == "missing":
+                del index["files"]["Install-QPetSuite.cmd"]
+            else:
+                index["files"]["Install-QPetSuite.cmd"][change] = "b" * 40 if change == "blob" else "160000"
+            files["RELEASE-GIT-INDEX.json"] = json.dumps(index).encode()
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Git index"):
+                self.verify(files)
+
+    def test_mode_index_rejects_escaping_and_traversed_source_links(self):
+        for target, nested in ((b"../../../outside", False), (b"/outside", False),
+                               (b"../../tools/Install-QPetSuite.ps1", True)):
+            files = fixture_files()
+            name = "vendor/astrbot/source.txt"
+            files[name] = target
+            if nested:
+                files[name + "/child"] = b"unsafe nested entry"
+            public = {key: value for key, value in files.items() if key not in PACKAGE.GENERATED and key != "SHA256SUMS.txt"}
+            files["SHA256SUMS.txt"] = "".join(hashlib.sha256(content).hexdigest() + "  " + key + "\n" for key, content in sorted(public.items())).encode()
+            public["SHA256SUMS.txt"] = files["SHA256SUMS.txt"]
+            files["RELEASE-GIT-INDEX.json"] = json.dumps({"schemaVersion": 1, "commit": COMMIT, "files": {
+                key: {"mode": "120000" if key == name else "100644", "blob": hashlib.sha1(b"blob " + str(len(value)).encode() + b"\0" + value).hexdigest()}
+                for key, value in public.items()}}).encode()
+            with self.subTest(target=target, nested=nested), self.assertRaisesRegex(ValueError, "link"):
+                self.verify(files)
 
 
 @unittest.skipUnless(POWERSHELL and shutil.which("git"), "Requires PowerShell and Git")

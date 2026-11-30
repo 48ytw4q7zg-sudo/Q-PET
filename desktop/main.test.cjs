@@ -283,10 +283,29 @@ test('settings minimize to the same tray and ordinary settings close leaves the 
   assert.equal(runtime.windows[2].isVisible(),true);
 });
 
+test('maintenance notice opens the fixed suite section only for the authorized desktop frame',async()=>{
+  const runtime=await launch();
+  runtime.send('qpet:maintenance',undefined,{sender:{}});await settle();
+  assert.equal(runtime.windows.length,1);
+  runtime.send('qpet:maintenance','https://outside.invalid/');await settle();
+  assert.equal(runtime.windows[1].webContents.getURL(),'http://127.0.0.1:31337/#suite');
+  runtime.send('qpet:settings');await settle();
+  assert.equal(runtime.windows[1].webContents.getURL(),'http://127.0.0.1:31337/#social');
+});
+
 test('quitting flushes the latest size and stops native cursor polling',async()=>{
   const runtime=await launch();runtime.send('qpet:size-level',137);
   assert.equal(runtime.saved(),null);assert.ok([...runtime.timers].some(timer=>timer.repeat));
   runtime.send('qpet:quit',undefined,{sender:{}});assert.equal(runtime.app.quitCount,0);
   runtime.send('qpet:quit');assert.equal(runtime.app.quitCount,1);assert.equal(runtime.saved().sizeLevel,137);
   assert.equal(runtime.timers.size,0);assert.ok(runtime.writes.some(file=>file.endsWith('.tmp')));
+});
+
+test('a same-installation update exit uses app.quit and flushes pending private window state',async()=>{
+  const runtime=await launch();runtime.send('qpet:size-level',143);
+  assert.equal(runtime.saved(),null);
+  runtime.app.emit('second-instance',{},['electron','desktop','--qpet-update-exit']);
+  assert.equal(runtime.app.quitCount,1);
+  assert.equal(runtime.saved().sizeLevel,143);
+  assert.equal(runtime.timers.size,0);
 });

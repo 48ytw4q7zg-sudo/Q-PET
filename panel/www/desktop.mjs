@@ -15,6 +15,7 @@ const state = {
   voiceToken: 0,
   pollTimer: null,
   bubbleTimer: null,
+  maintenanceTimer: null,
   inFlight: false,
 };
 
@@ -162,6 +163,20 @@ async function pollBubble() {
     console.warn('bubble poll failed', e);
   }
 }
+
+async function pollMaintenance() {
+  try {
+    const response = await fetch('/api/suite/upstreams/review', { cache: 'no-store' });
+    if (!response.ok) return;
+    const review = await response.json();
+    $('maintenanceNotice').hidden = review.unread !== true;
+  } catch { /* Keep the last notice until a successful status refresh. */ }
+}
+$('maintenanceNotice').addEventListener('click', () => {
+  if (typeof hostApi().openMaintenance === 'function') hostApi().openMaintenance();
+  else if (typeof hostApi().openSettings === 'function') hostApi().openSettings();
+  else window.open('/#suite', '_blank', 'noopener');
+});
 
 // ---------- talk ----------
 async function sendText(text) {
@@ -371,11 +386,12 @@ document.addEventListener('keydown', (e) => {
 });
 document.addEventListener('visibilitychange', () => {
   schedule();
-  if (document.visibilityState === 'visible') { pollState(); pollBubble(); }
+  if (document.visibilityState === 'visible') { pollState(); pollBubble(); pollMaintenance(); }
 });
 window.addEventListener('beforeunload', () => {
   clearTimeout(state.pollTimer);
   clearInterval(state.bubbleTimer);
+  clearInterval(state.maintenanceTimer);
   taskCards.dispose();
   try { stage.dispose(); } catch (e) { console.warn(e); }
 });
@@ -385,5 +401,7 @@ setVoice('idle', '录音');
 hostApi().onWindowState?.(hostState);hostApi().getWindowState?.().then(hostState);
 pollState();
 pollBubble();
+pollMaintenance();
 schedule();
 state.bubbleTimer = setInterval(pollBubble, 8000);
+state.maintenanceTimer = setInterval(pollMaintenance, 60000);

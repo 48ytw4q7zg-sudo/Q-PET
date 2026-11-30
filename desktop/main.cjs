@@ -20,7 +20,9 @@ let win,tray,settingsWindow,allowed='',settingsOrigin='',restoreFromTray=()=>{};
 const single=app.requestSingleInstanceLock();
 if(!single)app.quit();
 else{
-  app.on('second-instance',()=>restoreFromTray());
+  // The verified local updater requests a graceful exit before copying data.
+  // app.quit runs before-quit and flushes the saved window state.
+  app.on('second-instance',(_event,argv)=>argv?.includes('--qpet-update-exit')?app.quit():restoreFromTray());
   app.whenReady().then(start).catch(()=>{
     const message='本机服务无法启动，请重新运行 Q-PET 安装脚本并检查 .NET 运行时。';
     fs.writeFileSync(path.join(local,'desktop-status.json'),JSON.stringify({pid:process.pid,modelReady:false,error:message,at:new Date().toISOString()}));
@@ -105,8 +107,8 @@ async function start(){
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   win.webContents.on('will-navigate',(e,to)=>{if(to!==new URL('/desktop',allowed).href)e.preventDefault();});
   const originOk=e=>!win.isDestroyed()&&e.sender===win.webContents&&e.senderFrame?.url===new URL('/desktop',allowed).href;
-  async function showSettings(){
-    const target=new URL('/#social',await openPanel()).href;
+  async function showSettings(section='social'){
+    const target=new URL(section==='suite'?'/#suite':'/#social',await openPanel()).href;
     settingsOrigin=new URL(target).origin;
     if(!settingsWindow||settingsWindow.isDestroyed()){
       settingsWindow=new BrowserWindow({width:820,height:740,title:'Q-PET 设置',icon,show:false,
@@ -129,6 +131,7 @@ async function start(){
     settingsWindow.show();settingsWindow.focus();
   }
   ipcMain.on('qpet:settings',e=>{if(originOk(e))void showSettings().catch(()=>{});});
+  ipcMain.on('qpet:maintenance',e=>{if(originOk(e))void showSettings('suite').catch(()=>{});});
   const stamp=path.join(local,'desktop-status.json');
   ipcMain.on('qpet:ready',(e,s)=>{if(originOk(e)&&['sprite','live2d','loading'].includes(s?.renderer)){
     fs.writeFileSync(stamp,JSON.stringify({pid:process.pid,renderer:s.renderer,modelReady:s.modelReady===true,at:new Date().toISOString()}));}});
