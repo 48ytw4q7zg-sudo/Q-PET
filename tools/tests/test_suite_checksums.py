@@ -18,22 +18,40 @@ SPEC.loader.exec_module(MODULE)
 
 class ChecksumTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git"), "Requires Git checkout conversion")
-    def test_nested_vendor_attributes_preserve_release_bytes_on_windows_checkout(self):
-        attributes = SOURCE.parents[1] / "vendor/maibot/src/A_memorix/.gitattributes"
+    def test_vendor_attributes_preserve_release_bytes_on_windows_and_linux_checkout(self):
+        repository = SOURCE.parents[1]
+        attribute_paths = (".gitattributes", "vendor/llbot-core/.gitattributes", "vendor/llbot-ntqq/.gitattributes",
+                           "vendor/maibot/.gitattributes", "vendor/maibot/src/A_memorix/.gitattributes")
+        files = {
+            "vendor/llbot-core/docker/build.bat": b"@echo off\necho fixture\n",
+            "vendor/llbot-core/docker/test-build-amd64.ps1": b"Write-Output 'fixture'\n",
+            "vendor/llbot-core/script/npm-publish-dist.bat": b"@echo off\necho fixture\n",
+            "vendor/maibot/pet-clients/android/gradlew.bat": b"@echo off\necho fixture\n",
+            "vendor/maibot/pet-clients/desktop/start.cmd": b"@echo off\necho fixture\n",
+            "vendor/maibot/src/A_memorix/fixture.py": b"first_line = 1\nsecond_line = 2\n",
+            "vendor/maibot/src/A_memorix/original-crlf.txt": b"original\r\nsource\r\n",
+        }
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            nested = root / "vendor/maibot/src/A_memorix"
-            nested.mkdir(parents=True)
-            (root / ".gitattributes").write_bytes(b"* -text\n")
-            shutil.copyfile(attributes, nested / ".gitattributes")
-            source = nested / "fixture.py"
-            source.write_bytes(b"first_line = 1\nsecond_line = 2\n")
-            expected = MODULE.digest(source)
+            for name in attribute_paths:
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(repository / name, target)
+            for name, payload in files.items():
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(payload)
             subprocess.run(["git", "init", "--quiet", str(root)], check=True)
             subprocess.run(["git", "-C", str(root), "-c", "core.autocrlf=false", "add", "."], check=True)
-            source.unlink()
-            subprocess.run(["git", "-C", str(root), "-c", "core.autocrlf=true", "checkout", "--", "vendor/maibot/src/A_memorix/fixture.py"], check=True)
-            self.assertEqual(MODULE.digest(source), expected)
+            for autocrlf in ("false", "true"):
+                for name in files:
+                    (root / name).unlink()
+                subprocess.run(["git", "-C", str(root), "-c", "core.autocrlf=" + autocrlf,
+                                "checkout", "--", *files], check=True)
+                for name, payload in files.items():
+                    with self.subTest(autocrlf=autocrlf, path=name):
+                        self.assertEqual((root / name).read_bytes(), payload)
+                        self.assertEqual(MODULE.digest(root / name), hashlib.sha256(payload).hexdigest())
 
     def test_symlink_and_windows_placeholder_have_the_same_digest(self):
         with tempfile.TemporaryDirectory() as temporary:

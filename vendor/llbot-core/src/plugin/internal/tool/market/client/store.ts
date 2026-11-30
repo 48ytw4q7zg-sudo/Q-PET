@@ -8,6 +8,7 @@ export type UpdateInfo = PluginUpdateInfo
 export type PackageProgress = PluginPackageProgress
 
 interface CatalogItem extends Omit<PluginCatalogItem, 'iconUrl' | 'screenshots' | 'load'> {
+  github?: unknown
   icon?: string
   screenshots?: readonly CatalogScreenshot[]
 }
@@ -102,7 +103,7 @@ export class MarketStore {
       this.catalog = items.map(item => ({
         name: item.name, title: item.title, version: item.version, description: item.description,
         category: item.category, author: item.author, repository: item.repository, builtin: item.builtin,
-        iconUrl: imageUrl(item, item.icon), screenshots: previewImages(item),
+        iconUrl: item.github ? undefined : imageUrl(item, item.icon), screenshots: item.github ? [] : previewImages(item),
       }))
     } catch (error) {
       if (request === this.catalogRequest) {

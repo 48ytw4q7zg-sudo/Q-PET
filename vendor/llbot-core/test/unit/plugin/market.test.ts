@@ -4,6 +4,7 @@ import { open, stat } from 'node:fs/promises'
 import { createServer, Server } from 'node:http'
 import { AddressInfo } from 'node:net'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
 import { crc32, createGzip, deflateRawSync, gzipSync } from 'node:zlib'
 import { Context, Fiber } from 'cordis'
@@ -15,6 +16,8 @@ import PluginService from '@/plugin/host'
 import { createMarketRoutes, Market, MarketError } from '@/plugin/internal/tool/market/index'
 import { readLocalPackage as readArchive } from '@/plugin/internal/tool/market/archive'
 import { Catalog } from '@/plugin/internal/tool/market/catalog'
+import { GitHubPackages } from '@/plugin/internal/tool/market/github'
+import type { GitHubSource } from '@/plugin/internal/tool/market/github-source'
 import {
   matches, PackageVersion, Packument, parseSpec, pickVersion, Registries, Registry, verify,
 } from '@/plugin/internal/tool/market/registry'
@@ -306,6 +309,7 @@ describe('local plugin archives', () => {
     [{ dependencies: { a: 12 } }, /dependencies/],
     [{ dependencies: { '../escape': '*' } }, /dependencies/],
     [{ bundleDependencies: ['../escape'] }, /bundleDependencies/],
+    [{ peerDependenciesMeta: { a: { optional: 'true' } } }, /peerDependenciesMeta/],
   ])('validates the local manifest before installing (%j)', async (manifest, error) => {
     await expect(readLocalPackage(zip(localFiles(manifest as Record<string, unknown>)), 'p.zip')).rejects.toThrow(error as RegExp)
   })
@@ -475,6 +479,7 @@ interface Publish {
   dependencies?: Record<string, string>
   optionalDependencies?: Record<string, string>
   peerDependencies?: Record<string, string>
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>
   os?: string[]
   plugin?: boolean
   llbot?: unknown
@@ -499,7 +504,7 @@ const CATALOG = '@luckylillia-dev/market'
 async function startRegistry() {
   const documents = new Map<string, Packument>()
   const tarballs = new Map<string, Buffer>()
-  const entries = new Map<string, { name: string; title: string; description: string; author: { name: string; url?: string }; repository: string; category?: PluginCategory }>()
+  const entries = new Map<string, { name: string; title: string; description: string; author: { name: string; url?: string }; repository: string; category?: PluginCategory; github?: GitHubSource }>()
   const versions = new Map<string, string>()
   let catalogVersion = 0
   let catalogFailure = 0
@@ -552,6 +557,7 @@ async function startRegistry() {
       ...options.dependencies ? { dependencies: options.dependencies } : {},
       ...options.optionalDependencies ? { optionalDependencies: options.optionalDependencies } : {},
       ...options.peerDependencies ? { peerDependencies: options.peerDependencies } : {},
+      ...options.peerDependenciesMeta ? { peerDependenciesMeta: options.peerDependenciesMeta } : {},
       ...options.os ? { os: options.os } : {},
     }
     const files = { 'package.json': JSON.stringify(manifest), ...options.files }
@@ -591,6 +597,11 @@ async function startRegistry() {
 
   return {
     url, publish, requests,
+    github: (name: string, version: string, github: GitHubSource) => {
+      entries.set(name, { name, title: name, description: 'GitHub plugin', author: { name: 'Alice' }, repository: `https://github.com/example/${name.split('/').pop()}`, github })
+      versions.set(name, version)
+      publishCatalog()
+    },
     pin: (name: string, version: string) => { versions.set(name, version); publishCatalog() },
     unlist: (name: string) => { entries.delete(name); versions.delete(name); publishCatalog() },
     failCatalog: (status = 503) => { catalogFailure = status },
@@ -666,6 +677,133 @@ describe('the market', () => {
   const tarballRequests = () => registry.requests.filter(url => url.pathname.endsWith('.tgz') && !decodeURIComponent(url.pathname).startsWith(`/${CATALOG}/-/`))
   const catalogRequests = () => requestsFor(CATALOG).filter(url => decodeURIComponent(url.pathname) === `/${CATALOG}`)
   const installedVersion = (name: string) => JSON.parse(readFileSync(path.join(pluginRoot, name, 'package.json'), 'utf8')).version
+  const githubPackage = (name = PLUGIN, version = '2.0.0', fields: Record<string, unknown> = {}) => npmArchive([
+    { name: 'package.json', content: JSON.stringify({ name, version, type: 'module', main: 'index.js', llbot: {}, ...fields }) },
+    { name: 'index.js', content: "export function apply() { globalThis.__marketTest.push('github') }" },
+  ])
+  const useGitHub = (data: Buffer, version = '2.0.0', name = PLUGIN) => {
+    registry.github(name, version, { tag: `v${version}`, asset: 'plugin.tgz', integrity: `sha512-${createHash('sha512').update(data).digest('base64')}` })
+    const download = vi.fn(async () => new Response(data as unknown as BodyInit))
+    const npm = new Registry(registry.url)
+    market = new Market(ctx, npm, pluginRoot, new Catalog(npm), new GitHubPackages([], download))
+    return download
+  }
+
+  it('installs the catalog GitHub version when npm only has an older version, resolving npm dependencies', async () => {
+    const download = useGitHub(githubPackage(PLUGIN, '2.0.0', { dependencies: { a: '^1.0.0' } }))
+    const result = await market.install(PLUGIN)
+    expect(result.version).toBe('2.0.0')
+    expect(installedVersion(PLUGIN)).toBe('2.0.0')
+    expect(versionAt('node_modules', 'a')).toBe('1.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps npm first when the exact version and tarball exist', async () => {
+    const download = useGitHub(githubPackage(PLUGIN, '1.0.0'), '1.0.0')
+    expect((await market.install(PLUGIN)).version).toBe('1.0.0')
+    expect(download).not.toHaveBeenCalled()
+  })
+
+  it('falls back for npm package 404 and unavailable npm tarballs', async () => {
+    const download = useGitHub(githubPackage(PLUGIN, '1.0.0'), '1.0.0')
+    registry.failPackage(`${PLUGIN}/-/${PLUGIN}-1.0.0.tgz`, 503)
+    expect((await market.install(PLUGIN)).version).toBe('1.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
+    const second = 'luckylillia-plugin-github-only'
+    const next = useGitHub(githubPackage(second), '2.0.0', second)
+    expect((await market.install(second)).version).toBe('2.0.0')
+    expect(next).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks GitHub updates from the catalog without downloading a plugin archive or fetching its npm metadata', async () => {
+    await market.install(PLUGIN)
+    const download = useGitHub(githubPackage())
+    registry.failPackage(PLUGIN, 404)
+    const npmRequests = requestsFor(PLUGIN).length
+    expect((await market.updates())[PLUGIN]).toMatchObject({ update: '2.0.0' })
+    expect(download).not.toHaveBeenCalled()
+    expect(requestsFor(PLUGIN)).toHaveLength(npmRequests)
+    const checks = download.mock.calls.length
+    const later = Date.now() + 120_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later)
+    try {
+      expect((await market.updates())[PLUGIN]).toMatchObject({ update: '2.0.0' })
+      expect(download).toHaveBeenCalledTimes(checks)
+    } finally { clock.mockRestore() }
+    await market.update(PLUGIN, '2.0.0', '1.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(installedVersion(PLUGIN)).toBe('2.0.0')
+    const calls = download.mock.calls.length
+    expect((await market.updates())[PLUGIN]).toEqual({ latest: '2.0.0' })
+    expect(download).toHaveBeenCalledTimes(calls)
+  })
+
+  it('defers GitHub dependency downloads until an npm plugin update is installed', async () => {
+    await market.install(PLUGIN)
+    const dependency = 'luckylillia-plugin-gh-dependency'
+    const download = useGitHub(githubPackage(dependency), '2.0.0', dependency)
+    registry.publish(PLUGIN, '2.0.0', { plugin: true, llbot: { dependencies: { [dependency]: '^2.0.0' } }, files: { 'index.js': 'export function apply() {}' } })
+    expect((await market.updates())[PLUGIN]).toMatchObject({ update: '2.0.0' })
+    expect(download).not.toHaveBeenCalled()
+    expect(requestsFor(dependency)).toEqual([])
+    await market.update(PLUGIN, '2.0.0', '1.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(installedVersion(dependency)).toBe('2.0.0')
+  })
+
+  it('still validates a GitHub update before replacing files when only its catalog version was checked', async () => {
+    await market.install(PLUGIN)
+    useGitHub(githubPackage(PLUGIN, '2.0.0', { peerDependencies: { '@luckylillia-dev/plugin-sdk': '^999.0.0' } }))
+    expect((await market.updates())[PLUGIN]).toMatchObject({ update: '2.0.0' })
+    await expect(market.update(PLUGIN, '2.0.0', '1.0.0')).rejects.toMatchObject({ status: 409 })
+    expect(installedVersion(PLUGIN)).toBe('1.0.0')
+  })
+
+  it('rejects GitHub hash and identity mismatches without replacing the installed plugin', async () => {
+    await market.install(PLUGIN)
+    const download = useGitHub(githubPackage())
+    download.mockResolvedValue(new Response('tampered'))
+    await expect(market.update(PLUGIN, '2.0.0', '1.0.0')).rejects.toThrow(/integrity|sha512/)
+    expect(installedVersion(PLUGIN)).toBe('1.0.0')
+    useGitHub(githubPackage('wrong-package'))
+    await expect(market.update(PLUGIN, '2.0.0', '1.0.0')).rejects.toThrow(/包名或版本/)
+    expect(installedVersion(PLUGIN)).toBe('1.0.0')
+  })
+
+  it('resolves GitHub-only plugin dependencies through the same source logic', async () => {
+    const dependency = 'luckylillia-plugin-gh-dependency'
+    const archive = githubPackage(dependency)
+    const download = useGitHub(archive, '2.0.0', dependency)
+    registry.publish(PLUGIN, '2.0.0', { plugin: true, llbot: { dependencies: { [dependency]: '^2.0.0' } }, files: { 'index.js': 'export function apply() {}' } })
+    await market.install(PLUGIN)
+    expect(installedVersion(dependency)).toBe('2.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it('tries path-prefixed mirrors in order, then GitHub direct, with no authorization headers', async () => {
+    const archive = githubPackage()
+    useGitHub(archive)
+    const npm = new Registry(registry.url)
+    const fetch = vi.fn(async (url: string) => url.startsWith('https://github.com/')
+      ? new Response(archive as unknown as BodyInit) : new Response(null, { status: 503 }))
+    market = new Market(ctx, npm, pluginRoot, new Catalog(npm), new GitHubPackages(['https://mirror.example/github/', 'https://second.example/'], fetch))
+    await market.install(PLUGIN)
+    const official = `https://github.com/example/${PLUGIN}/releases/download/v2.0.0/plugin.tgz`
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['https://mirror.example/github/' + official, 'https://second.example/' + official, official])
+    for (const call of fetch.mock.calls) expect((call as unknown as [string, RequestInit])[1].headers).toEqual({ Accept: 'application/octet-stream' })
+  })
+
+  it('does not fall back to a different publication on npm integrity failure or permission denial', async () => {
+    const download = useGitHub(githubPackage())
+    registry.failPackage(PLUGIN, 403)
+    await expect(market.install(PLUGIN)).rejects.toThrow('403')
+    expect(download).not.toHaveBeenCalled()
+    registry.failPackage(PLUGIN, 0)
+    registry.publish(PLUGIN, '2.0.0', { plugin: true, corrupt: true, files: { 'index.js': 'export function apply() {}' } })
+    const second = useGitHub(githubPackage())
+    await expect(market.install(PLUGIN)).rejects.toThrow('sha512')
+    expect(second).not.toHaveBeenCalled()
+  })
   const installLocal = (data: Buffer, filename: string) => market.installLocal(saveLocalArchive(data), filename)
   const BUILTIN = '@luckylillia-dev/plugin-example'
   const setupBuiltin = async () => {
@@ -1134,6 +1272,51 @@ describe('the market', () => {
     expect(existsSync(dir('node_modules/cordis'))).toBe(false)
     expect(requestsFor(PLUGIN)).toEqual([])
     expect(catalogRequests()).toEqual([])
+  })
+
+  it.each(['npm', 'github', 'local'])('loads transitive required peers installed from %s without downloading optional or host peers', async source => {
+    registry.publish('peer-provider', '1.0.0', { files: { 'index.js': "export default 'peer-loaded'" } })
+    registry.publish('peer-consumer', '1.0.0', {
+      peerDependencies: { 'peer-provider': '^1.0.0', 'optional-peer': '*', cordis: '*' },
+      peerDependenciesMeta: { 'optional-peer': { optional: true } },
+      files: { 'index.js': "export { default } from 'peer-provider'" },
+    })
+    const manifest = { name: PLUGIN, dependencies: { 'peer-consumer': '^1.0.0' } }
+    if (source === 'github') {
+      useGitHub(githubPackage(PLUGIN, '2.0.0', manifest))
+      await market.install(PLUGIN)
+    } else if (source === 'local') {
+      await installLocal(npmArchive(localFiles(manifest)), 'p.tgz')
+    } else {
+      registry.publish(PLUGIN, '2.0.0', { plugin: true, dependencies: manifest.dependencies, files: { 'index.js': 'export function apply() {}' } })
+      await market.install(PLUGIN)
+    }
+    const loaded = await import(pathToFileURL(dir('node_modules/peer-consumer/index.js')).href)
+    expect(loaded.default).toBe('peer-loaded')
+    expect(versionAt('node_modules/peer-provider')).toBe('1.0.0')
+    expect(requestsFor('optional-peer')).toEqual([])
+    expect(requestsFor('cordis')).toEqual([])
+  })
+
+  it('resolves required peers with bundleDependencies true and reuses the root for a peer cycle', async () => {
+    registry.publish('peer-library', '1.0.0', {
+      peerDependencies: { [PLUGIN]: '^1.0.0' },
+      files: { 'index.js': 'export default 42' },
+    })
+    const outcome = await installLocal(npmArchive(localFiles({
+      name: PLUGIN, bundleDependencies: true, peerDependencies: { 'peer-library': '^1.0.0' },
+    })), 'p.tgz')
+    expect(outcome.packages).toBe(2)
+    expect(versionAt('node_modules/peer-library')).toBe('1.0.0')
+    expect(existsSync(dir('node_modules', PLUGIN))).toBe(false)
+  })
+
+  it('fails before replacing an installed plugin when a required peer is unavailable', async () => {
+    await market.install(PLUGIN)
+    await expect(installLocal(npmArchive(localFiles({
+      name: PLUGIN, version: '2.0.0', peerDependencies: { 'missing-peer': '^1.0.0' },
+    })), 'p.tgz')).rejects.toThrow()
+    expect(versionAt()).toBe('1.0.0')
   })
 
   it('preserves bundled npm dependencies in local archives without downloading them', async () => {

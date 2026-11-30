@@ -14,3 +14,6 @@ Dockerfile* text eol=lf
 # Preserve the canonical bundle bytes on every platform.
 /src/native/production/** -text
 /src/native/development/** -text
+
+# Q-PET records and verifies the original Git blob bytes on every platform.
+* -text

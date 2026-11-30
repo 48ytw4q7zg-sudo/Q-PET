@@ -6,10 +6,12 @@ import { isExactVersion, isPackageName, RegistryError, type PackageVersion, type
 import { previousPackageName } from '../../../host/renamed'
 import { readTar } from './tar'
 import { isImageSource, isScreenshot, type CatalogScreenshot } from './images'
+import { isGitHubSource, type GitHubSource } from './github-source'
 
 export const MARKET_PACKAGE = '@luckylillia-dev/market'
 
 export interface CatalogEntry {
+  github?: GitHubSource
   name: string
   /** Registration category; older catalogs may omit it. */
   category?: PluginCategory
@@ -93,7 +95,8 @@ function parseCatalog(plugins: unknown): CatalogSnapshot {
   if (!Array.isArray(plugins) || plugins.length > MAX_PLUGINS) fail('plugins.json 必须是大小合理的插件数组')
   const entries = new Map<string, CatalogEntry>()
   for (const plugin of plugins) {
-    if (!object(plugin) || !only(plugin, ['name', 'version', 'category', 'title', 'description', 'author', 'repository', 'icon', 'screenshots', 'examples'])) fail('插件条目包含无效字段')
+    if (!object(plugin) || !only(plugin, ['name', 'version', 'category', 'title', 'description', 'author', 'repository', 'icon', 'screenshots', 'examples', 'github'])) fail('插件条目包含无效字段')
+    if (Object.hasOwn(plugin, 'github') && !isGitHubSource(plugin.github)) fail('插件 GitHub 来源必须包含有效的 tag、压缩包文件名和 SHA-512 integrity')
     if (!isPackageName(plugin.name)) fail('插件条目的 npm 包名无效')
     const name = plugin.name
     if (entries.has(name)) fail(`插件重复登记：${name}`)
@@ -122,6 +125,7 @@ function parseCatalog(plugins: unknown): CatalogSnapshot {
       ...(plugin.icon ? { icon: plugin.icon as string } : {}),
       ...(screenshots?.length ? { screenshots: Object.freeze(screenshots.map(item => typeof item === 'string' ? item : Object.freeze({ ...item }))) } : {}),
       version,
+      ...(plugin.github ? { github: Object.freeze({ ...plugin.github as GitHubSource }) } : {}),
     }))
   }
   return entries

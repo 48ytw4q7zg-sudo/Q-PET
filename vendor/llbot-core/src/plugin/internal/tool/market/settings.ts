@@ -2,11 +2,13 @@ import Schema from 'schemastery'
 import type { BuiltinConfig } from '../../../host'
 import { MARKET_PACKAGE } from './catalog'
 import { isPackageName } from './registry'
+import { DEFAULT_GITHUB_MIRRORS, isGitHubMirror } from './github-source'
 
 export interface MarketSettings {
   registry: string
   mirrors: string[]
   catalog: string
+  githubMirrors?: string[]
 }
 
 export const MarketSchema: Schema<MarketSettings> = Schema.object({
@@ -19,6 +21,8 @@ export const MarketSchema: Schema<MarketSettings> = Schema.object({
   ]).description('镜像源：下载插件和依赖时按顺序先用它们，哪个有需要的版本就用哪个，都没有再用主源'),
   catalog: Schema.string().default(MARKET_PACKAGE)
     .description('提供插件列表和已审核版本的 npm 目录包，不清楚时保持默认即可'),
+  githubMirrors: Schema.array(Schema.string().role('link')).default(DEFAULT_GITHUB_MIRRORS)
+    .description('GitHub 下载镜像前缀，按顺序尝试，最后直连 GitHub。支持 /github/ 等路径；留空仅直连'),
 })
 
 /** Every registry to use: the main one first, then the mirrors (Registries orders them per lookup) */
@@ -51,7 +55,10 @@ export const marketSettings: BuiltinConfig<MarketSettings> = {
         mirrors.push(mirror as string)
       }
     }
-    return { registry, mirrors, catalog: value.catalog?.trim() } as MarketSettings
+    const githubMirrors = Array.isArray(value.githubMirrors)
+      ? [...new Set(value.githubMirrors.map(raw => typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') + '/' : raw).filter(raw => raw !== '/'))]
+      : undefined
+    return { registry, mirrors, catalog: value.catalog?.trim(), ...(githubMirrors === undefined ? {} : { githubMirrors }) } as MarketSettings
   },
   check(value) {
     const issues: { path: string[]; message: string }[] = []
@@ -60,6 +67,9 @@ export const marketSettings: BuiltinConfig<MarketSettings> = {
       if (!isWebUrl(mirror)) issues.push({ path: ['mirrors', String(index)], message: '要填 http:// 或 https:// 开头的有效地址' })
     }
     if (!isPackageName(value.catalog)) issues.push({ path: ['catalog'], message: '要填有效的 npm 包名，不能包含版本、URL 或文件路径' })
+    for (const [index, mirror] of (value.githubMirrors ?? []).entries()) {
+      if (!isGitHubMirror(mirror)) issues.push({ path: ['githubMirrors', String(index)], message: '要填不含凭据、查询参数和片段的 HTTPS 镜像前缀，可包含路径' })
+    }
     return issues
   },
 }

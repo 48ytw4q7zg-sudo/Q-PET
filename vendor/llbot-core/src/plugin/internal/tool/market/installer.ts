@@ -22,7 +22,7 @@ const DOWNLOADS = 8
 const PACKAGE_NAME = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/
 
 /** Registry packages are downloaded; local packages already have a validated directory on disk. */
-export type PackageSource = { manifest: PackageVersion; directory?: undefined } | LocalPackage
+export type PackageSource = { manifest: PackageVersion; directory?: undefined; tarball?: Buffer } | LocalPackage
 
 export interface InstallProgress {
   phase: 'planning' | 'downloading' | 'installing'
@@ -118,7 +118,7 @@ export class Installer {
           if (totalNodes > 1) emitDownload(`下载并解压依赖 ${completed}/${totalNodes}`)
           return
         }
-        const tarball = await this.registry.tarball(node.source.manifest, undefined, (loaded, total) => {
+        const tarball = node.source.tarball ?? await this.registry.tarball(node.source.manifest, undefined, (loaded, total) => {
           if (totalNodes === 1) {
             if (total && total > 0) {
               const ratio = Math.min(1, loaded / total)
@@ -318,12 +318,18 @@ function busy(error: unknown, name: string): Error {
 function dependenciesOf(manifest: PackageManifest): { alias: string; spec: string; optional: boolean }[] {
   // Bundled ones come inside the tarball; `true` bundles them all
   const bundle = manifest.bundleDependencies ?? manifest.bundledDependencies
-  if (bundle === true) return []
-  const bundled = new Set(Array.isArray(bundle) ? bundle : [])
+  const bundled = new Set(bundle === true
+    ? [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.optionalDependencies ?? {})]
+    : Array.isArray(bundle) ? bundle : [])
   const deps = new Map<string, { alias: string; spec: string; optional: boolean }>()
   // These belong to the host's plugin list and are resolved by Market before installation. Even if an author
   // also lists one under npm dependencies, it must never become an unregistered copy in node_modules.
   const plugins = new Set(Object.keys((manifest.llbot as { dependencies?: Record<string, string> } | undefined)?.dependencies ?? {}))
+  // Required peers can be declared by any package in the tree. Optional peers are integrations, not
+  // optional downloads: leave them absent unless another dependency explicitly asks for them.
+  for (const [alias, spec] of Object.entries(manifest.peerDependencies ?? {})) {
+    if (manifest.peerDependenciesMeta?.[alias]?.optional !== true) deps.set(alias, { alias, spec, optional: false })
+  }
   for (const [alias, spec] of Object.entries(manifest.dependencies ?? {})) deps.set(alias, { alias, spec, optional: false })
   // npm lists an optional dependency in both; the optional entry wins
   for (const [alias, spec] of Object.entries(manifest.optionalDependencies ?? {})) deps.set(alias, { alias, spec, optional: true })
@@ -334,6 +340,7 @@ function lookup(node: Node, alias: string): Node | undefined {
   for (let current: Node | undefined = node; current; current = current.parent) {
     const found = current.children.get(alias)
     if (found) return found
+    if (current.alias === alias) return current
   }
 }
 

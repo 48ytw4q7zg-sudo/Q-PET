@@ -890,11 +890,24 @@ describe('reconnect and QR refresh after dropping offline', () => {
     expect(refreshed).toHaveBeenCalledTimes(1)
   })
 
+  it('reuses a fresh QR for ordinary reads but replaces it for an explicit refresh', async () => {
+    const fetch = stubQrFetch()
+    await expect(protocol.getLoginQrCode()).resolves.toMatchObject({ qrcodeUrl: 'qr-1' })
+    await expect(protocol.getLoginQrCode()).resolves.toMatchObject({ qrcodeUrl: 'qr-1' })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const first = protocol.getLoginQrCode(true)
+    const second = protocol.getLoginQrCode(true)
+    await expect(first).resolves.toMatchObject({ qrcodeUrl: 'qr-2' })
+    await expect(second).resolves.toMatchObject({ qrcodeUrl: 'qr-2' })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
   it('does not fetch a QR code while a login is completing', async () => {
     const fetch = stubQrFetch()
     client.setSession(createSession())
 
     await expect(protocol.getLoginQrCode()).rejects.toThrow('QR code unavailable')
+    await expect(protocol.getLoginQrCode(true)).rejects.toThrow('QR code unavailable')
     expect(fetch).not.toHaveBeenCalled()
   })
 

@@ -343,6 +343,7 @@ class TransactionTests(unittest.TestCase):
         (repo / "tools/file-checksums.py").write_bytes(checksum.read_bytes())
         (repo / "SHA256SUMS.txt").write_text("")
         (repo / ".gitignore").write_text("**/bin/\n")
+        (repo / ".gitattributes").write_text("* -text\n")
         git(repo, "add", "--", ".")
         git(repo, "-c", "user.name=fixture", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "baseline")
         base = git(repo, "rev-parse", "HEAD").stdout.decode().strip()
@@ -357,6 +358,7 @@ class TransactionTests(unittest.TestCase):
             # Windows normally ignores the filesystem executable bit. The
             # imported Git tree still has to retain upstream file modes.
             git(repo, "config", "core.filemode", "false")
+            git(repo, "config", "core.symlinks", "false")
             before = git(repo, "rev-parse", "HEAD").stdout
             old = tree(**{"file.txt": "baseline\n"})
             incoming = {**old, **tree(**{"upstream.txt": "new\n", "bin/source-helper.mjs": "tracked upstream code\n"}),
@@ -390,6 +392,25 @@ class TransactionTests(unittest.TestCase):
             self.assertFalse((root / "candidate").exists())
             self.assertEqual(git(repo, "status", "--porcelain").stdout, b"")
             self.assertNotEqual(git(repo, "show-ref", "--verify", "refs/heads/automation/upstream-attributes", check=False).returncode, 0)
+
+    def test_git_checkout_byte_rewrite_blocks_even_when_the_index_is_exact(self):
+        for attributes, filename in ((b"*.bat text eol=crlf\n", "upstream.bat"),
+                                     (b"*.txt text=auto\n", "upstream.txt")):
+            with self.subTest(attributes=attributes), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                repo, policy, lock, report = self.fixture(root)
+                before = git(repo, "rev-parse", "HEAD").stdout
+                old = tree(**{"file.txt": "baseline\n"})
+                incoming = {**old, ".gitattributes": ("100644", attributes),
+                            filename: ("100644", b"exact upstream LF bytes\n")}
+                proof = {"sourceCommit": "2" * 40, "upstreamTreeSha256": tree_digest(incoming)}
+                with patch.object(manage, "snapshot", side_effect=[(old, {}), (incoming, proof)] + [(old, {"sourceCommit": "1" * 40})] * 5), patch.object(manage, "check_compatibility"), patch.object(manage, "rebuild_component_lock", return_value={"version": "1.0.1", "sourceCommit": "2" * 40}), patch.object(manage, "check", return_value=copy.deepcopy(report)):
+                    with self.assertRaisesRegex(Blocked, "Git checkout changed verified source bytes"):
+                        manage.prepare(repo, FixtureClient(), policy, lock, report, root / "candidate", "automation/upstream-checkout")
+                self.assertFalse((root / "candidate").exists())
+                self.assertEqual(git(repo, "rev-parse", "HEAD").stdout, before)
+                self.assertEqual(git(repo, "status", "--porcelain").stdout, b"")
+                self.assertNotEqual(git(repo, "show-ref", "--verify", "refs/heads/automation/upstream-checkout", check=False).returncode, 0)
 
     def test_conflict_before_candidate_creation_and_no_source_mutation(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
-  "verifiedOn": "2026-11-29",
+  "verifiedOn": "2026-11-30",
   "platform": "windows-x64",
   "description": "Q-PET 统一安装的直接组件锁定。下载后验证 SHA-256；运行时及第三方包的传递依赖不在此清单内。",
   "components": {
     "llbot": {
       "id": "llbot",
-      "version": "9.0.6",
+      "version": "9.0.8",
       "repository": "https://github.com/LuckyLilliaDev/LuckyLilliaBot",
-      "sourceCommit": "e10ba3e728693fbe8bbfacb1044c425fbd90f07f",
-      "sourceArchiveUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/archive/e10ba3e728693fbe8bbfacb1044c425fbd90f07f.zip",
-      "releaseUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.6",
+      "sourceCommit": "42edd25a4cd06efcc2f51af020be81f038ea4ece",
+      "sourceArchiveUrl": "https://codeload.github.com/LuckyLilliaDev/LuckyLilliaBot/zip/42edd25a4cd06efcc2f51af020be81f038ea4ece",
+      "releaseUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.8",
       "artifact": {
-        "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/download/v9.0.6/LuckyLillia-Desktop-win-x64.zip",
-        "sha256": "cbed51836f3f29c134918d4ca97d0c5fc2485652a6411a04c3cefa18d14bacdc",
+        "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/download/v9.0.8/LuckyLillia-Desktop-win-x64.zip",
+        "sha256": "5bc1eefcb4b6b9e9e4980a90a703f80cd7881341fe63ea39556defad0ff893e7",
         "kind": "zip",
         "filename": "LuckyLillia-Desktop-win-x64.zip"
       },
@@ -22,7 +22,7 @@
         "spdx": "NOASSERTION",
         "sourceSpdx": "GPL-2.0",
         "path": "third_party/licenses/GPL-2.0.txt",
-        "sourceUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/e10ba3e728693fbe8bbfacb1044c425fbd90f07f/LICENSE",
+        "sourceUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/42edd25a4cd06efcc2f51af020be81f038ea4ece/LICENSE",
         "redistribution": "official-download-only",
         "note": "GPL-2.0 describes LLBot core source. The Desktop bundle also contains a separate launcher whose repository has no license file at verification; do not assign the core license to the whole bundle."
       },
@@ -72,33 +72,34 @@
     },
     "maibot": {
       "id": "maibot",
-      "version": "1.4.8",
+      "version": "1.4.9",
       "package": "maibot",
       "python": "3.13",
       "repository": "https://github.com/Mai-with-u/MaiBot",
-      "sourceCommit": "edf42446f123149c57fc79765dd5a8b004b8524c",
-      "sourceArchiveUrl": "https://github.com/Mai-with-u/MaiBot/archive/edf42446f123149c57fc79765dd5a8b004b8524c.zip",
-      "metadataUrl": "https://pypi.org/pypi/maibot/1.4.8/json",
+      "sourceCommit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
+      "sourceArchiveUrl": "https://codeload.github.com/Mai-with-u/MaiBot/zip/8bcdd666dc6e490b41cadf0dd31532882bdea623",
+      "metadataUrl": "https://pypi.org/pypi/maibot/1.4.9/json",
       "artifact": {
-        "url": "https://files.pythonhosted.org/packages/8e/35/bcc814d9b964f2b79e473e9cde88a6a4217d756c3a17296939bff6189062/maibot-1.4.8-py3-none-any.whl",
-        "sha256": "c23e8c076932e65da8a5254fc3eb3a17abc3cbdca0ce89d1c67bcabdad86a507",
+        "url": "https://files.pythonhosted.org/packages/db/44/f0d27c742800b724356992a979f148bc79712cbc4b6b280096a27b1acb99/maibot-1.4.9-py3-none-any.whl",
+        "sha256": "50561135d39b67363a55287b9baff5e7e28758ff01d6585b623123002f9a1f67",
         "kind": "wheel",
-        "filename": "maibot-1.4.8-py3-none-any.whl"
+        "filename": "maibot-1.4.9-py3-none-any.whl"
       },
       "license": {
         "spdx": "GPL-3.0",
         "path": "third_party/licenses/GPL-3.0.txt",
-        "sourceUrl": "https://github.com/Mai-with-u/MaiBot/blob/edf42446f123149c57fc79765dd5a8b004b8524c/LICENSE",
+        "sourceUrl": "https://github.com/Mai-with-u/MaiBot/blob/8bcdd666dc6e490b41cadf0dd31532882bdea623/LICENSE",
         "redistribution": "retain-upstream-license-and-source"
       },
       "entryPoint": "maibot",
       "documentationUrl": "https://docs.maibot.chat/manual/deployment/uv-tool",
       "sourceArtifact": {
-        "url": "https://files.pythonhosted.org/packages/90/2d/80fec9903024c08b23edd4f38d908fd4ec16289858636ef6476812395426/maibot-1.4.8.tar.gz",
-        "sha256": "6e7493f212247d6264aa8227fda366232c1ab53fc23be9e0175b926f693ae03b",
+        "url": "https://files.pythonhosted.org/packages/18/b2/d28d7bdde788e673576cccecc4a3a4f4cfefb3eaad4812b07ba14d903b00/maibot-1.4.9.tar.gz",
+        "sha256": "93f93aedcd55ef1162ec5adf2cf9baf3bfa7616c538ea27b0ee28b64afdc294a",
         "kind": "sdist",
-        "filename": "maibot-1.4.8.tar.gz"
-      }
+        "filename": "maibot-1.4.9.tar.gz"
+      },
+      "releaseUrl": "https://github.com/Mai-with-u/MaiBot/releases/tag/v1.4.9"
     },
     "maiOneBot": {
       "id": "maiOneBot",
@@ -134,27 +135,37 @@
     },
     "ntqq": {
       "id": "ntqq",
-      "version": "1.0.5",
+      "version": "1.0.6",
       "package": "@luckylillia-dev/plugin-nt-protocol",
       "repository": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol",
-      "sourceCommit": "8a06b90e81357214e31d8b77f91431b51cde3b85",
-      "sourceArchiveUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/archive/8a06b90e81357214e31d8b77f91431b51cde3b85.zip",
-      "metadataUrl": "https://registry.npmjs.org/@luckylillia-dev/plugin-nt-protocol/1.0.5",
+      "sourceCommit": "ac7b1d6f12028f99a850c202c60adeded76d9a5d",
+      "sourceArchiveUrl": "https://codeload.github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/zip/ac7b1d6f12028f99a850c202c60adeded76d9a5d",
+      "metadataUrl": "https://api.github.com/repos/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/tags/v1.0.6",
       "artifact": {
-        "url": "https://registry.npmjs.org/@luckylillia-dev/plugin-nt-protocol/-/plugin-nt-protocol-1.0.5.tgz",
-        "sha256": "2a9a1d94bb4f5b274b8380736c7bd280845ea8d5cec47a6673ff14d934eed610",
+        "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/download/v1.0.6/luckylillia-dev-plugin-nt-protocol-1.0.6.tgz",
+        "sha256": "82fd588412d9573c8fc45f53f687b84cab3e06d6b4805212d25526bda465d2c3",
         "kind": "tgz",
-        "filename": "plugin-nt-protocol-1.0.5.tgz",
-        "integrity": "sha512-V7c2WYzfkC8Dk8qUWczVuq1VpPLAkHHFudQL3deOj3/f2/uOCH1NxoNpWgfNXXOLjVuEyff6JiaitkrPtzKE7w=="
+        "filename": "luckylillia-dev-plugin-nt-protocol-1.0.6.tgz",
+        "integrity": "sha512-9r5vfy+FQnWzVZpWdpsydvJM4DHvUakupULC0Z27NM8kVHU+skyhKykizgvUsGinLPqnvPxmnT2fU11mzf6GFQ==",
+        "source": "github-release"
       },
       "archiveRoot": "package",
       "pluginDirectory": "@luckylillia-dev/plugin-nt-protocol",
       "license": {
         "spdx": "GPL-2.0",
         "path": "third_party/licenses/GPL-2.0.txt",
-        "sourceUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/blob/8a06b90e81357214e31d8b77f91431b51cde3b85/LICENSE",
+        "sourceUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/blob/ac7b1d6f12028f99a850c202c60adeded76d9a5d/LICENSE",
         "redistribution": "official-download-only",
         "note": "Keep all upstream notices in the official package. Source licensing does not grant an LLBot Auth Token or a QQ account."
+      },
+      "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/tag/v1.0.6",
+      "sourceManifest": {
+        "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/download/v1.0.6/github-source.json",
+        "sha256": "5aaf986bd7b55cbc9ee103f8852b92b6800e26069b5de0abba534b023711770e",
+        "filename": "github-source.json",
+        "sourceCommitBinding": "verified-release-tag",
+        "tag": "v1.0.6",
+        "sourceCommit": "ac7b1d6f12028f99a850c202c60adeded76d9a5d"
       }
     },
     "onebot11": {

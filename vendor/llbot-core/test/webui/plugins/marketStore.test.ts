@@ -32,6 +32,16 @@ describe('market update state', () => {
 
   const updateCalls = (api: ReturnType<typeof vi.fn>) => api.mock.calls.filter(([path]) => path.endsWith('/updates')).length
 
+  it('uses the default icon and no remote previews for GitHub entries without fetching package metadata', async () => {
+    api.mockResolvedValue([{ name: 'github-plugin', title: 'GitHub plugin', version: '1.0.6', description: '简介',
+      github: { tag: 'v1.0.6', asset: 'plugin.tgz', integrity: 'sha512-example' },
+      icon: 'assets/icon.svg', screenshots: ['assets/screen.png'] }])
+    await store.loadCatalog()
+    expect(store.catalog?.[0]).toMatchObject({ name: 'github-plugin', description: '简介', screenshots: [] })
+    expect(store.catalog?.[0].iconUrl).toBeUndefined()
+    expect(api.mock.calls).toEqual([['/api/market/catalog']])
+  })
+
   it('checks once for shared subscribers and continues checking while the page stays open', async () => {
     const first = store.subscribe(() => {})
     const second = store.subscribe(() => {})

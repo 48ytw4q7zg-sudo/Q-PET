@@ -36,6 +36,44 @@ beforeEach(() => {
 })
 
 describe('AuthTokenWatcher', () => {
+  it('reports a native parse failure and retries without treating the token as invalid', async () => {
+    vi.useFakeTimers()
+    const status = newStatus()
+    const onValid = vi.fn()
+    const watcher = new AuthTokenWatcher(status, onValid, logger, () => false)
+    vi.mocked(validateAuthToken)
+      .mockResolvedValueOnce(new Error('malformed response: invalid authorization response'))
+      .mockResolvedValueOnce('valid')
+    try {
+      watcher.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(status.validation).toBe('error')
+      expect(status.message).toContain('invalid authorization response')
+      expect(logger.warn).toHaveBeenLastCalledWith(expect.stringContaining('invalid authorization response'))
+      expect(onValid).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(onValid).toHaveBeenCalledExactlyOnceWith('token-1')
+      expect(status.validation).toBe('valid')
+    } finally {
+      watcher.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('redacts credentials from validation diagnostics in logs and status', async () => {
+    const status = newStatus()
+    const watcher = new AuthTokenWatcher(status, vi.fn(), logger, () => false)
+    vi.mocked(validateAuthToken).mockResolvedValue(new Error('failure token-1 eyJhbGciOiJIUzI1NiJ9.payload.signature'))
+    try {
+      watcher.start()
+      await vi.waitFor(() => expect(status.validation).toBe('error'))
+      expect(status.message).toContain('failure [redacted] [redacted]')
+      expect(logger.warn).toHaveBeenLastCalledWith(expect.stringContaining('failure [redacted] [redacted]'))
+    } finally {
+      watcher.stop()
+    }
+  })
+
   it('checks the token into the status it was given and logs in with it', async () => {
     const status = newStatus()
     const onValid = vi.fn()

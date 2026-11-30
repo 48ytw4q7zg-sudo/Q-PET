@@ -1,6 +1,6 @@
 {
   "name": "@luckylillia-dev/plugin-nt-protocol",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "type": "module",
   "description": "LuckyLillia NTQQ protocol: QR/quick login and official QQ client bridge",
   "main": "./lib/index.js",

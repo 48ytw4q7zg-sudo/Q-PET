@@ -478,6 +478,35 @@ def stage_exact_tree(repo: Path, prefix: str, tree: Tree) -> None:
         # Windows placeholders and core.filemode=false cannot represent all
         # Git modes on disk; the already verified blob remains unchanged.
         git(repo, "update-index", "-z", "--index-info", data=bytes(modes))
+    # A clean index does not prove a fresh checkout has the same bytes:
+    # text eol=crlf keeps an LF blob but rewrites it while checking out.
+    # Export only the verified component paths into disposable directories.
+    names = b"".join((prefix + "/" + path).encode("utf-8") + b"\0" for path in sorted(tree))
+    for autocrlf in ("false", "true"):
+        with tempfile.TemporaryDirectory(prefix="qpet-source-checkout-") as directory:
+            destination = Path(directory)
+            git(repo, "-c", "core.autocrlf=" + autocrlf, "checkout-index", "--prefix=" + destination.as_posix() + "/",
+                "-z", "--stdin", data=names, isolated=True)
+            for path, (mode, payload) in tree.items():
+                checked = destination / prefix / path
+                attributes = checked.lstat()
+                if mode == "120000":
+                    # Git for Windows can represent links as regular files
+                    # containing the exact link target, as our ZIP verifier does.
+                    if stat.S_ISLNK(attributes.st_mode):
+                        actual = os.readlink(checked).encode("utf-8")
+                    elif stat.S_ISREG(attributes.st_mode):
+                        actual = checked.read_bytes()
+                    else:
+                        raise Blocked("Git checkout changed a verified source link type.")
+                else:
+                    if not stat.S_ISREG(attributes.st_mode):
+                        raise Blocked("Git checkout changed a verified source file type.")
+                    if os.name != "nt" and bool(attributes.st_mode & 0o111) != (mode == "100755"):
+                        raise Blocked("Git checkout changed a verified source executable mode.")
+                    actual = checked.read_bytes()
+                if actual != payload:
+                    raise Blocked("Git checkout changed verified source bytes; review the source attributes explicitly.")
 
 
 def read_metadata(tree: Tree, path: str) -> dict:

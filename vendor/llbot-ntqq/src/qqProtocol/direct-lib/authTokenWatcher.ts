@@ -135,22 +135,20 @@ export class AuthTokenWatcher {
       return
     }
 
-    // 无效 token 交给 native sign 会 process.exit, 进入崩溃循环
+    // 无效 token 等待用户更新，不进入登录流程。
     this.lastValidToken = ''
     if (result === 'invalid') {
       status.validation = 'invalid'
       status.message = 'Auth Token 无效、已失效或无权限，请重新获取'
       this.log.warn(`[Sign] auth_token 无效/失效/无权限, 请到 ${getAuthTokenPageUrl()} 重新获取`)
     } else {
-      // 网络错误无法判定, 先不登录, 定时重试
+      // 网络、响应解析、原生模块错误都无法判定 token 是否有效，保留具体原因再重试。
       status.validation = 'error'
-      status.message = '无法连接验证服务器（网络问题），将自动重试'
-      if (result instanceof Error) {
-        this.log.warn('[Sign]', result.cause)
-      } else {
-        this.log.warn('[Sign] status code', result)
-      }
-      this.log.warn('[Sign] auth_token 校验网络失败, 15s 后重试')
+      const detail = (result instanceof Error ? result.message : `HTTP ${result}`)
+        .split(token).join('[redacted]')
+        .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted]')
+      status.message = `Auth Token 校验暂时失败，将自动重试：${detail}`
+      this.log.warn(`[Sign] auth_token 校验失败, 15s 后重试: ${detail}`)
       this.scheduleRetry()
     }
   }
