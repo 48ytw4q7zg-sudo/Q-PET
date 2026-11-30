@@ -1,0 +1,92 @@
+name: Q-PET Suite release package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional package version
+        required: false
+        type: string
+  push:
+    tags:
+      - 'q-pet-suite-*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: qpet-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  POWERSHELL_TELEMETRY_OPTOUT: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+
+jobs:
+  package:
+    name: Build and verify integrated Windows source package
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout exact release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Verify committed source resources
+        run: python tools/file-checksums.py
+
+      - name: Build all integrated components from vendored source
+        shell: powershell
+        run: |
+          ./tools/Install-QPetSuite.ps1 -Root "$env:RUNNER_TEMP/qpet-validation/suite" -QPetHome "$env:RUNNER_TEMP/qpet-validation/qpet" -SourceMode Vendor -NoStart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $state = Get-Content -LiteralPath "$env:RUNNER_TEMP/qpet-validation/suite/state/install.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($state.sourceMode -cne 'Vendor' -or !$state.sourceBuild.buildId) { throw 'Vendor source build provenance is missing.' }
+          foreach ($name in @('llbot', 'astrbot', 'maibot')) {
+            if (!(Test-Path -LiteralPath $state.paths.$name -PathType Leaf)) { throw "Missing installed component: $name" }
+          }
+          & $state.paths.python ./tools/suite/source_build.py verify $state.sourceBuild.artifactDirectory $state.sourceBuild.checksums
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Create verified source installer ZIP
+        shell: powershell
+        env:
+          PACKAGE_VERSION: ${{ github.event.inputs.version }}
+          OUTPUT_DIR: ${{ runner.temp }}/qpet-release
+        run: |
+          $version = $env:PACKAGE_VERSION
+          if ([string]::IsNullOrWhiteSpace($version) -and $env:GITHUB_REF -like 'refs/tags/*') { $version = $env:GITHUB_REF_NAME }
+          $params = @{ OutputDirectory = $env:OUTPUT_DIR }
+          if (![string]::IsNullOrWhiteSpace($version)) { $params.Version = $version }
+          ./tools/New-QPetReleasePackage.ps1 @params
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Q-PET-Suite-Windows-x64
+          path: ${{ runner.temp }}/qpet-release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish new GitHub Release for version tags only
+        if: startsWith(github.ref, 'refs/tags/q-pet-suite-')
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem "$env:RUNNER_TEMP/qpet-release" -File | ForEach-Object { $_.FullName }
+          if (!$files) { throw 'No release assets found.' }
+          $notes = Get-ChildItem "$env:RUNNER_TEMP/qpet-release" -Filter '*-RELEASE-NOTES.md' | Select-Object -First 1
+          if (!$notes) { throw 'Release notes are missing.' }
+          gh release create "$env:GITHUB_REF_NAME" $files --verify-tag --title "Q-PET Suite $env:GITHUB_REF_NAME" --notes-file $notes.FullName
