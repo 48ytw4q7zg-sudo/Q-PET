@@ -19,6 +19,19 @@ void Check(bool passes, string note)
 
 try
 {
+    if (args is ["--settings-preservation-only"])
+    {
+        await SettingsPreservationChecks.RunAsync(root, Check);
+        Console.WriteLine($"Settings preservation checks passed: {assertions} assertions.");
+        return;
+    }
+    if (args is ["--upstream-review-only"])
+    {
+        await UpstreamReviewChecks.RunAsync(root, Check);
+        Console.WriteLine($"Upstream review checks passed: {assertions} assertions.");
+        return;
+    }
+    await SettingsPreservationChecks.RunAsync(root, Check);
     ProviderChecks.Run(Check);
     QqCredentialChecks.Run(root,Check);
     await LocalModelChecks.RunAsync(root,Check);
