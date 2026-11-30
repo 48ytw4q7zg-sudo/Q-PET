@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as dt
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -62,7 +63,7 @@ def github_error_diagnostics(error: HTTPError) -> dict[str, str]:
         elif error.code in (409, 422) and any(term in message for term in (
                 "not a fast forward", "reference already exists", "reference update failed")):
             reason = "reference-conflict"
-    except (OSError, ValueError, TypeError, RecursionError):
+    except (HTTPException, OSError, ValueError, TypeError, RecursionError):
         pass
     details = {"reason": reason}
     permission = r"(?:actions|administration|checks|contents|issues|metadata|pull_requests|statuses|workflows)=(?:read|write|none)"
@@ -225,9 +226,21 @@ def restore_report(api: GitHub, policy: dict, path: Path) -> None:
         save_report(path, value)
 
 
+def report_main_sha(api: GitHub) -> str:
+    reference = api.request("GET", "/git/ref/heads/main")
+    identity = reference.get("object") if isinstance(reference, dict) else None
+    if (not isinstance(reference, dict) or reference.get("ref") != "refs/heads/main"
+            or not isinstance(identity, dict) or identity.get("type") != "commit"
+            or not isinstance(identity.get("sha"), str) or not SHA.fullmatch(identity["sha"])):
+        raise WorkflowError("The main reference has an invalid commit identity.")
+    return identity["sha"]
+
+
 def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: str | None = None) -> str:
-    """Append a report change under notes while preserving the parent's tree."""
+    """Overlay report data on verified main while retaining the notes history."""
     reference = status_ref(policy)
+    if policy.get("defaultBranch", "main") != "main":
+        raise WorkflowError("Upstream report snapshots must use the fixed main branch.")
     payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if len(payload.encode("utf-8")) > 1024 * 1024 or report.get("schemaVersion") != 1 or not isinstance(report.get("lastAttempt"), dict):
         raise WorkflowError("Upstream report format or size is invalid.")
@@ -236,9 +249,10 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     if old is not None:
         if expected_legacy is not None:
             raise WorkflowError("Another writer already created the report notes; migration was not retried.")
-        identity = old.get("object", {})
-        if (old.get("ref") != reference or identity.get("type") != "commit"
-                or not SHA.fullmatch(identity.get("sha", ""))):
+        identity = old.get("object") if isinstance(old, dict) else None
+        if (not isinstance(old, dict) or old.get("ref") != reference or not isinstance(identity, dict)
+                or identity.get("type") != "commit" or not isinstance(identity.get("sha"), str)
+                or not SHA.fullmatch(identity["sha"])):
             raise WorkflowError("The previous upstream report has an invalid commit identity.")
         parents = [identity["sha"]]
     else:
@@ -247,7 +261,6 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
             parents = [legacy["object"]["sha"]]
         if expected_legacy is not None and parents != [expected_legacy]:
             raise WorkflowError("The legacy report branch changed during migration; it was retained.")
-    base_tree = None
     if parents:
         parent = api.request("GET", "/git/commits/" + parents[0])
         if (not isinstance(parent, dict) or parent.get("sha") != parents[0]
@@ -255,15 +268,22 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
                 or not isinstance(parent["tree"].get("sha"), str)
                 or not SHA.fullmatch(parent["tree"]["sha"])):
             raise WorkflowError("The previous upstream report has an invalid tree identity.")
-        base_tree = parent["tree"]["sha"]
+    main = report_main_sha(api)
+    source = api.request("GET", "/git/commits/" + main)
+    if (not isinstance(source, dict) or source.get("sha") != main
+            or not isinstance(source.get("tree"), dict)
+            or not isinstance(source["tree"].get("sha"), str) or not SHA.fullmatch(source["tree"]["sha"])):
+        raise WorkflowError("The main commit has an invalid tree identity.")
+    base_tree = source["tree"]["sha"]
     blob = api.request("POST", "/git/blobs", {"content": payload, "encoding": "utf-8"})
     if not SHA.fullmatch(blob.get("sha", "")):
         raise WorkflowError("GitHub did not confirm the report blob.")
-    tree_body = {"tree": [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]}
-    if base_tree is not None:
-        # Omitting base_tree would delete every other parent path, including
-        # workflows inherited during legacy migration. Only the report changes.
-        tree_body["base_tree"] = base_tree
+    # Only the report differs from this trusted main snapshot. Inheriting the
+    # historical notes tree would also republish obsolete workflow blobs after
+    # their former branches are deleted. Main is a tree source, never a parent
+    # or write destination; the sole previous notes/legacy parent keeps history.
+    tree_body = {"base_tree": base_tree,
+                 "tree": [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]}
     tree = api.request("POST", "/git/trees", tree_body)
     if not SHA.fullmatch(tree.get("sha", "")):
         raise WorkflowError("GitHub did not confirm the report tree.")
@@ -273,6 +293,8 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     if (not SHA.fullmatch(head) or committed.get("tree", {}).get("sha") != tree["sha"]
             or [parent.get("sha") for parent in committed.get("parents", [])] != parents):
         raise WorkflowError("GitHub did not confirm the report commit identity.")
+    if report_main_sha(api) != main:
+        raise WorkflowError("The main branch changed during report publication; no reference was updated.")
     if old is None:
         updated = api.request("POST", "/git/refs", {"ref": reference, "sha": head})
     else:
