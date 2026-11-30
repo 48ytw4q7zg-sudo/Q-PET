@@ -1,0 +1,374 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import local_update as local
+from upstream_lib import git
+
+
+def write(path: Path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+
+
+def install(root: Path, home: Path, source: Path, revision="old"):
+    source.mkdir(parents=True, exist_ok=True)
+    write(source / "deploy/components.lock.json", {"components": {"maiOneBot": {"pluginDirectory": "adapter"}}})
+    write(source / "vendor/maibot-onebot/plugin.py", revision.encode())
+    core = root / "apps/llbot/version/bin/llbot"
+    write(core / "llbot.js", revision.encode())
+    write(core.parent.parent / "artifacts.sha256.json", {"llbot.js": hashlib.sha256(revision.encode()).hexdigest()})
+    paths = {"llbot": str(core / "llbot.js")}
+    for field, relative in (("astrbotBridge", "instances/astrbot/data/plugins/bridge"), ("maibotBridge", "instances/maibot/plugins/bridge")):
+        directory = root / relative
+        paths[field] = str(directory)
+        write(directory / "code.py", revision.encode())
+        write(directory / ".qpet-managed.json", {"files": {"code.py": hashlib.sha256(revision.encode()).hexdigest()}})
+    write(root / "instances/maibot/plugins/adapter/plugin.py", revision.encode())
+    write(root / "state/owner.json", {"schemaVersion": 1, "application": "Q-PET Suite"})
+    write(root / "state/install.json", {"schemaVersion": 1, "root": str(root), "qpetHome": str(home),
+        "repository": str(source), "repositoryCommit": "a" * 40 if revision == "old" else "b" * 40,
+        "sourceMode": "Vendor", "paths": paths})
+    write(root / "config/suite.json", {"model": {"apiKey": "PRIVATE-test-key"}, "persona": "private persona"})
+    write(root / "state/configuration.json", {"configured": True})
+
+
+class FakeRuntime:
+    """Process fixture only; file copying, journals and activation are real."""
+    def __init__(self, anchor, home):
+        self.anchor, self.home, self.calls, self.fail = anchor, home, [], None
+
+    def call(self, name, root):
+        self.calls.append((name, root))
+        if self.fail == name and root != self.anchor:
+            self.fail = None
+            raise local.LocalFailure("health_failed" if name in {"start", "panel"} else "test_failed")
+
+    def build(self, source, root):
+        self.call("build", root)
+        install(root, self.home, source, "new")
+
+    def test(self, source, root):
+        self.call("test", root)
+
+    def configure(self, source, root):
+        self.call("configure", root)
+        value = local.read(root / "config/suite.json")
+        value["generatedRuntime"] = str(root)
+        local.atomic(root / "config/suite.json", value)
+
+    def inspect(self, root):
+        self.call("inspect", root)
+        return {"components": ["astrbot"], "desktop": True}
+
+    def stop_panel(self, root):
+        self.call("stop_panel", root)
+
+    def stop(self, root):
+        self.call("stop", root)
+
+    def start(self, root, state):
+        self.call("start", root)
+
+    def panel(self, root, state):
+        self.call("panel", root)
+        if local.active_root(self.anchor, self.home) != root:
+            raise local.LocalFailure("health_failed")
+
+
+class TransactionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.anchor, self.home = self.base / "suite", self.base / "qpet"
+        install(self.anchor, self.home, self.base / "repository")
+        write(self.home / "social/settings.json", {"apiKey": "PRIVATE-home-key"})
+        write(self.home / "chat/history.jsonl", b"private chat history\n")
+        write(self.anchor / "instances/astrbot/data/user-plugin/config.toml", b'private = "keep"\n')
+        write(self.anchor / "instances/maibot/sessions/chat.sqlite", b"opaque database fixture")
+        write(self.anchor / "unknown-user-files/notes.bin", b"unknown private file\0")
+        write(self.anchor / "state/user-preferences.json", {"custom": True})
+        old = local.read(self.anchor / "state/install.json")
+        write(Path(old["paths"]["llbot"]).parent / "data/plugins/user-plugin/data.bin", b"LLBot private plugin data")
+        self.runtime = FakeRuntime(self.anchor, self.home)
+
+    def transaction(self, number=1, rollback=False):
+        return local.Transaction(self.anchor, self.home, f"{number:032x}", self.runtime, rollback)
+
+    def prepare(self, transaction):
+        transaction.source.mkdir(parents=True)
+        transaction.report["toCommit"] = "b" * 40
+        return {"stage": {"status": "ready"}}
+
+    def test_activation_preserves_every_private_byte_and_verifies_new_code(self):
+        before = {str(path.relative_to(self.home)): path.read_bytes() for path in local.files(self.home)}
+        transaction = self.transaction()
+        transaction.execute(self.prepare)
+        report = local.read(self.anchor / local.REPORT)
+        self.assertEqual(report["status"], "completed")
+        self.assertTrue(report["activated"] and report["healthVerified"] and report["backupVerified"])
+        self.assertEqual(local.active_root(self.anchor, self.home), transaction.new)
+        self.assertEqual(local.read(transaction.new / "config/suite.json")["model"]["apiKey"], "PRIVATE-test-key")
+        self.assertEqual((transaction.new / "unknown-user-files/notes.bin").read_bytes(), b"unknown private file\0")
+        self.assertEqual((transaction.new / "instances/maibot/sessions/chat.sqlite").read_bytes(), b"opaque database fixture")
+        self.assertEqual((transaction.new / "instances/maibot/plugins/bridge/code.py").read_bytes(), b"new")
+        self.assertEqual(local.plugin_sources(transaction.new, local.installed(transaction.new, self.home))[transaction.new / "instances/maibot/plugins/bridge/code.py"], hashlib.sha256(b"new").hexdigest())
+        self.assertEqual({str(path.relative_to(self.home)): path.read_bytes() for path in local.files(self.home)}, before)
+        public = json.dumps(report)
+        self.assertNotIn("PRIVATE-", public)
+        self.assertNotIn(str(self.home), public)
+        self.assertLess(self.runtime.calls.index(("test", transaction.new)), self.runtime.calls.index(("stop", self.anchor)))
+        self.assertLess(self.runtime.calls.index(("configure", transaction.new)), self.runtime.calls.index(("start", transaction.new)))
+
+    def test_failed_health_restores_pointer_old_processes_and_original_data(self):
+        transaction = self.transaction()
+        self.runtime.fail = "panel"
+        with self.assertRaises(local.LocalFailure):
+            transaction.execute(self.prepare)
+        transaction.recover("health_failed")
+        report = local.read(self.anchor / local.REPORT)
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+        self.assertEqual(report["status"], "failed")
+        self.assertFalse(report["activated"])
+        self.assertTrue(report["autoRolledBack"])
+        self.assertEqual(local.read(self.anchor / "config/suite.json")["model"]["apiKey"], "PRIVATE-test-key")
+        self.assertEqual(self.runtime.calls[-1], ("panel", self.anchor))
+        self.assertTrue(transaction.new.is_dir())
+
+    def test_build_test_failure_never_stops_or_switches_the_old_installation(self):
+        transaction = self.transaction()
+        self.runtime.fail = "test"
+        with self.assertRaises(local.LocalFailure):
+            transaction.execute(self.prepare)
+        transaction.recover("test_failed")
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+        self.assertFalse(any(name in {"stop", "stop_panel", "start", "panel"} for name, _ in self.runtime.calls))
+        self.assertFalse(local.read(self.anchor / local.REPORT)["autoRolledBack"])
+
+    def test_rollback_retains_new_data_and_never_overwrites_shared_qpet_home(self):
+        update = self.transaction()
+        update.execute(self.prepare)
+        write(update.new / "instances/maibot/sessions/after-update.txt", b"new conversation")
+        write(self.home / "chat/after-update.txt", b"new desktop conversation")
+        rollback = self.transaction(2, rollback=True)
+        rollback.execute()
+        report = local.read(self.anchor / local.REPORT)
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+        self.assertEqual(report["status"], "rolled_back")
+        self.assertEqual(report["dataPolicy"], "previous-generation-snapshot")
+        self.assertTrue(report["retainedNewerData"])
+        self.assertEqual((update.new / "instances/maibot/sessions/after-update.txt").read_bytes(), b"new conversation")
+        self.assertEqual((self.home / "chat/after-update.txt").read_bytes(), b"new desktop conversation")
+        self.assertFalse((self.anchor / "instances/maibot/sessions/after-update.txt").exists())
+
+    def test_interrupted_published_transaction_recovers_from_durable_journal(self):
+        transaction = self.transaction()
+        with patch.object(self.runtime, "panel", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                transaction.execute(self.prepare)
+        self.assertEqual(local.active_root(self.anchor, self.home), transaction.new)
+        recovered = local.Transaction(self.anchor, self.home, transaction.job, self.runtime)
+        recovered.recover("interrupted")
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+        self.assertEqual(local.read(self.anchor / local.JOURNAL)["phase"], "recovered")
+
+    def test_verified_commit_point_replays_report_instead_of_rolling_back(self):
+        transaction = self.transaction()
+        original = local.atomic
+        def interrupted(path, value):
+            if path == self.anchor / local.REPORT and value.get("status") == "completed":
+                raise KeyboardInterrupt()
+            original(path, value)
+        with patch.object(local, "atomic", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                transaction.execute(self.prepare)
+        self.assertEqual(local.read(self.anchor / local.JOURNAL)["phase"], "verified")
+        recovered = local.Transaction(self.anchor, self.home, transaction.job, self.runtime)
+        recovered.recover("interrupted")
+        self.assertEqual(local.active_root(self.anchor, self.home), transaction.new)
+        self.assertEqual(local.read(self.anchor / local.REPORT)["status"], "completed")
+
+    def test_new_request_cannot_hide_a_failed_prior_recovery_with_no_updates(self):
+        transaction = self.transaction()
+        with patch.object(self.runtime, "panel", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                transaction.execute(self.prepare)
+        self.runtime.fail = "stop"
+        with patch.object(local, "WindowsRuntime", return_value=self.runtime), patch.object(local.Transaction, "execute") as execute:
+            result = local.work(self.anchor, self.home, f"{2:032x}", False)
+        self.assertEqual(result, 1)
+        execute.assert_not_called()
+        self.assertEqual(local.read(self.anchor / local.JOURNAL)["jobId"], transaction.job)
+        report = local.read(self.anchor / local.REPORT)
+        self.assertEqual(report["errorCode"], "rollback_failed")
+        self.assertTrue(report["recoveryRequired"])
+        self.assertFalse(report["activated"] or report["healthVerified"])
+
+    def test_modified_managed_plugin_is_preserved_and_blocks_activation(self):
+        changed = self.anchor / "instances/maibot/plugins/bridge/code.py"
+        changed.write_bytes(b"personal code edit")
+        transaction = self.transaction()
+        with self.assertRaises(local.LocalFailure) as error:
+            transaction.execute(self.prepare)
+        self.assertEqual(error.exception.code, "configuration_failed")
+        transaction.recover(error.exception.code)
+        self.assertEqual(changed.read_bytes(), b"personal code edit")
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+
+    def test_deleted_managed_plugin_source_blocks_instead_of_silently_restoring_it(self):
+        changed = self.anchor / "instances/maibot/plugins/bridge/code.py"
+        changed.unlink()
+        transaction = self.transaction()
+        with self.assertRaises(local.LocalFailure) as error:
+            transaction.execute(self.prepare)
+        transaction.recover(error.exception.code)
+        self.assertFalse(changed.exists())
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+
+    def test_configure_cannot_drop_a_future_private_setting_or_change_a_saved_key(self):
+        transaction = self.transaction()
+        def dropped(source, root):
+            local.atomic(root / "config/suite.json", {"model": {"apiKey": "replaced"}})
+        with patch.object(self.runtime, "configure", side_effect=dropped):
+            with self.assertRaises(local.LocalFailure) as error:
+                transaction.execute(self.prepare)
+        self.assertEqual(error.exception.code, "configuration_failed")
+        transaction.recover(error.exception.code)
+        self.assertEqual(local.read(self.anchor / "config/suite.json")["model"]["apiKey"], "PRIVATE-test-key")
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+
+    def test_pointer_cannot_select_arbitrary_installations_or_another_home(self):
+        transaction = self.transaction()
+        transaction.execute(self.prepare)
+        pointer = local.read(self.anchor / local.POINTER)
+        pointer["activeRoot"] = str(self.base / "unrelated")
+        local.atomic(self.anchor / local.POINTER, pointer)
+        with self.assertRaises(local.LocalFailure):
+            local.active_root(self.anchor, self.home)
+
+    @unittest.skipIf(os.name == "nt", "Unprivileged Windows symlink creation is not assumed")
+    def test_linked_personal_data_blocks_copy_without_following_outside(self):
+        outside = self.base / "outside-secret"
+        outside.write_bytes(b"external")
+        (self.anchor / "unknown-user-files/link").symlink_to(outside)
+        transaction = self.transaction()
+        with self.assertRaises(local.LocalFailure):
+            transaction.execute(self.prepare)
+        self.assertEqual(outside.read_bytes(), b"external")
+        self.assertFalse((self.anchor / local.POINTER).exists())
+
+
+class SourceSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.source = self.base / "release-zip"
+        paths = ["tools/Install-QPetSuite.ps1", "tools/upstream/manage.py", "deploy/components.lock.json", "deploy/upstream-policy.json", "vendor/maibot/local-patch.py"]
+        for path in paths:
+            write(self.source / path, ("public " + path).encode())
+        (self.source / "SHA256SUMS.txt").write_text("".join(local.digest(self.source / path) + "  " + path + "\n" for path in paths))
+        write(self.source / ".runtime/suite/config/suite.json", {"key": "PRIVATE"})
+        write(self.source / "deploy/local/private.json", {"key": "PRIVATE"})
+
+    def test_release_zip_without_git_becomes_isolated_real_git_and_retains_local_patch(self):
+        (self.source / "vendor/maibot/local-patch.py").write_bytes(b"local patched source")
+        destination = self.base / "isolated"
+        commit = local.source_snapshot(self.source, destination)
+        self.assertRegex(commit, r"^[0-9a-f]{40}$")
+        self.assertEqual(git(destination, "show", "HEAD:vendor/maibot/local-patch.py").stdout, b"local patched source")
+        self.assertFalse((destination / ".runtime").exists())
+        self.assertFalse((destination / "deploy/local").exists())
+        self.assertEqual(git(destination, "remote", "-v").stdout, b"")
+        self.assertFalse((self.source / ".git").exists())
+
+    def test_secret_path_cannot_be_smuggled_into_import_ledger(self):
+        with (self.source / "SHA256SUMS.txt").open("a") as stream:
+            stream.write("a" * 64 + "  deploy/local/private.json\n")
+        with self.assertRaises(local.LocalFailure):
+            local.source_snapshot(self.source, self.base / "isolated")
+
+    def test_release_mode_index_restores_windows_execute_and_link_placeholders(self):
+        files = {line.partition("  ")[2] for line in (self.source / "SHA256SUMS.txt").read_text().splitlines()} | {"SHA256SUMS.txt"}
+        index = {"schemaVersion": 1, "commit": "a" * 40, "files": {
+            name: {"mode": "100644", "blob": local.blob_digest(self.source / name)} for name in files}}
+        executable = "tools/Install-QPetSuite.ps1"
+        index["files"][executable]["mode"] = "100755"
+        link = "vendor/maibot/local-patch.py"
+        (self.source / link).write_bytes(b"../../tools/Install-QPetSuite.ps1")
+        index["files"][link] = {"mode": "120000", "blob": local.blob_digest(self.source / link)}
+        write(self.source / "RELEASE-GIT-INDEX.json", index)
+        write(self.source / "RELEASE-MANIFEST.json", {"commit": "a" * 40})
+        destination = self.base / "isolated"
+        local.source_snapshot(self.source, destination)
+        actual = git(destination, "ls-tree", "-r", "HEAD").stdout.decode()
+        self.assertIn("100755 blob " + index["files"][executable]["blob"] + "\t" + executable, actual)
+        self.assertIn("120000 blob " + index["files"][link]["blob"] + "\t" + link, actual)
+        self.assertEqual(git(destination, "status", "--porcelain").stdout, b"")
+
+    def test_actual_git_index_execute_mode_is_preserved_even_on_plain_files(self):
+        git(self.source, "init", "--quiet", isolated=True)
+        git(self.source, "add", "--", "tools", "vendor", "deploy/components.lock.json", "deploy/upstream-policy.json", "SHA256SUMS.txt", isolated=True)
+        git(self.source, "update-index", "--chmod=+x", "tools/Install-QPetSuite.ps1", isolated=True)
+        destination = self.base / "isolated"
+        local.source_snapshot(self.source, destination)
+        self.assertTrue(git(destination, "ls-files", "--stage", "tools/Install-QPetSuite.ps1").stdout.startswith(b"100755 "))
+
+    @unittest.skipUnless(os.name == "nt", "Windows short directory aliases require Win32")
+    def test_windows_short_path_alias_keeps_the_same_git_repository_identity(self):
+        import ctypes
+        from ctypes import wintypes
+        get_short = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+        get_short.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+        get_short.restype = wintypes.DWORD
+        size = get_short(str(self.source), None, 0)
+        if not size:
+            self.skipTest("The fixture filesystem does not provide Windows short names")
+        buffer = ctypes.create_unicode_buffer(size)
+        length = get_short(str(self.source), buffer, size)
+        self.assertGreater(length, 0)
+        self.assertLess(length, size)
+        alias = Path(buffer.value)
+        if alias == self.source:
+            self.skipTest("The fixture filesystem does not create a distinct short alias")
+        self.assertTrue(alias.samefile(self.source))
+        git(self.source, "init", "--quiet", isolated=True)
+        git(self.source, "add", "--", "tools", "vendor", "deploy/components.lock.json", "deploy/upstream-policy.json", "SHA256SUMS.txt", isolated=True)
+        git(self.source, "update-index", "--chmod=+x", "tools/Install-QPetSuite.ps1", isolated=True)
+        destination = self.base / "isolated"
+        local.source_snapshot(alias, destination)
+        self.assertTrue(git(destination, "ls-files", "--stage", "tools/Install-QPetSuite.ps1").stdout.startswith(b"100755 "))
+
+    def test_git_reported_top_must_be_the_same_real_directory(self):
+        git(self.source, "init", "--quiet", isolated=True)
+        outside = self.base / "another-repository"
+        outside.mkdir()
+        result = local.subprocess.CompletedProcess([], 0, (str(outside) + "\n").encode(), b"")
+        with patch.object(local, "git", return_value=result), self.assertRaisesRegex(local.LocalFailure, "source_invalid"):
+            local.source_snapshot(self.source, self.base / "isolated")
+        self.assertFalse((self.base / "isolated").exists())
+
+    def test_copy_verifies_byte_identity_even_if_source_changes_during_copy(self):
+        source, target = self.base / "source", self.base / "target"
+        source.write_bytes(b"before")
+        real_copy = shutil.copy2
+        def changed(left, right):
+            real_copy(left, right)
+            source.write_bytes(b"after")
+        with patch.object(shutil, "copy2", side_effect=changed):
+            with self.assertRaises(local.LocalFailure):
+                local.copy_verified(source, target)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -24,6 +24,8 @@ try
     await LocalModelChecks.RunAsync(root,Check);
     await SuiteChecks.RunAsync(root,Check);
     await UpstreamChecks.RunAsync(root,Check);
+    await UpstreamReviewChecks.RunAsync(root,Check);
+    await LocalUpstreamUpdateChecks.RunAsync(root,Check);
     await QqBridgeChecks.RunAsync(Check);
     await QqFileChecks.RunAsync(root,Check);
     await CooperationChecks.RunAsync(root,Check);

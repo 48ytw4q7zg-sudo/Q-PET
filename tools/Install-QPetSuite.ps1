@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Root, [string]$QPetHome, [ValidateSet('Vendor','Release')][string]$SourceMode = 'Vendor', [switch]$Plan, [switch]$SkipQPet, [switch]$NoStart)
+param([string]$Root, [string]$QPetHome, [ValidateSet('Vendor','Release')][string]$SourceMode = 'Vendor', [switch]$Plan, [switch]$SkipQPet, [switch]$NoStart, [switch]$NoBind)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Import-Module (Join-Path $PSScriptRoot 'suite\QPetSuite.psm1') -Force -DisableNameChecking
@@ -179,8 +179,11 @@ function Install-MaiAdapter {
 
 
 try {
+    # A candidate installation must not publish a user environment variable,
+    # desktop shortcut, running process, or suite binding before validation.
+    if ($NoBind -and (!$SkipQPet -or !$NoStart)) { throw '-NoBind requires -SkipQPet and -NoStart.' }
     if ([string]::IsNullOrWhiteSpace($Root)) { $Root = Join-Path $sourceRoot '.runtime/suite' }
-    $Root = Resolve-QPetSuiteRoot $Root
+    $Root = Resolve-QPetSuiteRoot $Root -IgnoreActivation:$NoBind
     $qpetData = if ([string]::IsNullOrWhiteSpace($QPetHome)) { Join-Path $sourceRoot '.runtime/qpet' } else { [IO.Path]::GetFullPath($QPetHome) }
     $env:Q_PET_HOME = $qpetData
     $manifest = Get-QPetSuiteManifest
@@ -312,14 +315,19 @@ try {
         repository = $sourceRoot; installedAt = [DateTime]::UtcNow.ToString('o'); sourceBuild = $sourceBuild
         repositoryCommit = $provenance.commit; repositoryDirty = $provenance.dirty
         paths = $paths; versions = $versions; runtimeVersions = $runtimeVersions }
+    $updateAnchor = Get-QPetSuiteProperty $previous 'localUpdateRoot'
+    if ($updateAnchor) { $installation.localUpdateRoot = Get-QPetSuiteAnchorRoot $Root }
     # The generator uses the verified installed paths, including the persistent
     # LLBot working directory instead of guessing a release Desktop layout.
     Write-QPetSuiteJson (Join-Path $Root 'state/install.json') $installation
     Invoke-QPetSuiteNative $python @((Join-Path $Root 'control\tools\suite\configure.py'), '--root', $Root, 'init') | Out-Host
     Assert-QPetSuiteInitialized $Root
-    [Environment]::SetEnvironmentVariable('Q_PET_SUITE_ROOT', $Root, 'User')
-    $env:Q_PET_SUITE_ROOT = $Root
-    Write-QPetSuiteJson (Join-Path $qpetData 'suite-location.json') @{ root = $Root }
+    if (!$NoBind) {
+        $bindingRoot = Get-QPetSuiteAnchorRoot $Root
+        [Environment]::SetEnvironmentVariable('Q_PET_SUITE_ROOT', $bindingRoot, 'User')
+        $env:Q_PET_SUITE_ROOT = $bindingRoot
+        Write-QPetSuiteJson (Join-Path $qpetData 'suite-location.json') @{ root = $bindingRoot }
+    }
     if (!$SkipQPet) {
         $qpetInstaller = Join-Path $PSScriptRoot 'Install-Codex.ps1'
         if (!(Test-Path -LiteralPath $qpetInstaller -PathType Leaf)) { throw 'Q-PET source is missing. Run the installer from a complete Q-PET checkout, or use -SkipQPet for component-only repair.' }

@@ -6,16 +6,36 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import posixpath
+import stat
+import subprocess
 import zipfile
 
 PREFIX = "Q-PET-Suite/"
-GENERATED = {"RELEASE-MANIFEST.json", "START-HERE.txt"}
+GENERATED = {"RELEASE-MANIFEST.json", "RELEASE-GIT-INDEX.json", "START-HERE.txt"}
 VENDORS = ("llbot-core", "llbot-ntqq", "llbot-onebot11", "astrbot", "maibot", "maibot-onebot")
 REQUIRED = {
     "Install-QPetSuite.cmd", "Start-QPetSuite.cmd", "INSTALL-WINDOWS.md",
     "panel/QPet.Panel.csproj", "tools/Install-QPetSuite.ps1", "tools/Start-QPetSuite.ps1",
     "tools/Stop-QPetSuite.ps1", "tools/suite/source_build.py", "deploy/components.lock.json",
 }
+
+
+def export_index(repository: Path, commit: str, output: Path) -> None:
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Invalid immutable source commit")
+    raw = subprocess.check_output(["git", "-C", str(repository), "-c", "core.hooksPath=", "ls-tree", "-rz", commit])
+    entries = {}
+    for item in raw.split(b"\0"):
+        if not item:
+            continue
+        header, name = item.split(b"\t", 1)
+        mode, kind, blob = header.decode("ascii").split()
+        name = name.decode("utf-8")
+        if kind != "blob" or mode not in {"100644", "100755", "120000"}:
+            raise ValueError("Release source contains an unsupported Git object")
+        entries[name] = {"mode": mode, "blob": blob}
+    output.write_text(json.dumps({"schemaVersion": 1, "commit": commit, "files": entries}, ensure_ascii=False, indent=2) + "\n", "utf-8")
 
 
 def verify(archive: Path, commit: str, version: str) -> int:
@@ -65,16 +85,50 @@ def verify(archive: Path, commit: str, version: str) -> int:
                 actual = hashlib.file_digest(stream, "sha256").hexdigest()
             if actual != expected:
                 raise ValueError(f"Package checksum mismatch: {name}")
+        index = json.loads(package.read(files["RELEASE-GIT-INDEX.json"]).decode("utf-8"))
+        entries = index.get("files", {})
+        if index.get("schemaVersion") != 1 or index.get("commit") != commit or set(entries) != set(ledger) | {"SHA256SUMS.txt"}:
+            raise ValueError("Release Git index differs from the immutable commit file list")
+        links = set()
+        for name, record in entries.items():
+            if not isinstance(record, dict) or record.get("mode") not in {"100644", "100755", "120000"} or not re.fullmatch(r"[0-9a-f]{40}", record.get("blob", "")):
+                raise ValueError("Release Git index contains an invalid mode/blob")
+            payload = package.read(files[name])
+            if hashlib.sha1(b"blob " + str(len(payload)).encode() + b"\0" + payload).hexdigest() != record["blob"]:
+                raise ValueError("Release Git index blob does not match packaged source")
+            zipped_mode = files[name].external_attr >> 16
+            if stat.S_ISLNK(zipped_mode) and record["mode"] != "120000":
+                raise ValueError("ZIP link mode does not match the release Git index")
+            if record["mode"] == "120000":
+                target = payload.decode("utf-8")
+                resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+                if (not target or target.startswith("/") or "\\" in target or ":" in target or "\0" in target
+                        or resolved in {"..", "."} or resolved.startswith("../")):
+                    raise ValueError("Release source link escapes the package")
+                links.add(name)
+        for name in entries:
+            if any(parent.as_posix() in links for parent in PurePosixPath(name).parents):
+                raise ValueError("Release source traverses a packaged link")
         return len(ledger)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path)
+    parser.add_argument("archive", type=Path, nargs="?")
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--version", required=True)
+    parser.add_argument("--version")
+    parser.add_argument("--write-index", type=Path)
+    parser.add_argument("--repository", type=Path)
     args = parser.parse_args()
     try:
+        if args.write_index:
+            if not args.repository:
+                raise ValueError("Writing the immutable index requires a repository")
+            export_index(args.repository, args.commit, args.write_index)
+            print("Exported immutable release file modes and Git blobs")
+            return 0
+        if not args.archive or not args.version:
+            raise ValueError("Archive verification requires an archive and version")
         count = verify(args.archive, args.commit, args.version)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
         parser.exit(1, str(error) + "\n")

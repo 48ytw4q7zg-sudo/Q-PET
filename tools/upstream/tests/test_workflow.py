@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import copy
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -223,6 +224,65 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.api.report["stage"]["status"], "testing")
         self.assertEqual(self.run_git("rev-parse", "main"), self.base)
         subprocess.run([os.sys.executable, str(self.worktree / "tools/file-checksums.py")], capture_output=True, check=True)
+
+    def test_rejected_pr_creation_persists_the_exact_candidate_and_failure_report(self):
+        denied = workflow.WorkflowError("GitHub API returned HTTP 403 for POST /pulls.")
+        real_request = self.api.request
+        def reject_pr(method, path, body=None, **kwargs):
+            if (method, path) == ("POST", "/pulls"):
+                self.api.calls.append((method, path, body))
+                saved = workflow.load_report(self.report_path)
+                self.assertEqual(saved["stage"]["candidateCommit"], workflow.git(self.worktree, "rev-parse", "HEAD"))
+                self.assertEqual(saved["stage"]["candidateTree"], workflow.git(self.worktree, "rev-parse", "HEAD^{tree}"))
+                raise denied
+            return real_request(method, path, body, **kwargs)
+        with patch.object(self.api, "request", side_effect=reject_pr), self.assertRaises(workflow.WorkflowError) as caught:
+            self.publish()
+        self.assertIs(caught.exception, denied)
+        saved = workflow.load_report(self.report_path)
+        self.assertEqual(saved, self.api.report)
+        self.assertEqual(saved["lastAttempt"]["status"], "failed")
+        self.assertEqual(saved["lastAttempt"]["error"], str(denied))
+        self.assertEqual(saved["lastSuccess"], self.report["lastSuccess"])
+        self.assertEqual(saved["stage"]["status"], "failed")
+        self.assertEqual(saved["stage"]["baseCommit"], self.base)
+        self.assertEqual(saved["stage"]["branch"], self.branch)
+        self.assertNotIn("prNumber", saved["stage"])
+        text = (self.directory / "summary").read_text(encoding="utf-8")
+        self.assertIn("Last attempt: **failed**", text)
+        self.assertIn(str(denied), text)
+        self.assertIn(saved["stage"]["candidateCommit"], text)
+        self.assertFalse((self.directory / "outputs").exists())
+        self.assertEqual(len(self.pushes), 1)
+        self.assertEqual(len([call for call in self.api.calls if call[:2] == ("POST", "/pulls")]), 1)
+        self.assertEqual(self.run_git("rev-parse", "main"), self.base)
+
+    def test_failure_report_write_error_does_not_mask_the_rejected_pr(self):
+        denied = workflow.WorkflowError("GitHub API returned HTTP 403 for POST /pulls.")
+        real_request = self.api.request
+        def reject_writes(method, path, body=None, **kwargs):
+            if (method, path) == ("POST", "/pulls"):
+                self.api.calls.append((method, path, body))
+                raise denied
+            if method == "PUT" and path.startswith("/contents/"):
+                self.api.calls.append((method, path, body))
+                raise workflow.WorkflowError("GitHub API returned HTTP 503 for PUT /contents/third_party/upstream-status.json.")
+            return real_request(method, path, body, **kwargs)
+        stderr = io.StringIO()
+        with patch.object(self.api, "request", side_effect=reject_writes), patch.object(workflow.sys, "stderr", stderr), \
+             self.assertRaises(workflow.WorkflowError) as caught:
+            self.publish()
+        self.assertIs(caught.exception, denied)
+        saved = workflow.load_report(self.report_path)
+        self.assertEqual(saved["lastAttempt"]["error"], str(denied))
+        self.assertEqual(saved["stage"]["status"], "failed")
+        self.assertIn(str(denied), (self.directory / "summary").read_text(encoding="utf-8"))
+        self.assertIn("the observations branch; the original failure is retained", stderr.getvalue())
+        self.assertNotIn("503", stderr.getvalue())
+        self.assertIsNone(self.api.report)
+        self.assertFalse((self.directory / "outputs").exists())
+        self.assertEqual(len([call for call in self.api.calls if call[:2] == ("POST", "/pulls")]), 1)
+        self.assertEqual(self.run_git("rev-parse", "main"), self.base)
 
     def test_changed_main_or_out_of_scope_files_never_push(self):
         self.api.base = "f" * 40

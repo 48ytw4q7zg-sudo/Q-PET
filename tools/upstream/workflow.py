@@ -223,6 +223,31 @@ def prepare(root: Path, report_path: Path, worktree: Path, mode: str) -> int:
     return 0
 
 
+def record_publication_failure(api: GitHub, policy: dict, report_path: Path, report: dict,
+                               error: Exception) -> None:
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    # Only GitHub.request's fixed diagnostics are suitable for the public report.
+    # Other exceptions can include runner paths or command output.
+    detail = str(error)
+    if not isinstance(error, WorkflowError) or not detail.startswith(("GitHub API returned HTTP ", "GitHub API did not confirm ")):
+        detail = "Candidate publication did not complete. See the workflow log for the failed step."
+    report["lastAttempt"] = {"at": now, "status": "failed", "error": detail}
+    report["stage"].update({"status": "failed", "completedAt": now})
+    stage = report["stage"]
+    extra = (f"Candidate branch: `{stage['branch']}`. Candidate: `{stage['candidateCommit']}`. "
+             "This run did not start validation or merging. The candidate branch may already exist.")
+    # Every destination is independent, and a secondary reporting failure must
+    # never replace the publication error that stopped the validation gate.
+    for destination, action in (
+            ("the local report", lambda: save_report(report_path, report)),
+            ("the job summary", lambda: summary(report, extra)),
+            ("the observations branch", lambda: publish_report(api, policy, report))):
+        try:
+            action()
+        except Exception:
+            print("Could not record the publication failure in " + destination + "; the original failure is retained.", file=sys.stderr)
+
+
 def publish(root: Path, report_path: Path, worktree: Path) -> None:
     policy = policy_at(root)
     api = GitHub(policy["repository"], os.environ.get("GH_TOKEN", ""))
@@ -268,22 +293,28 @@ def publish(root: Path, report_path: Path, worktree: Path) -> None:
     git(worktree, "-c", "user.name=Q-PET upstream maintenance", "-c",
         "user.email=41898282+github-actions[bot]@users.noreply.github.com", "commit", "-m", "Update pinned upstream sources with Q-PET integration patches")
     candidate, tree = git(worktree, "rev-parse", "HEAD"), git(worktree, "rev-parse", "HEAD^{tree}")
+    # Retain the exact candidate even when its push or PR creation is rejected.
+    report["stage"].update({"candidateCommit": candidate, "candidateTree": tree})
+    save_report(report_path, report)
     environment = os.environ.copy()
     auth = base64.b64encode(("x-access-token:" + api.token).encode()).decode()
     environment.update({"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2",
                         "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth,
                         "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": ""})
-    git(worktree, "push", "https://github.com/" + policy["repository"] + ".git", "HEAD:refs/heads/" + branch, env=environment)
     body = MARKER + "\n\n## Upstream source update\n\n"
     body += "Pinned stable upstream sources were three-way merged with the current Q-PET vendor tree. Local integration changes are preserved; conflicts and contract/license changes stop the import.\n\n"
     body += f"Base: `{base}`\nCandidate: `{candidate}`\n\n"
     body += "The weekly workflow will validate this exact commit using the complete Windows/Linux, actual runtime and full source-install gates before merging. Runtime credentials and chat data are excluded.\n"
-    pr = api.request("POST", "/pulls", {"title": "Update compatible upstream sources", "head": branch,
-                                       "base": policy["defaultBranch"], "body": body})
-    report["stage"].update({"candidateCommit": candidate, "candidateTree": tree, "prNumber": pr["number"],
-                            "prUrl": pr["html_url"], "status": "testing"})
-    save_report(report_path, report)
-    publish_report(api, policy, report)
+    try:
+        git(worktree, "push", "https://github.com/" + policy["repository"] + ".git", "HEAD:refs/heads/" + branch, env=environment)
+        pr = api.request("POST", "/pulls", {"title": "Update compatible upstream sources", "head": branch,
+                                           "base": policy["defaultBranch"], "body": body})
+        report["stage"].update({"prNumber": pr["number"], "prUrl": pr["html_url"], "status": "testing"})
+        save_report(report_path, report)
+        publish_report(api, policy, report)
+    except (OSError, ValueError, WorkflowError, subprocess.SubprocessError) as error:
+        record_publication_failure(api, policy, report_path, report, error)
+        raise
     summary(report, "Candidate PR: " + pr["html_url"] + ". Installation has not changed.")
     output(candidate_sha=candidate, candidate_tree=tree, base_sha=base, pr_number=pr["number"])
 
