@@ -7,7 +7,7 @@
   "defaultBranch": "main",
   "workflow": "suite.yml",
   "statusRef": "refs/notes/qpet-upstream-status",
-  "cleanupMergedBranches": true,
+  "cleanupMergedBranches": false,
   "schedule": {
     "cron": "17 3 * * 1",
     "timezone": "UTC"
