@@ -91,6 +91,9 @@ internal static class UpstreamReviewChecks
             return Reply(prompt);
         }
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
+        JsonObject? weekly = null;
+        var weeklyContentMissing = false;
+        var weeklyCommit = new string('f', 40);
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var server = builder.Build();
@@ -100,6 +103,17 @@ internal static class UpstreamReviewChecks
             calls.Enqueue(path + context.Request.QueryString);
             if (phase == "redirect") return Results.Redirect("https://untrusted.example.invalid/source");
             if (phase == "oversized") return Results.Text(new string('x', 1024 * 1024 + 1), "application/json");
+            if (path.EndsWith("/git/ref/notes/qpet-upstream-status")) return weekly is null ? Results.NotFound() : Results.Json(new
+            {
+                @ref = "refs/notes/qpet-upstream-status", @object = new { type = "commit", sha = weeklyCommit,
+                    url = "https://untrusted.example.invalid/never-follow" }
+            });
+            if (path.EndsWith("/contents/third_party/upstream-status.json") && weeklyContentMissing) return Results.NotFound();
+            if (path.EndsWith("/contents/third_party/upstream-status.json")) return Results.Json(new
+            {
+                encoding = "base64", content = Convert.ToBase64String(Encoding.UTF8.GetBytes(new JsonObject
+                { ["schemaVersion"] = 1, ["weekly"] = weekly?.DeepClone() }.ToJsonString()))
+            });
             if (path.EndsWith("/releases")) return Results.Json(new[]
             {
                 new { tag_name = "v9.0.0-beta.1", prerelease = false, draft = false, target_commitish = tipSha, body = "not stable" },
@@ -447,7 +461,7 @@ internal static class UpstreamReviewChecks
                 var requestsAfterFallback = originalRequests.Count;
                 using var reopenedFallback = Service(invalid);
                 var restored = await reopenedFallback.CheckAsync(CancellationToken.None);
-                check(restored.Report?.Id == result.Report.Id && restored.Report?.ModelAssisted == false &&
+                check(restored.Report?.Id == result.Report!.Id && restored.Report?.ModelAssisted == false &&
                     restored.NextDueAt == result.NextDueAt && modelCalls == modelAfterFallback && originalRequests.Count == requestsAfterFallback,
                     "each model failure fallback survives restart without another request or charge: " + invalid);
             }
@@ -564,7 +578,7 @@ internal static class UpstreamReviewChecks
                     "a UTF-8 input budget overflow returns rules before sending any model request");
                 using var reopenedBudget = Service("input-budget");
                 var restored = await reopenedBudget.CheckAsync(CancellationToken.None);
-                check(restored.Report?.Id == result.Report.Id && restored.NextDueAt == result.NextDueAt && modelCalls == beforeModel,
+                check(restored.Report?.Id == result.Report!.Id && restored.NextDueAt == result.NextDueAt && modelCalls == beforeModel,
                     "an input-budget fallback survives restart without resetting the claimed model cadence");
             }
             phase = "no-impact"; modelMode = "valid";
@@ -574,6 +588,90 @@ internal static class UpstreamReviewChecks
                 check(result.Report is { ModelAssisted: true, PotentialImpact: false, Risk: "low" } && !result.Unread &&
                     result.Report.Components.All(item => item.Risk == "low" && item.Impact.Contains("未发现")),
                     "unchanged official baselines remain low risk without notification even if the model invents an impact conclusion");
+            }
+            foreach (var source in new[] { "llbot-docs", "maibot-docs" })
+            {
+                weekly = UpstreamChecks.WeeklyFixture(source, "high");
+                modelMode = "low-risk";
+                using var documentation = Service("weekly-" + source);
+                var result = await documentation.CheckAsync(CancellationToken.None);
+                var view = JsonSerializer.SerializeToNode(result, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                check(result.Report is { PotentialImpact: true, Risk: "high", ModelAssisted: true } && result.Unread &&
+                    result.Report.Summary.StartsWith("Q-PET 官方八来源周报", StringComparison.Ordinal) &&
+                    result.Report.Components.Single(row => row.Component == (source == "llbot-docs" ? "llbot" : "maibot")).Risk == "high" &&
+                    view?["report"]?["officialWeekly"]?["url"]?.GetValue<string>() ==
+                        "https://github.com/48ytw4q7zg-sudo/Q-PET/blob/" + weeklyCommit + "/docs/upstream-reports/2026-W49.md" &&
+                    !JsonSerializer.Serialize(result).Contains("private-untrusted-weekly-prose-fixture"),
+                    "an independent documentation-only weekly signal reaches local risk and unread reminders despite unchanged source and model downplaying: " + source);
+                var count = calls.Count; var paid = modelCalls;
+                check(!documentation.MarkRead(result.Report!.Id).Unread, "the official weekly signal uses the existing report acknowledgement");
+                using var reopened = Service("weekly-" + source);
+                var restored = await reopened.CheckAsync(CancellationToken.None);
+                check(restored.Report?.Id == result.Report.Id && !restored.Unread && modelCalls == paid && calls.Count == count &&
+                    restored.NextDueAt == result.NextDueAt,
+                    "weekly metadata and acknowledgement survive restart without extra source or model calls: " + source);
+            }
+            weekly = UpstreamChecks.WeeklyFixture(); ready = false;
+            using (var quietWeekly = Service("weekly-quiet"))
+            {
+                var result = await quietWeekly.CheckAsync(CancellationToken.None);
+                check(result.Report is { PotentialImpact: false, Risk: "low", ModelAssisted: false } && !result.Unread,
+                    "an eight-source no-impact weekly report does not generate a desktop warning");
+            }
+            weekly = UpstreamChecks.WeeklyFixture("maibot-docs", "high");
+            weekly["sources"]![7]!["repository"] = "attacker/docs";
+            using (var forgedWeekly = Service("weekly-forged"))
+            {
+                var result = await forgedWeekly.CheckAsync(CancellationToken.None);
+                check(result.Report is { PotentialImpact: true, Risk: "unknown" } &&
+                    result.Report.Limitations.Any(value => value.Contains("官方周报")) &&
+                    JsonSerializer.SerializeToNode(result, new JsonSerializerOptions(JsonSerializerDefaults.Web))?["report"]?["officialWeekly"] is null,
+                    "an invalid official weekly projection cannot lower source uncertainty or supply arbitrary source identities");
+            }
+            weekly = UpstreamChecks.WeeklyFixture("maibot-docs", "high"); weeklyContentMissing = true;
+            using (var missingNotes = Service("weekly-content-missing"))
+            {
+                var result = await missingNotes.CheckAsync(CancellationToken.None);
+                check(result.Report is { PotentialImpact: true, Risk: "unknown" } &&
+                    result.Report.Limitations.Any(value => value.Contains("官方周报")),
+                    "an existing notes ref with a missing pinned report remains an evidence gap instead of an absent legacy report");
+            }
+            weeklyContentMissing = false;
+            weekly = null; ready = true; modelMode = "valid";
+            var largeDirectory = Path.Combine(temporaryRoot, "upstream-review-large-legacy", "state");
+            Directory.CreateDirectory(largeDirectory);
+            var largeLegacy = JsonNode.Parse(validState)!;
+            foreach (var proof in largeLegacy["report"]!["evidence"]!.AsArray()) proof!["excerpt"] = new string('界', 2400);
+            foreach (var row in largeLegacy["report"]!["components"]!.AsArray())
+            {
+                row!["summary"] = new string('界', 800); row["impact"] = new string('界', 800);
+                row["validation"] = new JsonArray(Enumerable.Range(0, 4).Select(_ => JsonValue.Create(new string('界', 300))).ToArray());
+            }
+            largeLegacy["report"]!["summary"] = new string('界', 1200);
+            var largeFile = Path.Combine(largeDirectory, "upstream-review.json");
+            File.WriteAllText(largeFile, largeLegacy.ToJsonString());
+            check(new FileInfo(largeFile).Length < 512 * 1024, "a maximal historical fixture stays within the legacy state reader limit");
+            phase = "input-budget"; beforeModel = modelCalls;
+            using (var large = Service("large-legacy"))
+            {
+                var result = await large.CheckAsync(CancellationToken.None, manual: true);
+                var saved = JsonNode.Parse(File.ReadAllText(largeFile))!;
+                check(result.AttemptStatus == "completed" && result.Report is { ModelAssisted: false } &&
+                    new FileInfo(largeFile).Length <= 512 * 1024 && saved["report"] is null && saved["rules"]?["report"] is not null,
+                    "saving fresh rules evicts only a redundant old model report before the combined state exceeds 512 KiB");
+                var count = calls.Count;
+                using var restartedLarge = Service("large-legacy");
+                var restored = await restartedLarge.CheckAsync(CancellationToken.None);
+                check(restored.Report?.Id == result.Report!.Id && restored.NextDueAt == result.NextDueAt &&
+                    modelCalls == beforeModel && calls.Count == count && restored.Error.Length == 0,
+                    "the bounded fresh rules report and seven-day claim survive restart without another paid attempt");
+                saved.AsObject().Remove("rules");
+                File.WriteAllText(largeFile, saved.ToJsonString());
+                using var legacyReader = Service("large-legacy");
+                var downgraded = await legacyReader.CheckAsync(CancellationToken.None);
+                check(downgraded.NextDueAt == result.NextDueAt && downgraded.LastAttemptAt == result.LastAttemptAt &&
+                    downgraded.Error.Length == 0 && calls.Count == count && modelCalls == beforeModel,
+                    "an older writer dropping optional rules retains the paid claim after bounded cache eviction");
             }
             phase = "normal";
             foreach (var corrupt in new[] { "null-evidence", "null-component", "null-validation", "forged-link", "duplicate-evidence", "missing-report" })

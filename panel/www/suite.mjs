@@ -108,6 +108,14 @@ export function canStartReview(review, update) {
   return review?.available === true && !review.running && !update?.running && !update?.recoveryRequired;
 }
 
+export function officialWeeklyLink(weekly) {
+  if (weekly?.schemaVersion !== 1 || weekly.modelAssisted !== false ||
+      !/^[a-f0-9]{40}$/.test(weekly.reportCommit || '') ||
+      !/^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/.test(weekly.week || '')) return null;
+  const url = `https://github.com/48ytw4q7zg-sudo/Q-PET/blob/${weekly.reportCommit}/docs/upstream-reports/${weekly.week}.md`;
+  return weekly.url === url ? { label: `${weekly.week} 完整周报：源码、文档与验证建议`, url } : null;
+}
+
 export function upstreamReportDescription(report) {
   if (!report) return '尚无仓库检查报告。';
   if (!['automation-status-notes', 'automation-status-branch'].includes(report.source)) {
@@ -427,6 +435,11 @@ export function initSuite() {
       const intro = document.createElement('p'); intro.className = 'suite-review-summary';
       intro.textContent = `${report.summary || '报告未提供摘要。'}（${timeLabel(report.generatedAt)}；${report.modelAssisted ? '规则判定，模型补充摘要' : '规则报告，未调用模型'}）`;
       box.append(intro);
+      const weekly = officialWeeklyLink(report.officialWeekly);
+      if (weekly) {
+        const link = document.createElement('a'); link.textContent = weekly.label; link.href = weekly.url;
+        link.target = '_blank'; link.rel = 'noopener noreferrer'; box.append(link);
+      }
       const risks = { low: '低', medium: '中', high: '高', unknown: '待确认' };
       for (const component of Array.isArray(report.components) ? report.components : []) {
         const card = document.createElement('article'); card.className = 'suite-review-card';
@@ -543,7 +556,13 @@ export function initSuite() {
     const run = value.automationRun;
     mount.querySelector('#suite-upstream-automation').textContent = `GitHub 周检工作流：${state}${run ? ` · 最近运行${run.status === 'completed' ? run.conclusion === 'success' ? '成功' : `未成功（${run.conclusion || '结果未知'}）` : '尚未完成'} · ${timestamp(run.at)}` : ' · 尚无运行记录'}${value.stale ? '。当前为旧记录或检查未完成。' : '。'}`;
     const report = value.report;
-    mount.querySelector('#suite-upstream-report').textContent = upstreamReportDescription(report);
+    const reportLabel = mount.querySelector('#suite-upstream-report');
+    reportLabel.textContent = upstreamReportDescription(report);
+    const weekly = officialWeeklyLink(report?.weekly);
+    if (weekly) {
+      const link = document.createElement('a'); link.textContent = weekly.label; link.href = weekly.url;
+      link.target = '_blank'; link.rel = 'noopener noreferrer'; reportLabel.append(document.createTextNode(' '), link);
+    }
     const mainLink = upstreamMainLink(value);
     mount.querySelector('#suite-upstream-links').replaceChildren(link('周检工作流', value.workflowUrl), link('检查报告', value.reportUrl),
       ...(mainLink ? [link(mainLink.label, mainLink.url)] : []),

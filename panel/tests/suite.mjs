@@ -3,9 +3,21 @@ import assert from 'node:assert/strict';
 import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capabilityPatch, personaPatch, capabilityDescription,
   upstreamDescription, upstreamMainDescription, upstreamMainLink, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription,
   upstreamReviewDescription, upstreamReportDescription, localUpdateDescription, reviewEvidenceLinks, canStartReview,
-  updatePreviewStatus, updateRequest } from '../www/suite.mjs';
+  updatePreviewStatus, updateRequest, officialWeeklyLink } from '../www/suite.mjs';
 import { socialSettingsPatch } from '../www/social.mjs';
 import { maintenanceBubble } from '../www/maintenance-notice.mjs';
+
+test('official weekly links bind the fixed repository, immutable report commit and ISO week', () => {
+  const reportCommit = 'a'.repeat(40), week = '2026-W49';
+  const url = `https://github.com/48ytw4q7zg-sudo/Q-PET/blob/${reportCommit}/docs/upstream-reports/${week}.md`;
+  const value = { schemaVersion: 1, modelAssisted: false, reportCommit, week, url };
+  assert.deepEqual(officialWeeklyLink(value), { label: '2026-W49 完整周报：源码、文档与验证建议', url });
+  for (const bad of [null, { ...value, schemaVersion: 2 }, { ...value, modelAssisted: true },
+    { ...value, reportCommit: '../main' }, { ...value, week: '2026-W54' },
+    { ...value, url: url.replace('48ytw4q7zg-sudo', 'untrusted') }, { ...value, url: url + '?token=fixture' }]) {
+    assert.equal(officialWeeklyLink(bad), null);
+  }
+});
 
 test('weekly review shows paused, unavailable and failed states without presenting an old report as fresh', () => {
   assert.match(upstreamReviewDescription({ available: false }), /安装完整源码/);
