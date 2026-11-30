@@ -290,6 +290,54 @@ internal static class UpstreamReviewChecks
                     modelCalls == callsBeforeLease && calls.Count == requestsBeforeLease,
                     "deferred legacy migration completes after lease release without retrying the already recorded review");
             }
+            foreach (var condition in new[] { "paused", "api-disabled" })
+            {
+                var name = "exact-v2-" + condition;
+                var directory = Path.Combine(temporaryRoot, "upstream-review-" + name, "state");
+                Directory.CreateDirectory(directory);
+                var file = Path.Combine(directory, "upstream-review.json");
+                var versionTwo = legacyTemplate.DeepClone().AsObject();
+                versionTwo["schemaVersion"] = 2;
+                versionTwo["enabled"] = condition != "paused";
+                versionTwo["readReportId"] = versionTwo["report"]!["id"]!.GetValue<string>();
+                var originalAttempt = versionTwo["lastAttemptAt"]!.GetValue<DateTimeOffset>();
+                var originalDueAt = versionTwo["nextDueAt"]!.GetValue<DateTimeOffset>();
+                var original = versionTwo.ToJsonString();
+                File.WriteAllText(file, original);
+                var callsBeforeConversion = modelCalls;
+                var requestsBeforeConversion = calls.Count;
+                ready = condition != "api-disabled";
+                using var conversion = Service(name);
+                var readOnly = conversion.Get();
+                check(readOnly.AttemptStatus == "completed" && readOnly.Report?.Id == second.Report?.Id && !readOnly.Unread &&
+                    readOnly.NextDueAt == originalDueAt && File.ReadAllText(file) == original,
+                    "an exact v2 report is readable without converting the state file during status requests: " + condition);
+                using (var lease = new FileStream(Path.Combine(directory, "upstream-review.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var deferred = await conversion.CheckAsync(CancellationToken.None);
+                    check(deferred.Error.Contains("迁移") && deferred.Report?.Id == second.Report?.Id &&
+                        File.ReadAllText(file) == original && modelCalls == callsBeforeConversion && calls.Count == requestsBeforeConversion,
+                        "v2 compatibility conversion defers behind the existing cross-process lease without rewriting or requesting: " + condition);
+                }
+                var converted = await conversion.CheckAsync(CancellationToken.None);
+                var savedText = File.ReadAllText(file);
+                var saved = JsonNode.Parse(savedText)!;
+                var expected = versionTwo.DeepClone();
+                expected["schemaVersion"] = 1;
+                check(JsonNode.DeepEquals(saved, expected) && converted.LastAttemptAt == originalAttempt && converted.NextDueAt == originalDueAt &&
+                    converted.LastSuccessAt == second.LastSuccessAt && converted.Enabled == (condition != "paused") &&
+                    converted.AttemptStatus == "completed" && !converted.Unread && converted.Error.Length == 0 &&
+                    modelCalls == callsBeforeConversion && calls.Count == requestsBeforeConversion,
+                    "lease release converts valid v2 to v1 while preserving every persisted field and the API schedule: " + condition);
+                ready = true;
+                using var reopenedVersionOne = Service(name);
+                var restored = await reopenedVersionOne.CheckAsync(CancellationToken.None);
+                var manual = await reopenedVersionOne.CheckAsync(CancellationToken.None, manual: true);
+                check(restored.Report?.Id == second.Report?.Id && restored.LastAttemptAt == originalAttempt && restored.NextDueAt == originalDueAt &&
+                    restored.Enabled == (condition != "paused") && !restored.Unread && manual.Error.Contains("15") &&
+                    File.ReadAllText(file) == savedText && modelCalls == callsBeforeConversion && calls.Count == requestsBeforeConversion,
+                    "restarted v1-compatible records keep the original due date, read state and manual cooldown with no repeated API call: " + condition);
+            }
             foreach (var invalidSkew in new[] { "legacy-negative", "legacy-too-large", "new-positive", "legacy-invalid-report" })
             {
                 var name = "legacy-clock-invalid-" + invalidSkew;

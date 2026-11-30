@@ -26,6 +26,9 @@ class GitFixture(unittest.TestCase):
         self.command("init", "-b", "main")
         self.command("config", "core.autocrlf", "false")
         (self.repo / "source.txt").write_text("base\n")
+        workflow_path = self.repo / ".github/workflows/suite.yml"
+        workflow_path.parent.mkdir(parents=True)
+        workflow_path.write_text("name: Fixture\non: push\njobs: {}\n")
         self.command("add", ".")
         self.command("commit", "-m", "base")
         self.base = self.command("rev-parse", "HEAD")
@@ -85,10 +88,10 @@ class GitFixture(unittest.TestCase):
         reference = self.reference("refs/heads/" + name)
         return {"name": name, "commit": {"sha": reference["object"]["sha"]}, "protected": name in self.protected} if reference else None
 
-    def create_tree(self, entries):
+    def create_tree(self, entries, base_tree=None):
         with tempfile.TemporaryDirectory() as directory:
             env = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
-            self.command("read-tree", "--empty", root=self.remote, extra_env=env)
+            self.command("read-tree", base_tree or "--empty", root=self.remote, extra_env=env)
             for entry in entries:
                 self.command("update-index", "--add", "--cacheinfo", entry["mode"], entry["sha"], entry["path"],
                              root=self.remote, extra_env=env)
@@ -130,6 +133,10 @@ class GitFixture(unittest.TestCase):
                 if self.advance_main and self.main_reads > 1:
                     self.command("update-ref", name, self.unmerged, root=self.remote)
             return self.reference(name)
+        if method == "GET" and parsed.path.startswith("/git/commits/"):
+            sha = parsed.path.removeprefix("/git/commits/")
+            return {"sha": sha, "tree": {"sha": self.command("rev-parse", sha + "^{tree}", root=self.remote)},
+                    "parents": [{"sha": parent} for parent in self.command("show", "-s", "--format=%P", sha, root=self.remote).split()]}
         if method == "GET" and parsed.path == "/contents/" + workflow.STATUS_PATH:
             ref = query["ref"][0]
             result = self.command("show", ref + ":" + workflow.STATUS_PATH, root=self.remote, check=False)
@@ -141,7 +148,7 @@ class GitFixture(unittest.TestCase):
         if method == "POST" and path == "/git/blobs":
             return {"sha": self.command("hash-object", "-w", "--stdin", data=body["content"], root=self.remote)}
         if method == "POST" and path == "/git/trees":
-            return {"sha": self.create_tree(body["tree"])}
+            return {"sha": self.create_tree(body["tree"], body.get("base_tree"))}
         if method == "POST" and path == "/git/commits":
             return self.create_commit(body["tree"], body["parents"], body["message"])
         if method == "POST" and path == "/git/refs":
@@ -258,6 +265,9 @@ class ReportNotesTests(GitFixture):
         self.assertEqual(self.command("show", "-s", "--format=%P", first, root=self.remote), "")
         self.assertEqual(self.command("show", "-s", "--format=%P", second, root=self.remote), first)
         self.assertEqual(self.command("ls-tree", "-r", "--name-only", second, root=self.remote), workflow.STATUS_PATH)
+        trees = [body for method, path, body in self.calls if (method, path) == ("POST", "/git/trees")]
+        self.assertNotIn("base_tree", trees[0])
+        self.assertEqual(trees[1]["base_tree"], self.command("rev-parse", first + "^{tree}", root=self.remote))
         self.assertEqual(self.branch("main")["commit"]["sha"], self.main)
         self.assertFalse(any(path.startswith("/git/refs/heads/") or (method == "PUT" and path.startswith("/contents/")) for method, path, _ in self.calls))
 
@@ -271,9 +281,24 @@ class ReportNotesTests(GitFixture):
         self.assertEqual(result["branches"][0]["status"], "deleted")
         notes = self.reference(workflow.STATUS_REF)["object"]["sha"]
         self.assertEqual(self.command("show", "-s", "--format=%P", notes, root=self.remote), old)
-        self.assertEqual(self.command("ls-tree", "-r", "--name-only", notes, root=self.remote), workflow.STATUS_PATH)
+        def untouched_entries(commit):
+            return [line for line in self.command("ls-tree", "-r", commit, root=self.remote).splitlines()
+                    if line.split("\t", 1)[1] != workflow.STATUS_PATH]
+        original = untouched_entries(old)
+        self.assertTrue(any(line.endswith("\t.github/workflows/suite.yml") for line in original))
+        self.assertEqual(untouched_entries(notes), original)
+        self.assertEqual(self.command("diff-tree", "--no-commit-id", "--name-only", "-r", old, notes, root=self.remote), workflow.STATUS_PATH)
         self.assertEqual(workflow.report_at(self.api, self.policy), report)
         self.assertEqual(self.command("merge-base", "--is-ancestor", old, notes, root=self.remote, check=False).returncode, 0)
+        updated_report = {**report, "lastAttempt": {"status": "ok"}}
+        updated = workflow.publish_report(self.api, self.policy, updated_report)
+        self.assertEqual(self.command("show", "-s", "--format=%P", updated, root=self.remote), notes)
+        self.assertEqual(untouched_entries(updated), original)
+        self.assertEqual(self.command("diff-tree", "--no-commit-id", "--name-only", "-r", notes, updated, root=self.remote), workflow.STATUS_PATH)
+        self.assertEqual(workflow.report_at(self.api, self.policy), updated_report)
+        trees = [body for method, path, body in self.calls if (method, path) == ("POST", "/git/trees")]
+        self.assertEqual([body["base_tree"] for body in trees],
+                         [self.command("rev-parse", commit + "^{tree}", root=self.remote) for commit in (old, notes)])
         self.assertEqual(self.branch("main")["commit"]["sha"], self.main)
 
     def test_legacy_branch_with_unique_source_is_never_deleted_or_silently_archived(self):

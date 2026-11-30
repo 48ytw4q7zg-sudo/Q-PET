@@ -181,7 +181,7 @@ def restore_report(api: GitHub, policy: dict, path: Path) -> None:
 
 
 def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: str | None = None) -> str:
-    """Append a report-only commit under notes without creating a branch."""
+    """Append a report change under notes while preserving the parent's tree."""
     reference = status_ref(policy)
     payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if len(payload.encode("utf-8")) > 1024 * 1024 or report.get("schemaVersion") != 1 or not isinstance(report.get("lastAttempt"), dict):
@@ -202,12 +202,26 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
             parents = [legacy["object"]["sha"]]
         if expected_legacy is not None and parents != [expected_legacy]:
             raise WorkflowError("The legacy report branch changed during migration; it was retained.")
+    base_tree = None
+    if parents:
+        parent = api.request("GET", "/git/commits/" + parents[0])
+        if (not isinstance(parent, dict) or parent.get("sha") != parents[0]
+                or not isinstance(parent.get("tree"), dict)
+                or not isinstance(parent["tree"].get("sha"), str)
+                or not SHA.fullmatch(parent["tree"]["sha"])):
+            raise WorkflowError("The previous upstream report has an invalid tree identity.")
+        base_tree = parent["tree"]["sha"]
     blob = api.request("POST", "/git/blobs", {"content": payload, "encoding": "utf-8"})
     if not SHA.fullmatch(blob.get("sha", "")):
         raise WorkflowError("GitHub did not confirm the report blob.")
-    tree = api.request("POST", "/git/trees", {"tree": [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]})
+    tree_body = {"tree": [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]}
+    if base_tree is not None:
+        # Omitting base_tree would delete every other parent path, including
+        # workflows inherited during legacy migration. Only the report changes.
+        tree_body["base_tree"] = base_tree
+    tree = api.request("POST", "/git/trees", tree_body)
     if not SHA.fullmatch(tree.get("sha", "")):
-        raise WorkflowError("GitHub did not confirm the report-only tree.")
+        raise WorkflowError("GitHub did not confirm the report tree.")
     committed = api.request("POST", "/git/commits", {"message": "Record Q-PET upstream maintenance result",
         "tree": tree["sha"], "parents": parents})
     head = committed.get("sha", "")

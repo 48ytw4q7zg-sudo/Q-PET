@@ -163,6 +163,52 @@ def exclusive(path: Path):
         stream.close()
 
 
+class LifecycleLocks:
+    """Keep every participating generation locked through activation/recovery.
+
+    The supervisor owns the anchor lock across worker termination. A replacement
+    worker must reacquire generation locks without waiting: another lifecycle
+    command may have acquired one during handoff, so recovery must then stop
+    before touching either installation, its processes or the activation pointer.
+    """
+    def __init__(self, anchor: Path, home: Path, *, anchor_held: bool = False):
+        self.anchor, self.home = plain(anchor), plain(home)
+        self.anchor_held = anchor_held
+        self.stack = ExitStack()
+        self.roots: set[Path] = set()
+        self.entered = False
+
+    def __enter__(self):
+        if self.entered:
+            raise LocalFailure("update_busy")
+        self.entered = True
+        if self.anchor_held:
+            self.roots.add(self.anchor)
+        try:
+            self.hold(self.anchor)
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def hold(self, *roots: Path):
+        if not self.entered:
+            raise LocalFailure("invalid_installation")
+        for root in roots:
+            root = generation_root(self.anchor, str(root), self.home)
+            if root not in self.roots:
+                self.stack.enter_context(exclusive(root / "state/control.lock"))
+                self.roots.add(root)
+
+    def close(self):
+        self.stack.close()
+        self.roots.clear()
+        self.entered = False
+
+    def __exit__(self, *_):
+        self.close()
+
+
 def files(root: Path):
     """Enumerate ordinary files, including unknown user data, without links."""
     if not root.exists():
@@ -558,10 +604,13 @@ class WindowsRuntime:
 
 
 class Transaction:
-    def __init__(self, anchor: Path, home: Path, job: str, runtime, rollback: bool = False):
+    def __init__(self, anchor: Path, home: Path, job: str, runtime, rollback: bool = False, *, locks: LifecycleLocks):
         if not JOB.fullmatch(job):
             raise LocalFailure("invalid_installation")
         self.anchor, self.home, self.job, self.runtime = plain(anchor), plain(home), job, runtime
+        if not locks.entered or locks.anchor != self.anchor or locks.home != self.home:
+            raise LocalFailure("invalid_installation")
+        self.locks = locks
         self.old = active_root(self.anchor, self.home)
         self.old_state = installed(self.old, self.home)
         self.directory = self.anchor / "updates" / job
@@ -631,6 +680,12 @@ class Transaction:
         self.journal(phase="completed")
 
     def execute(self, prepare: Callable | None = None):
+        self.locks.hold(self.old)
+        if active_root(self.anchor, self.home) != self.old:
+            raise LocalFailure("update_busy")
+        self.old_state = installed(self.old, self.home)
+        self.report.update(fromCommit=source_commit(self.old_state),
+            fromGeneration="" if self.old == self.anchor else self.old.parent.name)
         self.stage("validating")
         if self.directory.exists():
             raise LocalFailure("update_busy")
@@ -676,6 +731,10 @@ class Transaction:
             self.stage("testing")
             self.runtime.test(self.source, self.new)
             target = self.new
+        # The candidate installer needs its own root lock while building. Take
+        # over only after build/tests finish, but before stopping old processes
+        # or publishing a pointer that public lifecycle commands can follow.
+        self.locks.hold(self.old, target)
         state = self.runtime.inspect(self.old)
         if (not isinstance(state, dict) or not isinstance(state.get("components"), list)
                 or any(value not in {"llbot", "astrbot", "maibot"} for value in state["components"]) or not isinstance(state.get("desktop"), bool)):
@@ -705,8 +764,14 @@ class Transaction:
         restored = False
         if path.exists():
             journal = read(path)
-            if journal.get("jobId") == self.job and journal.get("phase") in {"verified", "completed"} and journal.get("completion"):
+            if journal.get("jobId") == self.job and journal.get("phase") != "recovered":
+                old = generation_root(self.anchor, journal["oldRoot"], self.home)
                 target = generation_root(self.anchor, journal["nextRoot"], self.home)
+                # Acquire both before even the verified-record replay. A killed
+                # worker released its handles; never race a command that took
+                # over either generation before the recovery worker arrived.
+                self.locks.hold(old, target)
+            if journal.get("jobId") == self.job and journal.get("phase") in {"verified", "completed"} and journal.get("completion"):
                 if active_root(self.anchor, self.home) != target:
                     raise LocalFailure("rollback_failed")
                 self.report = journal["completion"]
@@ -714,8 +779,6 @@ class Transaction:
                 self.journal(phase="completed")
                 return
             if journal.get("jobId") == self.job and journal.get("phase") not in {"completed", "recovered"}:
-                old = generation_root(self.anchor, journal["oldRoot"], self.home)
-                target = generation_root(self.anchor, journal["nextRoot"], self.home)
                 self.stage("recovery")
                 if journal.get("phase") in {"activating", "published"}:
                     self.runtime.stop_panel(target)
@@ -743,8 +806,15 @@ def work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool 
         if key.upper().startswith("GIT_"):
             os.environ.pop(key)
     os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    # Unlike an execute-only ExitStack, this scope also protects every error,
+    # previous-journal recovery and timeout-recovery path until it is finished.
+    with LifecycleLocks(anchor, home, anchor_held=True) as locks:
+        return _locked_work(anchor, home, job, rollback, recover_only, locks)
+
+
+def _locked_work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool, locks: LifecycleLocks) -> int:
     runtime = WindowsRuntime(anchor, home, time.monotonic() + (300 if recover_only else TOTAL_SECONDS - 360))
-    transaction = Transaction(anchor, home, job, runtime, rollback)
+    transaction = Transaction(anchor, home, job, runtime, rollback, locks=locks)
     if recover_only:
         if (anchor / REPORT).exists():
             transaction.report = read(anchor / REPORT)
@@ -758,7 +828,7 @@ def work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool 
         pending = read(anchor / JOURNAL) if (anchor / JOURNAL).exists() else {}
         if pending.get("phase") not in {None, "completed", "recovered"}:
             try:
-                prior = Transaction(anchor, home, pending["jobId"], runtime)
+                prior = Transaction(anchor, home, pending["jobId"], runtime, locks=locks)
                 prior.directory.mkdir(parents=True, exist_ok=True)
                 prior.recover("interrupted")
             except Exception:
@@ -771,10 +841,7 @@ def work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool 
             transaction.report.update(fromCommit=source_commit(transaction.old_state),
                 fromGeneration="" if transaction.old == anchor else transaction.old.parent.name)
             runtime.log_directory = transaction.directory / "logs"
-        with ExitStack() as stack:
-            if transaction.old != anchor:
-                stack.enter_context(exclusive(transaction.old / "state/control.lock"))
-            transaction.execute()
+        transaction.execute()
         return 0
     except Blocked:
         code = "upstream_blocked"

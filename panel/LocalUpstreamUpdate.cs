@@ -39,7 +39,7 @@ internal sealed class LocalUpstreamUpdate
     private static readonly Dictionary<string, string> Errors = new(StringComparer.Ordinal)
     {
         ["invalid_installation"] = InvalidInstallation,
-        ["update_busy"] = "已有本地更新任务正在运行。",
+        ["update_busy"] = "已有组件安装、启动、停止或更新操作正在进行，请完成后重试。",
         ["source_invalid"] = "更新源码未通过完整性或来源校验。",
         ["upstream_blocked"] = "上游更新尚未满足执行条件。",
         ["check_failed"] = "本次上游检查未完成，请稍后重新检查。",

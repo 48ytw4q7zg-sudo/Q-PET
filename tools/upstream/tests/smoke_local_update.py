@@ -48,6 +48,26 @@ Write-Output 'Actual backend executable paths match the selected generation.'
 """
 
 
+LIFECYCLE_LOCK_CHECK = r"""
+param([string]$OldRoot, [string]$TargetRoot)
+$ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $TargetRoot 'control/tools/suite/QPetSuite.psm1') -Force -DisableNameChecking
+foreach ($root in @($OldRoot, $TargetRoot)) {
+    if (!(Test-Path -LiteralPath (Join-Path $root 'state/control.lock') -PathType Leaf)) { throw 'The lifecycle lock does not exist.' }
+    $handle = $null
+    $blocked = $false
+    try { $handle = Enter-QPetSuiteLock $root }
+    catch {
+        if ($_.Exception.Message -notlike 'Another Q-PET suite installation or lifecycle operation is in progress.*') { throw }
+        $blocked = $true
+    }
+    finally { if ($handle) { $handle.Dispose() } }
+    if (!$blocked) { throw 'A competing Windows lifecycle operation acquired a generation during the update transaction.' }
+}
+Write-Output 'Actual Windows lifecycle FileShare.None locks reject both transaction generations.'
+"""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
@@ -64,6 +84,11 @@ def main():
     settings = local.read(anchor / "config/suite.json")
     if settings["qq"]["enabled"] or settings["model"]["enabled"] or (anchor / local.POINTER).exists():
         raise RuntimeError("The local update gate requires a fresh, unconfigured source installation.")
+    with local.LifecycleLocks(anchor, home) as locks:
+        exercise(repository, anchor, home, locks)
+
+
+def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleLocks):
     runtime = local.WindowsRuntime(anchor, home, time.monotonic() + 3600)
     created = {}
     for directory in (anchor / "instances/llbot", anchor / "instances/astrbot/data", anchor / "instances/maibot", home / "social"):
@@ -74,10 +99,12 @@ def main():
         sentinel.write_bytes(b"Q-PET preserved private fixture\0" + os.urandom(64))
         created[sentinel] = sentinel.read_bytes()
     initial_settings = local.read(anchor / "config/suite.json")
-    transaction = local.Transaction(anchor, home, uuid.uuid4().hex, runtime)
+    transaction = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, locks=locks)
     expected_commit = git(repository, "rev-parse", "HEAD").stdout.decode().strip()
     generation_check = Path(os.environ["RUNNER_TEMP"]) / ("qpet-generation-" + uuid.uuid4().hex + ".ps1")
     generation_check.write_text(GENERATION_CHECK, encoding="utf-8")
+    lock_check = generation_check.with_name(generation_check.stem + "-locks.ps1")
+    lock_check.write_text(LIFECYCLE_LOCK_CHECK, encoding="utf-8")
 
     def verify_generation(selected, inactive=None):
         command = [runtime.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(generation_check),
@@ -91,11 +118,26 @@ def main():
         value.report["toCommit"] = expected_commit
         return {"stage": {"status": "ready"}}
 
+    start, panel = runtime.start, runtime.panel
+
+    def verify_locks():
+        runtime.run([runtime.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(lock_check),
+            "-OldRoot", str(anchor), "-TargetRoot", str(transaction.new)], "test_failed", 60, log=True)
+
+    def guarded_start(root, state):
+        verify_locks()
+        start(root, state)
+
+    def guarded_panel(root, state):
+        verify_locks()
+        panel(root, state)
+
     try:
         # Real installed processes establish a meaningful stop/restart boundary;
         # both use the verified default configuration with QQ/model disabled.
         runtime.start(anchor, {"components": ["astrbot", "maibot"], "desktop": False})
         verify_generation(anchor)
+        runtime.start, runtime.panel = guarded_start, guarded_panel
         transaction.execute(reviewed_candidate)
         report = local.read(anchor / local.REPORT)
         if report["status"] != "completed" or not report["activated"] or not report["healthVerified"] or not report["backupVerified"]:
@@ -115,7 +157,7 @@ def main():
         newer.write_bytes(b"new conversation after activation")
         shared = home / "social/qpet-post-update-fixture.bin"
         shared.write_bytes(b"new Q-PET history after activation")
-        rollback = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, rollback=True)
+        rollback = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, rollback=True, locks=locks)
         rollback.execute()
         report = local.read(anchor / local.REPORT)
         if report["status"] != "rolled_back" or local.active_root(anchor, home) != anchor or not report["retainedNewerData"]:
@@ -126,6 +168,7 @@ def main():
         print(json.dumps({"actualWindowsInstall": True, "isolatedRuntimeSmokes": 5,
             "activatedAndHealthVerified": True, "rollbackHealthVerified": True,
             "actualGenerationProcessesVerified": True,
+            "actualWindowsLifecycleLocksVerified": True,
             "privateFilesPreserved": len(created), "newerDataRetained": True, "commit": expected_commit}))
     finally:
         try:
@@ -134,6 +177,7 @@ def main():
             runtime.stop(active)
         finally:
             generation_check.unlink(missing_ok=True)
+            lock_check.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

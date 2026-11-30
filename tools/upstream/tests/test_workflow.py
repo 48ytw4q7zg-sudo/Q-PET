@@ -154,13 +154,17 @@ class FakeGitHub:
             return None
         if path == "/git/ref/notes/qpet-upstream-status":
             return self.reference()
+        if method == "GET" and path.startswith("/git/commits/"):
+            return self.commits[path.removeprefix("/git/commits/")]
         if method == "POST" and path == "/git/blobs":
             sha = hashlib.sha1(body["content"].encode()).hexdigest()
             self.blobs[sha] = body["content"]
             return {"sha": sha}
         if method == "POST" and path == "/git/trees":
             sha = hashlib.sha1(json.dumps(body).encode()).hexdigest()
-            self.trees[sha] = body["tree"]
+            entries = {entry["path"]: entry for entry in self.trees[body["base_tree"]]} if "base_tree" in body else {}
+            entries.update({entry["path"]: entry for entry in body["tree"]})
+            self.trees[sha] = list(entries.values())
             return {"sha": sha}
         if method == "POST" and path == "/git/commits":
             sha = hashlib.sha1(json.dumps(body).encode()).hexdigest()
@@ -189,6 +193,31 @@ class FakeGitHub:
         if method == "POST" and path == "/pulls":
             return {"number": 123, "html_url": "https://github.com/48ytw4q7zg-sudo/Q-PET/pull/123"}
         raise AssertionError((method, path))
+
+
+class ReportTreeIdentityTests(unittest.TestCase):
+    def test_invalid_parent_identity_stops_before_any_report_or_reference_write(self):
+        report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
+        for replacement in (None, {"sha": "f" * 40, "tree": {"sha": "a" * 40}},
+                            {"tree": None}, {"tree": {"sha": "invalid"}}, {"tree": {"sha": None}}):
+            with self.subTest(replacement=replacement):
+                api = FakeGitHub("b" * 40)
+                original = workflow.publish_report(api, {}, report)
+                parent = copy.deepcopy(replacement)
+                if isinstance(parent, dict) and "sha" not in parent:
+                    parent["sha"] = original
+                actual = api.request
+                def broken_parent(method, path, body=None, **kwargs):
+                    if (method, path) == ("GET", "/git/commits/" + original):
+                        api.calls.append((method, path, body))
+                        return parent
+                    return actual(method, path, body, **kwargs)
+                api.calls.clear()
+                with patch.object(api, "request", side_effect=broken_parent), \
+                     self.assertRaisesRegex(workflow.WorkflowError, "invalid tree identity"):
+                    workflow.publish_report(api, {}, report)
+                self.assertEqual(api.ref, original)
+                self.assertFalse(any(method != "GET" for method, _path, _body in api.calls))
 
 
 class PublicationTests(unittest.TestCase):
