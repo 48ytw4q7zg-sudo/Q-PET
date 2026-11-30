@@ -10,30 +10,36 @@
 
 最多 6 轮，每轮最多 3 个目标；同一问题连续两轮不收敛或整轮没有新验收进展即停止并记录根因。
 
-### 第 1 轮：审计、删除策略、操作计划（进行中）
+### 第 1 轮：审计、删除策略、操作计划（完成）
 
 - 只读审计完成，见 `docs/ops/audit.md` 及三个细分审计。
 - 已核实只有 main、PR #1–#12 均已合并、R1–R4 基线已修、Actions 创建 PR 许可已开、默认只读、仓库自动删头分支关闭。
-- 操作/恢复方案先写入 `docs/ops/change-plan.md`；暂停自动删除的新测试先失败（complete != disabled），策略置 false 后 `python -B -m unittest tools.upstream.tests.test_cleanup_branches -v` 全部 15 项通过。[PR #13](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/13)，head cc518eca9f33a216ab5f3133681769a701ab4ecd，CI 46444978296 运行中。
+- 操作/恢复方案先写入 `docs/ops/change-plan.md`；暂停自动删除的新测试先失败（complete != disabled），策略置 false 后 15 项通过。[PR #13](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/13) 在完整 CI [46444978296](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46444978296) 五项作业成功后合并为 068b4b5468961b4fe4be2a6a7338cf1d3b4dd71b。
 
 ### 第 2 轮：个人设置、套件扩展、规则报告（进行中）
 
 - B2 同 schema 扩展配置修复完成：先复现未知字段拒绝升级及未来 schema 被 patch 降级，再分离磁盘兼容与递归 API 白名单；配置测试 42 通过，本机事务 35 项中 33 通过、2 项 Linux 平台跳过。公开状态不泄露私有扩展；原 require_preserved 继续生效。[PR #15](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/15)，head 26ff120f6476b3abce10d762bc691b032f08a82b，CI进行中。
-- B1 真实 PetStore/SocialEngine/Live2D/记忆往返先复现 31 项失败，修复后 51 assertions 通过；包含实际 PanelService 状态/设置/动作序列化的私有扩展隔离、API白名单、未来schema拒写。[PR #17](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/17)，head a207be7c572005af3f8f48ab9b5fef5de37de7f4，CI进行中。
+- B1 真实 PetStore/SocialEngine/Live2D/记忆往返先复现 31 项失败，修复后 51 assertions 通过；包含实际 PanelService 状态/设置/动作序列化的私有扩展隔离、API白名单、未来schema拒写。[PR #17](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/17)，head a207be7c572005af3f8f48ab9b5fef5de37de7f4，完整 CI [46447316181](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46447316181) 已成功，等待前置 PR 合并。
 - D5 无模型规则报告先复现失败，修复后独立 76 assertions 通过；完整 CoreChecks 在最终3个追加断言前为 592 assertions 通过。UI无Key状态先红后绿，Node 62 项全通过。已接入规则优先、模型失败降级、v1状态兼容和不打断聊天的桌宠提醒。
+
+### 第 3 轮：周归档、条件通知、分支确认控制（进行中）
+
+- D3/D4 增加 6 个源码仓库、2 个独立文档仓库的固定来源检查；API 解析默认分支后固定提交，不猜分支名。带 beta 后缀的错误稳定标记仍归预览；300 文件截断和取证失败明确为未知。
+- 无模型 Key 生成规则 JSON 与 `docs/upstream-reports/YYYY-Www.md`，按 Asia/Singapore 周边界编号。notes 历史仅继承校验过的周 Markdown；其余源码/workflow 仍取当前 main。
+- 仅潜在影响或证据缺口开 issue；同周同内容不重复，变化更新原 issue，写入回执丢失时先读回核实。58 项周报、发布和分支 fixture 回归通过；尚待新 workflow 的真实运行验证。
+- 另外收到 #14、#16、#19、#20、#21。逐个审查，不盲合并重复更新器；#14/#16 的原精确 head 完整 CI 已成功，但与本轮 main 的冲突需先解决再验证。
 
 ## 确认的缺口 / 阻塞
 
-- 设置封闭类型在真实面板保存时丢未知字段；suite 同 schema 扩展字段会拒绝升级。
-- 无 Key/模型失败不生成规则报告；风险依赖模型；缺周 Markdown/条件 issue。
+- 设置保留、规则报告与周归档的修复已分别落地，完整发布状态以对应 PR/CI 为准。
 - 本机更新直接上游构建且 SkipQPet；缺稳定通道、预览、二次确认和备份保留策略。
 - 新的 GPLv2-only 与 v3 单一作品合并方案被许可不兼容阻断；保留独立组件技术边界。
 - Q-PET 自有代码/AstrBot 桥授权、角色素材再分发依据未闭环；不能自行更改 LICENSE 或发布新的整包。
-- 新建工作分支删除须先 archive tag，再请用户确认；当前没有待删除分支。
+- 新建工作分支删除须先 archive tag，再请用户确认；合并完成后统一生成精确清单。
 
 ## 下一步
 
-完成本轮删除策略回归并通过 CI；并行安排设置保留和规则周报的独立小修。验收记录写实际结果，不用计划或 fixture 冒充真实运行。
+完成当前 PR 的完整 CI 与依赖顺序合并；准备整套更新的不可变预览与单指针程序代际验证。验收记录写实际结果，不用计划或 fixture 冒充真实运行。
 
 ## 决策日志
 

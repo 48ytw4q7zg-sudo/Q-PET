@@ -138,6 +138,15 @@ class GitFixture(unittest.TestCase):
             sha = parsed.path.removeprefix("/git/commits/")
             return {"sha": sha, "tree": {"sha": self.command("rev-parse", sha + "^{tree}", root=self.remote)},
                     "parents": [{"sha": parent} for parent in self.command("show", "-s", "--format=%P", sha, root=self.remote).split()]}
+        if method == "GET" and parsed.path.startswith("/git/trees/"):
+            sha = parsed.path.removeprefix("/git/trees/")
+            entries = []
+            for item in self.command("ls-tree", "-z", sha, root=self.remote).split("\0"):
+                if item:
+                    metadata, name = item.split("\t", 1)
+                    mode, kind, identity = metadata.split()
+                    entries.append({"path": name, "mode": mode, "type": kind, "sha": identity})
+            return {"sha": sha, "tree": entries, "truncated": False}
         if method == "GET" and parsed.path == "/contents/" + workflow.STATUS_PATH:
             ref = query["ref"][0]
             result = self.command("show", ref + ":" + workflow.STATUS_PATH, root=self.remote, check=False)

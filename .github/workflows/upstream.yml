@@ -42,6 +42,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      issues: write
     outputs:
       candidate_sha: ${{ steps.publish.outputs.candidate_sha }}
       candidate_tree: ${{ steps.publish.outputs.candidate_tree }}
@@ -67,6 +68,15 @@ jobs:
           --report "$RUNNER_TEMP/qpet-upstream-report.json"
           --worktree "$RUNNER_TEMP/qpet-upstream-candidate"
           --mode "$UPSTREAM_MODE"
+      - name: Build a bounded weekly rules report without a model key
+        id: weekly
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          python tools/upstream/weekly_report.py
+          --repo "$GITHUB_WORKSPACE"
+          --report "$RUNNER_TEMP/qpet-upstream-report.json"
       - name: Publish the report and source update PR
         id: publish
         if: ${{ !cancelled() }}
@@ -78,7 +88,7 @@ jobs:
           --report "$RUNNER_TEMP/qpet-upstream-report.json"
           --worktree "$RUNNER_TEMP/qpet-upstream-candidate"
       - name: Keep blocked or failed imports visible
-        if: ${{ !cancelled() && steps.import.outcome != 'success' }}
+        if: ${{ !cancelled() && (steps.import.outcome != 'success' || steps.weekly.outcome != 'success') }}
         run: |
           echo 'The upstream check/import did not complete. The report notes reference and job summary contain the outcome; existing main was not replaced.'
           exit 1

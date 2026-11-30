@@ -258,6 +258,9 @@ class FakeGitHub:
             return self.reference()
         if method == "GET" and path.startswith("/git/commits/"):
             return self.commits[path.removeprefix("/git/commits/")]
+        if method == "GET" and path.startswith("/git/trees/"):
+            sha = path.removeprefix("/git/trees/")
+            return {"sha": sha, "tree": self.trees[sha], "truncated": False}
         if method == "POST" and path == "/git/blobs":
             sha = hashlib.sha1(body["content"].encode()).hexdigest()
             self.blobs[sha] = body["content"]

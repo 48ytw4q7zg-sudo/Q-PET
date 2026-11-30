@@ -21,6 +21,11 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
+try:
+    from tools.upstream import weekly_report
+except ImportError:
+    import weekly_report
+
 SHA = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
 COMPONENT_DIRECTORIES = ("llbot-core", "llbot-ntqq", "llbot-onebot11", "astrbot", "maibot", "maibot-onebot")
@@ -259,6 +264,10 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if len(payload.encode("utf-8")) > 1024 * 1024 or report.get("schemaVersion") != 1 or not isinstance(report.get("lastAttempt"), dict):
         raise WorkflowError("Upstream report format or size is invalid.")
+    weekly = report.get("weekly")
+    if weekly is not None:
+        weekly_report.validate(weekly)
+    previous_tree = None
     old = api.request("GET", "/git/ref/" + reference[5:], missing=True)
     parents = []
     if old is not None:
@@ -283,6 +292,7 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
                 or not isinstance(parent["tree"].get("sha"), str)
                 or not SHA.fullmatch(parent["tree"]["sha"])):
             raise WorkflowError("The previous upstream report has an invalid tree identity.")
+        previous_tree = parent["tree"]["sha"]
     main = report_main_sha(api)
     source = api.request("GET", "/git/commits/" + main)
     if (not isinstance(source, dict) or source.get("sha") != main
@@ -290,6 +300,11 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
             or not isinstance(source["tree"].get("sha"), str) or not SHA.fullmatch(source["tree"]["sha"])):
         raise WorkflowError("The main commit has an invalid tree identity.")
     base_tree = source["tree"]["sha"]
+    # Carry forward only bounded, regular, generated weekly Markdown blobs.
+    # Source/workflow files always come from current trusted main, never from
+    # the historical notes tree. Preserve history even if this attempt failed
+    # before a new weekly report could be generated.
+    history = weekly_report.history_entries(api, previous_tree)
     blob = api.request("POST", "/git/blobs", {"content": payload, "encoding": "utf-8"})
     if not SHA.fullmatch(blob.get("sha", "")):
         raise WorkflowError("GitHub did not confirm the report blob.")
@@ -297,8 +312,15 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     # historical notes tree would also republish obsolete workflow blobs after
     # their former branches are deleted. Main is a tree source, never a parent
     # or write destination; the sole previous notes/legacy parent keeps history.
-    tree_body = {"base_tree": base_tree,
-                 "tree": [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]}
+    entries = [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]
+    if weekly is not None:
+        path = weekly_report.report_path(weekly["week"])
+        markdown = api.request("POST", "/git/blobs", {"content": weekly_report.render(weekly), "encoding": "utf-8"})
+        if not isinstance(markdown, dict) or not SHA.fullmatch(markdown.get("sha", "")):
+            raise WorkflowError("GitHub did not confirm the weekly Markdown blob.")
+        entries.append({"path": path, "mode": "100644", "type": "blob", "sha": markdown["sha"]})
+        history = [entry for entry in history if entry["path"] != path]
+    tree_body = {"base_tree": base_tree, "tree": entries + history}
     tree = api.request("POST", "/git/trees", tree_body)
     if not SHA.fullmatch(tree.get("sha", "")):
         raise WorkflowError("GitHub did not confirm the report tree.")
@@ -319,6 +341,21 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     if updated.get("ref") != reference or updated.get("object", {}).get("sha") != head:
         raise WorkflowError("GitHub did not confirm the upstream report reference update.")
     return head
+
+
+def publish_and_notify(api: GitHub, policy: dict, report: dict) -> str:
+    commit = publish_report(api, policy, report)
+    weekly = report.get("weekly")
+    if weekly is None:
+        return ""
+    report_url = "https://github.com/" + api.repository + "/blob/" + commit + "/" + weekly_report.report_path(weekly["week"])
+    try:
+        outcome = weekly_report.sync_issue(api, weekly, commit)
+    except (weekly_report.EvidenceError, WorkflowError, OSError, ValueError):
+        # The immutable report is already preserved. Do not retry a possibly
+        # completed notification write or hide a missing notification.
+        raise WorkflowError("The weekly report was published, but its conditional issue could not be confirmed; no notification write was retried.") from None
+    return " Weekly rules report: " + report_url + "." + (" Impact issue: " + outcome["url"] + "." if "url" in outcome else " No impact issue was needed.")
 
 
 def migrate_legacy_report(api: GitHub, policy: dict, expected_head: str) -> str:
@@ -469,8 +506,8 @@ def publish(root: Path, report_path: Path, worktree: Path) -> None:
     report = load_report(report_path)
     stage = report.get("stage", {})
     if stage.get("status") != "ready" or report["lastAttempt"].get("status") not in {"ok", "success"}:
-        publish_report(api, policy, report)
-        summary(report, "No candidate PR was published. Existing source remains unchanged.")
+        notification = publish_and_notify(api, policy, report)
+        summary(report, "No candidate PR was published. Existing source remains unchanged." + notification)
         output(candidate_sha="", pr_number="")
         return
     base, branch = stage.get("baseCommit", ""), stage.get("branch", "")
@@ -526,11 +563,11 @@ def publish(root: Path, report_path: Path, worktree: Path) -> None:
                                  candidate=candidate, tree=tree, body=body)
         report["stage"].update({"prNumber": pr["number"], "prUrl": pr["html_url"], "status": "testing"})
         save_report(report_path, report)
-        publish_report(api, policy, report)
-    except (OSError, ValueError, WorkflowError, subprocess.SubprocessError) as error:
+        notification = publish_and_notify(api, policy, report)
+    except (OSError, ValueError, WorkflowError, weekly_report.EvidenceError, subprocess.SubprocessError) as error:
         record_publication_failure(api, policy, report_path, report, error)
         raise
-    summary(report, "Candidate PR: " + pr["html_url"] + ". Installation has not changed.")
+    summary(report, "Candidate PR: " + pr["html_url"] + ". Installation has not changed." + notification)
     output(candidate_sha=candidate, candidate_tree=tree, base_sha=base, pr_number=pr["number"])
 
 
@@ -684,7 +721,7 @@ def main() -> int:
                 raise WorkflowError("A positive pull request number is required.")
             finalize(args.repo.resolve(), args.pr, args.head, args.base, args.tree, args.validation, args.auto_merge == "true")
         return 0
-    except (OSError, ValueError, WorkflowError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, WorkflowError, weekly_report.EvidenceError, subprocess.SubprocessError) as error:
         print("Maintenance stopped: " + str(error), file=sys.stderr)
         return 1
 
