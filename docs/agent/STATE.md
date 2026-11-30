@@ -39,6 +39,7 @@
 - 程序与组件共用一个指针，旧入口跟随已验证程序代际；停止走现有进程的受限正常退出通道，启动核对完整哈希，失败恢复原版本。
 - 备份 H 及明确外置的 D；未知配置字段保持，默认保留 3 份且保护独有/被修改/未完成快照。59 项 Python 事务/来源测试中 57 通过、2 Windows 限定；69 项 Node 和完整 CoreChecks 644 项通过。
 - 本机 HTTP CLI 因环境禁止 Unix named-pipe socket（SocketException 13）在处理请求前中止；保留原 HTTP CI 门禁，没有跳过。Windows 实际程序代际安装/回滚尚待 CI。
+- 更新操作说明见 `docs/ops/local-update.md`；源码提交前再次通过 644 项完整 CoreChecks、69 项 Node、59 项 Python（2 项 Windows 限定跳过）。已将程序代际 Node/PowerShell 检查接入完整 CI，原 Windows 源码更新 smoke 现在默认验证本体与组件共同切换。
 
 ## 确认的缺口 / 阻塞
 

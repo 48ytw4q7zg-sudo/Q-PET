@@ -69,7 +69,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tools/tests -p 'test_suite_*.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test panel/tests/suite.mjs panel/tests/hit-test.mjs panel/tests/media-view.mjs desktop/window-geometry.test.cjs desktop/main.test.cjs
+          node --test panel/tests/suite.mjs panel/tests/hit-test.mjs panel/tests/media-view.mjs desktop/window-geometry.test.cjs desktop/main.test.cjs desktop/program-generation.test.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Actual MaiBot SDK and HTTP plugin contracts
         shell: pwsh
@@ -93,10 +93,15 @@ jobs:
         if: runner.os != 'Windows'
         shell: pwsh
         run: ./tools/tests/suite-installer.tests.ps1
+      - name: Program generation ownership, hashes and rollback resolution
+        shell: pwsh
+        run: ./tools/suite/tests/program-generation.tests.ps1
       - name: Windows PowerShell and managed process lifecycle
         if: runner.os == 'Windows'
         shell: powershell
-        run: ./tools/tests/suite-installer.tests.ps1 -WindowsLifecycle
+        run: |
+          ./tools/tests/suite-installer.tests.ps1 -WindowsLifecycle
+          ./tools/suite/tests/program-generation.tests.ps1
   maibot-runtime:
     name: Actual MaiBot source backend and SDK runtime (${{ matrix.os }})
     strategy:

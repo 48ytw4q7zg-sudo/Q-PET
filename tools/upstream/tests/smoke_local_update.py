@@ -22,7 +22,7 @@ from upstream_lib import git
 
 
 GENERATION_CHECK = r"""
-param([string]$SelectedRoot, [string]$InactiveRoot)
+param([string]$SelectedRoot, [string]$InactiveRoot, [string]$QPetHome, [string]$Resolver, [switch]$WithPanel)
 $ErrorActionPreference = 'Stop'
 $selected = Get-Content -LiteralPath (Join-Path $SelectedRoot 'state/install.json') -Raw | ConvertFrom-Json
 $inactive = if ($InactiveRoot) { Get-Content -LiteralPath (Join-Path $InactiveRoot 'state/install.json') -Raw | ConvertFrom-Json } else { $null }
@@ -45,7 +45,24 @@ foreach ($component in @('astrbot', 'maibot')) {
         if ($oldProcesses.Count) { throw 'The inactive generation still has a backend process.' }
     }
 }
-Write-Output 'Actual backend executable paths match the selected generation.'
+if ($WithPanel) {
+    Import-Module $Resolver -Force -DisableNameChecking
+    $program = Get-QPetProgram -Root $SelectedRoot -QPetHome $QPetHome
+    $panelPattern = '(?:^|[\s"])' + [regex]::Escape($program.assembly) + '(?:[\s"]|$)'
+    $panels = @($processes | Where-Object {
+        $_.ExecutablePath -ieq $program.dotnet -and $_.CommandLine -match $panelPattern -and $_.CommandLine -match '(?:^|\s)--serve(?:\s|$)'
+    })
+    if ($panels.Count -ne 1) { throw 'The selected generation does not own exactly one actual panel DLL/private dotnet process.' }
+    if ($inactive) {
+        $previousProgram = Get-QPetProgram -Root $InactiveRoot -QPetHome $QPetHome
+        $inactivePattern = '(?:^|[\s"])' + [regex]::Escape($previousProgram.assembly) + '(?:[\s"]|$)'
+        if (@($processes | Where-Object { $_.ExecutablePath -ieq $previousProgram.dotnet -and
+            $_.CommandLine -match $inactivePattern -and $_.CommandLine -match '(?:^|\s)--serve(?:\s|$)' }).Count) {
+            throw 'The inactive generation still has a panel process.'
+        }
+    }
+}
+Write-Output 'Actual backend and requested panel executable paths match the selected generation.'
 """
 
 
@@ -100,6 +117,12 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         sentinel.write_bytes(b"Q-PET preserved private fixture\0" + os.urandom(64))
         created[sentinel] = sentinel.read_bytes()
     initial_settings = local.read(anchor / "config/suite.json")
+    # Exercise same-schema private extensions through the real configure and
+    # restart boundary, not only through the Python file-copy fixtures.
+    initial_settings["futurePrivateUpdateFixture"] = {"nested": [1, {"keep": "unknown-field"}]}
+    initial_settings["model"]["futurePrivateUpdateFixture"] = {"keep": True}
+    local.atomic(anchor / "config/suite.json", initial_settings)
+    retained_runtime = (home / "desktop/runtime.json").read_bytes()
     expected_commit = git(repository, "rev-parse", "HEAD").stdout.decode().strip()
     generation_check = Path(os.environ["RUNNER_TEMP"]) / ("qpet-generation-" + uuid.uuid4().hex + ".ps1")
     generation_check.write_text(GENERATION_CHECK, encoding="utf-8")
@@ -125,12 +148,15 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
             runtime.log_directory = saved_directory
         print(proof, flush=True)
 
-    def verify_generation(selected, inactive=None):
+    def verify_generation(selected, inactive=None, with_panel=False):
         command = [runtime.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(generation_check),
-                   "-SelectedRoot", str(selected)]
+                   "-SelectedRoot", str(selected), "-QPetHome", str(home),
+                   "-Resolver", str(repository / "tools/suite/QPetProgram.psm1")]
         if inactive is not None:
             command.extend(["-InactiveRoot", str(inactive)])
-        verify_probe(command, "Actual backend executable paths match the selected generation.")
+        if with_panel:
+            command.append("-WithPanel")
+        verify_probe(command, "Actual backend and requested panel executable paths match the selected generation.")
 
     def reviewed_candidate(value):
         value.source = repository
@@ -167,7 +193,11 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
             raise RuntimeError("The actual active pointer did not select the tested candidate.")
         # A healthy port and a new wrapper PID are insufficient: the wrapper
         # must not have followed the still-old activation pointer at startup.
-        verify_generation(transaction.new, anchor)
+        verify_generation(transaction.new, anchor, with_panel=True)
+        selected_program = local.program_runtime(transaction.new, home, anchor)
+        if (selected_program["legacy"] or selected_program["sourceCommit"] != expected_commit
+                or (home / "desktop/runtime.json").read_bytes() != retained_runtime):
+            raise RuntimeError("The whole-program update changed the retained entry or selected an unverified program.")
         local.require_preserved(initial_settings, local.read(transaction.new / "config/suite.json"))
         for path, content in created.items():
             if path.read_bytes() != content:
@@ -183,12 +213,17 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         report = local.read(anchor / local.REPORT)
         if report["status"] != "rolled_back" or local.active_root(anchor, home) != anchor or not report["retainedNewerData"]:
             raise RuntimeError("The actual rollback did not restore the previous runtime.")
-        verify_generation(anchor, transaction.new)
+        verify_generation(anchor, transaction.new, with_panel=True)
+        if ((home / "desktop/runtime.json").read_bytes() != retained_runtime
+                or not local.program_runtime(anchor, home, anchor)["legacy"]
+                or not Path(selected_program["assembly"]).is_file()):
+            raise RuntimeError("Rollback changed the original entry or discarded the retained program generation.")
         if newer.read_bytes() != b"new conversation after activation" or shared.read_bytes() != b"new Q-PET history after activation":
             raise RuntimeError("Rollback discarded data created after activation.")
         print(json.dumps({"actualWindowsInstall": True, "isolatedRuntimeSmokes": 5,
             "activatedAndHealthVerified": True, "rollbackHealthVerified": True,
             "actualGenerationProcessesVerified": True,
+            "actualProgramGenerationProcessesVerified": True, "stablePersonalHomeAndEntryVerified": True,
             "actualWindowsLifecycleLocksVerified": True,
             "privateFilesPreserved": len(created), "newerDataRetained": True, "commit": expected_commit}))
     finally:

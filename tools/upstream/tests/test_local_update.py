@@ -170,6 +170,93 @@ class TransactionTests(unittest.TestCase):
         transaction.report["toCommit"] = "b" * 40
         return {"stage": {"status": "ready"}}
 
+    def test_apply_without_preview_is_rejected_before_discovery_or_build(self):
+        transaction = self.transaction()
+        with patch.object(local, "source_snapshot") as source, \
+                patch.object(local.manage, "load_configuration", return_value=({}, {})), \
+                patch.object(local.manage, "check", return_value={"lastSuccess": {"components": []}}), \
+                patch.object(local, "OfficialClient") as client:
+            with self.assertRaises(local.LocalFailure) as error:
+                transaction.execute()
+            self.assertEqual(error.exception.code, "preview_required")
+            source.assert_not_called()
+            client.assert_not_called()
+        self.assertEqual(self.runtime.calls, [])
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
+
+    def test_completed_updates_keep_three_duplicate_backups_and_all_generations(self):
+        transactions = []
+        for number in range(1, 6):
+            transaction = self.transaction(number)
+            transaction.execute(self.prepare)
+            transactions.append(transaction)
+        self.assertEqual(sum((item.directory / "backup").exists() for item in transactions), 3)
+        self.assertTrue(all(item.new.is_dir() for item in transactions))
+        self.assertEqual(transactions[-1].report["backupRetention"], 3)
+        self.assertEqual(transactions[-1].report["backupsRetained"], 3)
+        self.assertFalse(transactions[-1].report["retentionProtected"])
+
+    def test_backup_with_only_remaining_personal_snapshot_is_protected(self):
+        first = self.transaction()
+        first.execute(self.prepare)
+        write(self.home / "chat/history.jsonl", b"new private chat history\n")
+        for number in range(2, 6):
+            latest = self.transaction(number)
+            latest.execute(self.prepare)
+        self.assertEqual((first.directory / "backup/qpet/chat/history.jsonl").read_bytes(), b"private chat history\n")
+        self.assertEqual(latest.report["backupsRetained"], 4)
+        self.assertTrue(latest.report["retentionProtected"])
+        self.assertTrue(first.new.is_dir(), "Backup retention must never delete a program/data generation")
+
+    def test_incomplete_or_unverified_backup_is_retained_without_masking_success(self):
+        pending = self.anchor / "updates" / ("f" * 32) / "backup"
+        write(pending / "qpet/only-copy.bin", b"unique interrupted snapshot")
+        for number in range(1, 5):
+            latest = self.transaction(number)
+            latest.execute(self.prepare)
+        self.assertEqual((pending / "qpet/only-copy.bin").read_bytes(), b"unique interrupted snapshot")
+        self.assertEqual(latest.report["status"], "completed")
+        self.assertEqual(latest.report["backupsRetained"], 4)
+        self.assertTrue(latest.report["retentionProtected"])
+
+    def test_backup_changed_after_inventory_is_never_pruned_as_a_duplicate(self):
+        first = self.transaction()
+        first.execute(self.prepare)
+        saved = first.directory / "backup/qpet/chat/history.jsonl"
+        saved.write_bytes(b"the user's only annotated backup")
+        for number in range(2, 5):
+            latest = self.transaction(number)
+            latest.execute(self.prepare)
+        self.assertEqual(saved.read_bytes(), b"the user's only annotated backup")
+        self.assertTrue(latest.report["retentionProtected"])
+
+    def test_explicit_external_panel_data_is_backed_up_without_moving_or_rewriting_it(self):
+        data = self.base / "external-personal-data"
+        write(data / "social/settings.json", {"unknown": {"apiKey": "PRIVATE-external-key", "future": [1, 2]}})
+        write(data / "memory/chat.db", b"external memory bytes")
+        before = {path.relative_to(data).as_posix(): path.read_bytes() for path in local.files(data)}
+        with patch.dict(os.environ, {"Q_PET_DATA_DIR": str(data)}):
+            transaction = self.transaction()
+            transaction.execute(self.prepare)
+        inventory = local.read(transaction.directory / "backup/inventory.json")
+        self.assertEqual(set(inventory["data"]), set(before))
+        for name, content in before.items():
+            self.assertEqual((data / name).read_bytes(), content)
+            self.assertEqual((transaction.directory / "backup/data" / name).read_bytes(), content)
+            self.assertEqual(inventory["data"][name]["sha256"], hashlib.sha256(content).hexdigest())
+
+    def test_panel_data_nested_in_home_is_not_duplicated_and_unsafe_external_root_blocks_before_build(self):
+        nested = self.home / "social"
+        with patch.dict(os.environ, {"Q_PET_DATA_DIR": str(nested)}):
+            transaction = self.transaction()
+            transaction.execute(self.prepare)
+        self.assertNotIn("data", local.read(transaction.directory / "backup/inventory.json"))
+        self.runtime.calls.clear()
+        for invalid in ("relative-data", str(self.anchor), str(self.base)):
+            with self.subTest(invalid=invalid), patch.dict(os.environ, {"Q_PET_DATA_DIR": invalid}):
+                with self.assertRaises(local.LocalFailure): self.transaction(2).execute(self.prepare)
+        self.assertFalse(self.runtime.calls)
+
     def assert_lock_state(self, root, *, busy):
         result = subprocess.run(lock_command(root), capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 23 if busy else 0, result.stderr.decode(errors="replace"))
@@ -186,6 +273,7 @@ class TransactionTests(unittest.TestCase):
         return first, second
 
     def test_windows_smoke_preflight_logs_do_not_reserve_transaction_directory(self):
+        write(self.home / "desktop/runtime.json", {"fixture": "retained entry must not change"})
         spec = importlib.util.spec_from_file_location("qpet_smoke_local_update", Path(__file__).with_name("smoke_local_update.py"))
         smoke = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(smoke)

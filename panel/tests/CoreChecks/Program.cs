@@ -19,6 +19,12 @@ void Check(bool passes, string note)
 
 try
 {
+    if (args is ["--program-generation-only"])
+    {
+        ProgramGenerationChecks.Run(root, Check);
+        Console.WriteLine($"Program generation checks passed: {assertions} assertions.");
+        return;
+    }
     if (args is ["--settings-preservation-only"])
     {
         await SettingsPreservationChecks.RunAsync(root, Check);
@@ -32,6 +38,7 @@ try
         return;
     }
     await SettingsPreservationChecks.RunAsync(root, Check);
+    ProgramGenerationChecks.Run(root, Check);
     ProviderChecks.Run(Check);
     QqCredentialChecks.Run(root,Check);
     await LocalModelChecks.RunAsync(root,Check);

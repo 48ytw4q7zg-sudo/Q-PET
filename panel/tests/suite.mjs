@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capabilityPatch, personaPatch, capabilityDescription,
   upstreamDescription, upstreamMainDescription, upstreamMainLink, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription,
-  upstreamReviewDescription, upstreamReportDescription, localUpdateDescription, reviewEvidenceLinks, canStartReview } from '../www/suite.mjs';
+  upstreamReviewDescription, upstreamReportDescription, localUpdateDescription, reviewEvidenceLinks, canStartReview,
+  updatePreviewStatus, updateRequest } from '../www/suite.mjs';
 import { socialSettingsPatch } from '../www/social.mjs';
 import { maintenanceBubble } from '../www/maintenance-notice.mjs';
 
@@ -70,6 +71,26 @@ test('local update reports are honest about a live, failed or completed transact
   assert.match(localUpdateDescription({ available: true, status: 'completed' }), /构建与切换/);
   assert.match(localUpdateDescription({ available: true, status: 'rolled_back' }), /切回/);
   assert.equal(localUpdateDescription({ available: true, status: 'conflict', message: '集成补丁发生冲突，未切换。' }), '集成补丁发生冲突，未切换。');
+});
+
+test('updates bind the displayed candidate and require a fresh preview of the selected channel', () => {
+  const now = Date.parse('2026-11-30T10:00:00Z');
+  const preview = { id: 'a'.repeat(32), digest: 'b'.repeat(64), channel: 'stable',
+    fromCommit: 'c'.repeat(40), candidateCommit: 'd'.repeat(40),
+    createdAt: '2026-11-30T09:00:00Z', expiresAt: '2026-12-01T09:00:00Z', files: [{ path: 'panel/Program.cs', change: 'modified' }] };
+  assert.equal(updatePreviewStatus(preview, 'stable', now).ready, true);
+  assert.deepEqual(updateRequest(preview, 'stable', false, now),
+    { previewId: preview.id, previewDigest: preview.digest, confirmAdvanced: false });
+  assert.throws(() => updateRequest(null, 'stable', false, now), /预览/);
+  assert.throws(() => updateRequest(preview, 'advanced', true, now), /模式/);
+  assert.throws(() => updateRequest(preview, 'stable', false, Date.parse(preview.expiresAt)), /过期/);
+  assert.throws(() => updateRequest({ ...preview, createdAt: 'tomorrow' }, 'stable', false, now), /无效/);
+  assert.throws(() => updateRequest({ ...preview, id: '../other' }, 'stable', false, now), /无效/);
+  assert.throws(() => updateRequest({ ...preview, createdAt: '2026-11-30T11:00:00Z' }, 'stable', false, now), /无效/);
+  const advanced = { ...preview, channel: 'advanced' };
+  assert.throws(() => updateRequest(advanced, 'advanced', false, now), /再次确认/);
+  assert.equal(updateRequest(advanced, 'advanced', true, now).confirmAdvanced, true);
+  assert.equal(updatePreviewStatus({ ...preview, files: [] }, 'stable', now).ready, false);
 });
 
 test('group input accepts Chinese separators, preserves IDs as strings and removes exact duplicates', () => {

@@ -25,6 +25,7 @@ import time
 from typing import Callable
 
 import manage
+from local_preview import PreviewFailure, PreviewManager, verify_source
 from upstream_lib import Blocked, OfficialClient, UpdateError, git, safe_path
 
 JOB = re.compile(r"[0-9a-f]{32}\Z")
@@ -33,9 +34,9 @@ TOTAL_SECONDS = 7200
 REPORT = "state/local-upstream-update.json"
 POINTER = "state/local-upstream-active.json"
 JOURNAL = "state/local-upstream-transaction.json"
-TERMINAL = {"completed", "rolled_back", "failed", "conflict", "no_updates"}
+TERMINAL = {"completed", "rolled_back", "failed", "conflict", "no_updates", "preview_ready"}
 SKIP_ROOT = {"runtime", "control", "cache", "updates", "apps"}
-MANAGED_STATE = {"owner.json", "install.json", "processes.json", "control.lock", "relocation-pending.json"}
+MANAGED_STATE = {"owner.json", "install.json", "processes.json", "control.lock", "relocation-pending.json", "qpet-program.json"}
 
 
 class LocalFailure(Exception):
@@ -104,6 +105,71 @@ def installed(root: Path, home: Path) -> dict:
             or (root / "state/relocation-pending.json").exists()):
         raise LocalFailure("invalid_installation")
     return state
+
+
+def panel_data_home(home: Path, anchor: Path) -> Path:
+    """Honor an explicitly configured data subtree without changing its place."""
+    value = os.environ.get("Q_PET_DATA_DIR", "")
+    if not value:
+        return home
+    try:
+        if not Path(value).is_absolute() or any(char in value for char in ("\0", "\r", "\n")):
+            raise LocalFailure("external_data_unverified")
+        data = plain(Path(value))
+        if not data.is_dir() or data == Path(data.anchor):
+            raise LocalFailure("external_data_unverified")
+        if not data.is_relative_to(home) and (data.is_relative_to(anchor) or anchor.is_relative_to(data)):
+            raise LocalFailure("external_data_unverified")
+        return data
+    except (OSError, ValueError, LocalFailure):
+        raise LocalFailure("external_data_unverified") from None
+
+
+def program_runtime(root: Path, home: Path, anchor: Path) -> dict:
+    """Resolve one exact generation; only the original anchor may use legacy."""
+    root, home, anchor = plain(root), plain(home), plain(anchor)
+    path = root / "state/qpet-program.json"
+    if not path.exists():
+        if root != anchor:
+            raise LocalFailure("program_invalid")
+        runtime = read(home / "desktop/runtime.json")
+        assembly, host = plain(Path(runtime.get("assembly", ""))), plain(Path(runtime.get("dotnet", "")))
+        if (not assembly.is_relative_to(home / "builds") or assembly.name != "QPet.Panel.dll"
+                or not assembly.is_file() or host.name.lower() != "dotnet.exe" or not host.is_file()
+                or runtime.get("qpetHome", str(home)) != str(home)):
+            raise LocalFailure("program_invalid")
+        return {"assembly": str(assembly), "dotnet": str(host), "desktop": str(home / "desktop"), "legacy": True}
+    manifest, state = read(path, 4 * 1024 * 1024), installed(root, home)
+    program = plain(root / "apps/qpet")
+    if (manifest.get("schemaVersion") != 1 or manifest.get("root") != str(root)
+            or manifest.get("qpetHome") != str(home) or manifest.get("programRoot") != str(program)
+            or not COMMIT.fullmatch(manifest.get("sourceCommit", ""))
+            or manifest["sourceCommit"] != source_commit(state)
+            or manifest.get("assembly") != "panel/QPet.Panel.dll" or manifest.get("desktop") != "desktop"):
+        raise LocalFailure("program_invalid")
+    host = plain(Path(manifest.get("dotnet", "")))
+    if (not host.is_relative_to(root / "runtime") or host.name.lower() != "dotnet.exe"
+            or not host.is_file() or digest(host) != manifest.get("dotnetSha256")):
+        raise LocalFailure("program_invalid")
+    entries = manifest.get("files")
+    if not isinstance(entries, dict) or not 10 <= len(entries) <= 25_000:
+        raise LocalFailure("program_invalid")
+    actual = {path.relative_to(program).as_posix(): path for path in files(program)}
+    if set(actual) != set(entries): raise LocalFailure("program_invalid")
+    for name, checksum in entries.items():
+        safe_path(name)
+        if not isinstance(checksum, str) or not re.fullmatch(r"[a-f0-9]{64}", checksum) or digest(actual[name]) != checksum:
+            raise LocalFailure("program_invalid")
+    for required in ("panel/QPet.Panel.dll", "panel/QPet.Panel.deps.json", "panel/QPet.Panel.runtimeconfig.json",
+                     "desktop/package.json", "desktop/runtime.json", "desktop/main.cjs", "desktop/program-generation.cjs",
+                     "desktop/preload.cjs", "desktop/window-geometry.cjs", "desktop/node_modules/electron/dist/electron.exe"):
+        if required not in entries: raise LocalFailure("program_invalid")
+    runtime = read(program / "desktop/runtime.json")
+    if (runtime.get("assembly") != str(program / "panel/QPet.Panel.dll") or runtime.get("dotnet") != str(host)
+            or runtime.get("qpetHome") != str(home) or runtime.get("qpetProgramManifest") != str(path)):
+        raise LocalFailure("program_invalid")
+    return {**manifest, "assembly": str(program / manifest["assembly"]),
+            "desktop": str(program / manifest["desktop"]), "legacy": False}
 
 
 def generation_root(anchor: Path, value: str, home: Path) -> Path:
@@ -409,7 +475,7 @@ def plugin_sources(root: Path, state: dict) -> dict[Path, str]:
     return result
 
 
-def preserve_personal(old: Path, new: Path, home: Path, backup: Path) -> dict:
+def preserve_personal(old: Path, new: Path, home: Path, backup: Path, data_home: Path | None = None) -> dict:
     """Copy stopped user data exactly and retain an independently verified copy.
 
     Existing managed plugin source is overlaid with verified candidate code.
@@ -437,7 +503,9 @@ def preserve_personal(old: Path, new: Path, home: Path, backup: Path) -> dict:
                 raise LocalFailure("configuration_failed")
     items = list(personal_files(old))
     qpet_items = list(files(home))
-    needed = sum(path.stat().st_size for path, _ in items) * 2 + sum(path.stat().st_size for path in qpet_items)
+    data_items = [] if data_home is None or data_home.is_relative_to(home) else [
+        path for path in files(data_home) if not path.is_relative_to(home)]
+    needed = sum(path.stat().st_size for path, _ in items) * 2 + sum(path.stat().st_size for path in qpet_items + data_items)
     if shutil.disk_usage(new).free < needed + 256 * 1024 * 1024:
         raise LocalFailure("data_copy_failed")
     inventory = {"suite": {}, "qpet": {}, "llbot": {}}
@@ -451,6 +519,12 @@ def preserve_personal(old: Path, new: Path, home: Path, backup: Path) -> dict:
         relative = path.relative_to(home)
         checksum, size = copy_verified(path, backup / "qpet" / relative)
         inventory["qpet"][relative.as_posix()] = {"sha256": checksum, "bytes": size}
+    if data_home is not None and not data_home.is_relative_to(home):
+        inventory["data"] = {}
+        for path in data_items:
+            relative = path.relative_to(data_home)
+            checksum, size = copy_verified(path, backup / "data" / relative)
+            inventory["data"][relative.as_posix()] = {"sha256": checksum, "bytes": size}
     old_core = plain(Path(old_state["paths"]["llbot"]).parent)
     new_core = plain(Path(new_state["paths"]["llbot"]).parent)
     if not old_core.is_relative_to(old / "apps") or not new_core.is_relative_to(new / "apps"):
@@ -480,6 +554,107 @@ def preserve_personal(old: Path, new: Path, home: Path, backup: Path) -> dict:
         path.write_bytes(content)
     atomic(backup / "inventory.json", inventory)
     return {"backupVerified": True, "personalFilesPreserved": sum(len(items) for items in inventory.values())}
+
+
+def retain_backups(anchor: Path, home: Path, keep: int = 3) -> dict:
+    """Prune only redundant, completed backup directories; never generations.
+
+    Older unique snapshots and interrupted/unverified backups remain. A file is
+    redundant only when its exact hash and size still exist in the original
+    retained generation, the stable home, or one of the newest kept backups.
+    Failure to prove redundancy is a reason to retain, never to delete.
+    """
+    if type(keep) is not int or not 1 <= keep <= 100:
+        raise ValueError("Invalid backup retention count")
+    updates = plain(anchor / "updates")
+    candidates, protected = [], []
+    for directory in sorted(updates.iterdir()) if updates.exists() else []:
+        if not JOB.fullmatch(directory.name):
+            continue
+        backup = directory / "backup"
+        if not backup.exists() and not backup.is_symlink():
+            continue
+        try:
+            plain(backup)
+            receipt = read(directory / "completion.json")
+            if (receipt.get("schemaVersion") != 1 or receipt.get("jobId") != directory.name
+                    or receipt.get("qpetHome") != str(home) or receipt.get("status") != "completed"
+                    or receipt.get("inventorySha256") != digest(backup / "inventory.json")):
+                raise LocalFailure("data_copy_failed")
+            stamp = dt.datetime.fromisoformat(receipt["retainedAt"].replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                raise ValueError("Unbound backup timestamp")
+            original = generation_root(anchor, receipt["oldRoot"], home)
+            state = installed(original, home)
+            core = plain(Path(state["paths"]["llbot"]).parent)
+            if not core.is_relative_to(original / "apps"):
+                raise LocalFailure("invalid_installation")
+            inventory = read(backup / "inventory.json", 32 * 1024 * 1024)
+            if set(inventory) not in ({"suite", "qpet", "llbot"}, {"suite", "qpet", "llbot", "data"}):
+                raise LocalFailure("data_copy_failed")
+            roots = {"suite": original, "qpet": home, "llbot": core}
+            if "data" in inventory:
+                value = receipt.get("dataRoot", "")
+                if not isinstance(value, str) or not Path(value).is_absolute():
+                    raise LocalFailure("data_copy_failed")
+                data = plain(Path(value))
+                if not data.is_dir() or data == Path(data.anchor) or data.is_relative_to(anchor) or anchor.is_relative_to(data):
+                    raise LocalFailure("data_copy_failed")
+                roots["data"] = data
+            entries = {}
+            for group, values in inventory.items():
+                if not isinstance(values, dict): raise LocalFailure("data_copy_failed")
+                for name, identity in values.items():
+                    safe_path(name)
+                    if (not isinstance(identity, dict) or type(identity.get("bytes")) is not int or identity["bytes"] < 0
+                            or not isinstance(identity.get("sha256"), str)
+                            or not re.fullmatch(r"[a-f0-9]{64}", identity["sha256"])):
+                        raise LocalFailure("data_copy_failed")
+                    entries[f"{group}/{name}"] = identity
+            actual = {path.relative_to(backup).as_posix() for path in files(backup)}
+            if actual != set(entries) | {"inventory.json"}:
+                raise LocalFailure("data_copy_failed")
+            candidates.append((stamp, directory.name, backup, entries, roots))
+        except (LocalFailure, UpdateError, OSError, ValueError, KeyError, TypeError):
+            protected.append(backup)
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    kept = candidates[:keep]
+    removed = 0
+    for _, _, backup, entries, roots in candidates[keep:]:
+        redundant = True
+        try:
+            for name, identity in entries.items():
+                original_backup = plain(backup / name)
+                if (not original_backup.is_file() or original_backup.stat().st_size != identity["bytes"]
+                        or digest(original_backup) != identity["sha256"]):
+                    redundant = False
+                    break
+                group, relative = name.split("/", 1)
+                locations = [roots[group] / relative]
+                locations.extend(other[2] / name for other in kept if other[3].get(name) == identity)
+                found = False
+                for location in locations:
+                    plain(location)
+                    if (location.is_file() and location.stat().st_size == identity["bytes"]
+                            and digest(location) == identity["sha256"]):
+                        found = True
+                        break
+                if not found:
+                    redundant = False
+                    break
+            if redundant:
+                # This is deliberately the backup child, never its parent suite
+                # generation, logs, source checkout or current data directories.
+                plain(backup)
+                shutil.rmtree(backup)
+                removed += 1
+        except (LocalFailure, UpdateError, OSError, ValueError, KeyError, TypeError):
+            redundant = False
+        if not redundant:
+            protected.append(backup)
+    known = {value[2] for value in candidates}
+    retained = len(candidates) + sum(item not in known for item in protected) - removed
+    return {"backupRetention": keep, "backupsRetained": retained, "retentionProtected": retained > keep}
 
 
 class WindowsRuntime:
@@ -579,6 +754,16 @@ class WindowsRuntime:
     def build(self, source: Path, root: Path):
         self.run([self.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(source / "tools/Install-QPetSuite.ps1"),
                   "-Root", str(root), "-QPetHome", str(self.home), "-SourceMode", "Vendor", "-NoStart", "-SkipQPet", "-NoBind"], "build_failed", 5400, log=True)
+        # The suite installer must not overwrite the active desktop. Build the
+        # panel/Electron tree separately beneath this candidate generation.
+        commit = getattr(self, "candidate_commit", "")
+        if not COMMIT.fullmatch(commit): raise LocalFailure("source_invalid")
+        state = installed(root, self.home)
+        state.update(repositoryCommit=commit, repositoryDirty=False, localUpdateRoot=str(self.anchor))
+        atomic(root / "state/install.json", state)
+        self.run([self.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(source / "tools/Build-QPetProgram.ps1"),
+                  "-Root", str(root), "-QPetHome", str(self.home), "-SourceCommit", commit], "build_failed", 900, log=True)
+        program_runtime(root, self.home, self.anchor)
 
     def configure(self, source: Path, root: Path):
         state = installed(root, self.home)
@@ -590,7 +775,7 @@ class WindowsRuntime:
         tests = source / "tools/suite/tests"
         astr = root / "runtime/uv-tools/astrbot/Scripts/python.exe"
         mai = root / "runtime/uv-tools/maibot/Scripts/python.exe"
-        desktop = read(self.home / "desktop/runtime.json")
+        desktop = program_runtime(root, self.home, self.anchor)
         cases = [
             [str(tests / "smoke_llbot_runtime.py"), "--node", paths["llbotExecutable"], "--core", str(Path(paths["llbot"]).parent)],
             [str(tests / "smoke_native_runtimes.py"), "--suite-root", str(root)],
@@ -608,6 +793,7 @@ class Transaction:
         if not JOB.fullmatch(job):
             raise LocalFailure("invalid_installation")
         self.anchor, self.home, self.job, self.runtime = plain(anchor), plain(home), job, runtime
+        self.data_home = self.home
         if not locks.entered or locks.anchor != self.anchor or locks.home != self.home:
             raise LocalFailure("invalid_installation")
         self.locks = locks
@@ -617,12 +803,14 @@ class Transaction:
         self.runtime.log_directory = self.directory / "logs"
         self.source, self.new = self.directory / "source", self.directory / "suite"
         self.rollback = rollback
+        self.preview_id, self.preview_digest, self.confirm_advanced = "", "", False
         self.report = {"schemaVersion": 1, "jobId": job, "action": "rollback" if rollback else "update", "status": "running",
             "stage": "validating", "startedAt": manage.now(), "updatedAt": manage.now(), "finishedAt": None,
             "rollbackAvailable": (self.anchor / POINTER).exists(), "errorCode": None,
             "fromCommit": source_commit(self.old_state), "toCommit": "", "activated": False, "healthVerified": False,
             "fromGeneration": "" if self.old == self.anchor else self.old.parent.name,
-            "checkVerified": False, "backupVerified": False, "dataPolicy": "preserve-current-data", "retainedNewerData": False}
+            "checkVerified": False, "backupVerified": False, "dataPolicy": "preserve-current-data", "retainedNewerData": False,
+            "backupRetention": 3, "backupsRetained": 0, "retentionProtected": False}
         identity = json.loads(os.environ.get("QPET_LOCAL_UPDATE_IDENTITY", "{}"))
         self.report.update({key: identity[key] for key in ("workerPid", "workerStartedAt", "deadlineAt") if key in identity})
 
@@ -637,6 +825,27 @@ class Transaction:
         record = read(self.anchor / JOURNAL) if (self.anchor / JOURNAL).exists() else {}
         record.update(values)
         atomic(self.anchor / JOURNAL, record)
+
+    def record_completion(self, completion: dict):
+        # The verified journal already committed the switch. Backup cleanup is
+        # optional and cannot reverse a healthy installed generation.
+        try:
+            inventory = self.directory / "backup/inventory.json"
+            if inventory.exists():
+                receipt_path = self.directory / "completion.json"
+                existing = read(receipt_path) if receipt_path.exists() else {}
+                atomic(receipt_path, {"schemaVersion": 1, "jobId": self.job, "status": completion["status"],
+                    "oldRoot": read(self.anchor / JOURNAL)["oldRoot"], "qpetHome": str(self.home),
+                    "dataRoot": str(self.data_home),
+                    "inventorySha256": digest(inventory),
+                    "retainedAt": existing.get("retainedAt") or dt.datetime.now(dt.timezone.utc).isoformat()})
+            completion.update(retain_backups(self.anchor, self.home, 3))
+        except (LocalFailure, UpdateError, OSError, ValueError, KeyError, TypeError):
+            completion.update(retentionProtected=True)
+        self.report = completion
+        self.journal(phase="verified", completion=completion)
+        atomic(self.anchor / REPORT, completion)
+        self.journal(phase="completed")
 
     def pointer(self, target: Path, previous: Path, commit: str):
         path = self.anchor / POINTER
@@ -675,17 +884,18 @@ class Transaction:
         # these two atomic files can replay the evidence without rolling back
         # a generation that already passed both running health checks.
         self.journal(phase="verified", completion=completion)
-        self.report = completion
-        atomic(self.anchor / REPORT, completion)
-        self.journal(phase="completed")
+        self.record_completion(completion)
 
     def execute(self, prepare: Callable | None = None):
+        self.data_home = panel_data_home(self.home, self.anchor)
         self.locks.hold(self.old)
         if active_root(self.anchor, self.home) != self.old:
             raise LocalFailure("update_busy")
         self.old_state = installed(self.old, self.home)
         self.report.update(fromCommit=source_commit(self.old_state),
             fromGeneration="" if self.old == self.anchor else self.old.parent.name)
+        if not self.rollback and prepare is None and not self.preview_id:
+            raise LocalFailure("preview_required")
         self.stage("validating")
         if self.directory.exists():
             raise LocalFailure("update_busy")
@@ -702,27 +912,21 @@ class Transaction:
             self.report.update(toCommit=source_commit(installed(target, self.home)), dataPolicy="previous-generation-snapshot", retainedNewerData=True)
         else:
             self.stage("checking")
+            manager, preview_record = None, None
             if prepare:
                 ready = prepare(self)
             else:
-                base = self.directory / "base"
-                source_snapshot(plain(Path(self.old_state["repository"])), base)
-                policy, lock = manage.load_configuration(base)
-                client = OfficialClient(self.anchor / "cache/local-upstream")
-                checked = manage.check(base, client, policy, lock)
-                self.stage("checking", checkVerified=True)
-                atomic(self.directory / "upstream-check.json", checked)
-                if not any(row["status"] == "available" for row in checked["lastSuccess"]["components"]):
+                manager = PreviewManager(self, source_snapshot)
+                preview_record = manager.validate(self.preview_id, self.preview_digest, self.confirm_advanced)
+                if not preview_record["public"]["files"]:
                     self.finish("no_updates", checkVerified=True)
                     return
                 self.stage("preparing")
-                ready = manage.prepare(base, client, policy, lock, checked, self.source, "automation/upstream-local-" + self.job)
-                git(self.source, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Verified local upstream candidate", isolated=True)
-                self.report["toCommit"] = git(self.source, "rev-parse", "HEAD", isolated=True).stdout.decode().strip()
-                atomic(self.directory / "upstream-check.json", ready)
+                ready = manager.stage(preview_record)
             if ready.get("stage", {}).get("status") != "ready":
                 raise LocalFailure("prepare_failed")
             self.stage("building", checkVerified=True)
+            self.runtime.candidate_commit = self.report["toCommit"]
             self.runtime.build(self.source, self.new)
             record = installed(self.new, self.home)
             record["localUpdateRoot"] = str(self.anchor)
@@ -730,6 +934,11 @@ class Transaction:
             atomic(self.new / "state/local-upstream-owner.json", {"schemaVersion": 1, "anchorRoot": str(self.anchor), "generation": self.job})
             self.stage("testing")
             self.runtime.test(self.source, self.new)
+            if manager is not None:
+                # Long builds do not extend a preview's lifetime or authorize a
+                # replacement candidate. Recheck before stopping any old worker.
+                manager.validate(self.preview_id, self.preview_digest, self.confirm_advanced)
+                verify_source(self.source, preview_record["files"], commit=preview_record["public"]["candidateCommit"], allow_build_outputs=True)
             target = self.new
         # The candidate installer needs its own root lock while building. Take
         # over only after build/tests finish, but before stopping old processes
@@ -740,14 +949,14 @@ class Transaction:
                 or any(value not in {"llbot", "astrbot", "maibot"} for value in state["components"]) or not isinstance(state.get("desktop"), bool)):
             raise LocalFailure("stop_failed")
         self.journal(schemaVersion=1, jobId=self.job, phase="quiescing", oldRoot=str(self.old), nextRoot=str(target),
-                     qpetHome=str(self.home), previousPointer=previous, restart=state)
+                     qpetHome=str(self.home), dataRoot=str(self.data_home), previousPointer=previous, restart=state)
         self.stage("quiescing")
         self.runtime.stop_panel(self.old)
         self.runtime.stop(self.old)
         if not self.rollback:
             self.journal(phase="copying")
             self.stage("copying")
-            evidence = preserve_personal(self.old, self.new, self.home, self.directory / "backup")
+            evidence = preserve_personal(self.old, self.new, self.home, self.directory / "backup", self.data_home)
             self.stage("configuring", **evidence)
             original_config = read(self.old / "config/suite.json", 8 * 1024 * 1024)
             self.runtime.configure(self.source, self.new)
@@ -759,12 +968,26 @@ class Transaction:
             self.stage("rollback")
         self.activate(target, state)
 
+    def preview(self, channel: str):
+        self.data_home = panel_data_home(self.home, self.anchor)
+        self.locks.hold(self.old)
+        if active_root(self.anchor, self.home) != self.old: raise LocalFailure("update_busy")
+        self.old_state = installed(self.old, self.home)
+        self.report.update(action="preview", channel=channel, fromCommit=source_commit(self.old_state))
+        self.stage("checking")
+        public = PreviewManager(self, source_snapshot).create(channel)
+        self.finish("preview_ready" if public["files"] else "no_updates", checkVerified=True,
+                    preview=public, toCommit=public["candidateCommit"])
+
     def recover(self, code: str):
         path = self.anchor / JOURNAL
         restored = False
         if path.exists():
             journal = read(path)
             if journal.get("jobId") == self.job and journal.get("phase") != "recovered":
+                self.data_home = panel_data_home(self.home, self.anchor)
+                if journal.get("dataRoot", str(self.home)) != str(self.data_home):
+                    raise LocalFailure("external_data_unverified")
                 old = generation_root(self.anchor, journal["oldRoot"], self.home)
                 target = generation_root(self.anchor, journal["nextRoot"], self.home)
                 # Acquire both before even the verified-record replay. A killed
@@ -774,9 +997,7 @@ class Transaction:
             if journal.get("jobId") == self.job and journal.get("phase") in {"verified", "completed"} and journal.get("completion"):
                 if active_root(self.anchor, self.home) != target:
                     raise LocalFailure("rollback_failed")
-                self.report = journal["completion"]
-                atomic(self.anchor / REPORT, self.report)
-                self.journal(phase="completed")
+                self.record_completion(journal["completion"])
                 return
             if journal.get("jobId") == self.job and journal.get("phase") not in {"completed", "recovered"}:
                 self.stage("recovery")
@@ -799,7 +1020,8 @@ class Transaction:
                     activated=False, healthVerified=False, autoRolledBack=restored)
 
 
-def work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool = False) -> int:
+def work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool = False, *,
+         preview_channel: str | None = None, preview_id: str = "", preview_digest: str = "", confirm_advanced: bool = False) -> int:
     # Private source merges must not execute global Git filters, hooks, signing
     # commands, or credential helpers supplied by an unrelated installation.
     for key in tuple(os.environ):
@@ -809,12 +1031,18 @@ def work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool 
     # Unlike an execute-only ExitStack, this scope also protects every error,
     # previous-journal recovery and timeout-recovery path until it is finished.
     with LifecycleLocks(anchor, home, anchor_held=True) as locks:
-        return _locked_work(anchor, home, job, rollback, recover_only, locks)
+        return _locked_work(anchor, home, job, rollback, recover_only, locks,
+                            preview_channel=preview_channel, preview_id=preview_id,
+                            preview_digest=preview_digest, confirm_advanced=confirm_advanced)
 
 
-def _locked_work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool, locks: LifecycleLocks) -> int:
+def _locked_work(anchor: Path, home: Path, job: str, rollback: bool, recover_only: bool, locks: LifecycleLocks, *,
+                 preview_channel: str | None = None, preview_id: str = "", preview_digest: str = "", confirm_advanced: bool = False) -> int:
     runtime = WindowsRuntime(anchor, home, time.monotonic() + (300 if recover_only else TOTAL_SECONDS - 360))
     transaction = Transaction(anchor, home, job, runtime, rollback, locks=locks)
+    transaction.preview_id, transaction.preview_digest = preview_id, preview_digest
+    transaction.confirm_advanced = confirm_advanced
+    if preview_channel: transaction.report.update(action="preview", channel=preview_channel)
     if recover_only:
         if (anchor / REPORT).exists():
             transaction.report = read(anchor / REPORT)
@@ -841,8 +1069,13 @@ def _locked_work(anchor: Path, home: Path, job: str, rollback: bool, recover_onl
             transaction.report.update(fromCommit=source_commit(transaction.old_state),
                 fromGeneration="" if transaction.old == anchor else transaction.old.parent.name)
             runtime.log_directory = transaction.directory / "logs"
-        transaction.execute()
+        if preview_channel:
+            transaction.preview(preview_channel)
+        else:
+            transaction.execute()
         return 0
+    except PreviewFailure as error:
+        code = error.code
     except Blocked:
         code = "upstream_blocked"
     except LocalFailure as error:
@@ -862,14 +1095,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--qpet-home", type=Path, required=True)
     parser.add_argument("--job-id", required=True)
     parser.add_argument("--rollback", action="store_true")
+    parser.add_argument("--preview-channel", choices=("stable", "advanced"))
+    parser.add_argument("--preview-id", default="")
+    parser.add_argument("--preview-digest", default="")
+    parser.add_argument("--confirm-advanced", action="store_true")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--recover", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if ((args.rollback or args.preview_channel) and (args.preview_id or args.preview_digest or args.confirm_advanced)
+            or args.rollback and args.preview_channel):
+        parser.error("Choose one fixed preview, apply or rollback operation.")
     if os.name != "nt":
         return 1
     anchor, home = plain(args.root), plain(args.qpet_home)
     if args.worker:
-        return work(anchor, home, args.job_id, args.rollback, args.recover)
+        return work(anchor, home, args.job_id, args.rollback, args.recover, preview_channel=args.preview_channel,
+                    preview_id=args.preview_id, preview_digest=args.preview_digest, confirm_advanced=args.confirm_advanced)
     try:
         # The supervisor outlives the panel and bounds even native build tools.
         # Its lock survives worker termination while recovery restarts the old
@@ -880,6 +1121,12 @@ def main(argv: list[str] | None = None) -> int:
             command = [sys.executable, str(Path(__file__).absolute()), "--root", str(anchor), "--qpet-home", str(home), "--job-id", args.job_id, "--worker"]
             if args.rollback:
                 command += ["--rollback"]
+            if args.preview_channel:
+                command += ["--preview-channel", args.preview_channel]
+            if args.preview_id or args.preview_digest:
+                command += ["--preview-id", args.preview_id, "--preview-digest", args.preview_digest]
+            if args.confirm_advanced:
+                command += ["--confirm-advanced"]
             worker = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 return worker.wait(timeout=TOTAL_SECONDS - 360)

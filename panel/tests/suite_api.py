@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
                "onebotToken": "fixture-private-onebot-token", "surprise": {"password": "fixture-private-extra"}}
     original = json.dumps(private).encode()
     config.write_bytes(original)
-    env = {**os.environ, "Q_PET_DATA_DIR": str(profile), "Q_PET_SUITE_ROOT": str(suite),
+    env = {**os.environ, "Q_PET_HOME": str(profile), "Q_PET_DATA_DIR": str(profile), "Q_PET_SUITE_ROOT": str(suite),
            "Q_PET_SESSIONS_DIR": str(Path(temporary) / "sessions")}
 
     def cli(command):
@@ -83,6 +83,7 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
             ("/api/suite/upstreams/review/run", {}),
             ("/api/suite/upstreams/review/settings", {"enabled": True}),
             ("/api/suite/upstreams/review/ack", {"reportId": "fixture-report"}),
+            ("/api/suite/upstreams/preview", {"channel": "stable"}),
             ("/api/suite/upstreams/update", {}),
             ("/api/suite/upstreams/rollback", {}),
         ]:
@@ -92,9 +93,16 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
         for data in [{"command": "start", "component": 3}, {"command": "start", "component": "../llbot"},
                      {"command": "start; whoami", "component": "All"}, []]:
             assert request("/api/suite/action", data)[0] == 400
-        for endpoint in ("review/run", "update", "rollback"):
+        for endpoint in ("review/run", "preview", "update", "rollback"):
             for body in ([], {"repository": "https://outside.invalid/source"}, {"script": "../other.ps1"}, {"force": True}):
                 assert request(f"/api/suite/upstreams/{endpoint}", body)[0] == 400
+        for body in ({}, {"channel": "nightly"}, {"channel": "stable", "source": "outside"}, {"channel": 1}):
+            assert request("/api/suite/upstreams/preview", body)[0] == 400
+        for body in ({"previewId": "../other", "previewDigest": "a" * 64, "confirmAdvanced": False},
+                     {"previewId": "a" * 32, "previewDigest": "b" * 64, "confirmAdvanced": "true"},
+                     {"previewId": "a" * 32, "previewDigest": "b" * 64},
+                     {"previewId": "a" * 32, "previewDigest": "b" * 64, "confirmAdvanced": False, "force": True}):
+            assert request("/api/suite/upstreams/update", body)[0] == 400
         for body in ({"enabled": "true"}, {"enabled": True, "interval": 0}, {}):
             assert request("/api/suite/upstreams/review/settings", body)[0] == 400
         assert config.read_bytes() == original

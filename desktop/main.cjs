@@ -3,22 +3,35 @@ const {app,BrowserWindow,Menu,Tray,ipcMain,screen,session,dialog}=require('elect
 const path=require('node:path');
 const fs=require('node:fs');
 const geometry=require('./window-geometry.cjs');
-const {execFile}=require('node:child_process');
+const {execFile,spawn}=require('node:child_process');
 const {promisify}=require('node:util');
 const exec=promisify(execFile);
-const runtime=JSON.parse(fs.readFileSync(path.join(__dirname,'runtime.json'),'utf8'));
+let runtime=JSON.parse(fs.readFileSync(path.join(__dirname,'runtime.json'),'utf8'));
 const configuredHome=process.env.Q_PET_HOME || runtime.qpetHome || path.join(process.env.LOCALAPPDATA||'', 'Q-PET');
 if(typeof configuredHome!=='string'||!path.isAbsolute(configuredHome)||/[\0\r\n]/.test(configuredHome))throw new Error('Invalid Q-PET home');
 const local=path.resolve(configuredHome);
 // A shortcut may start Electron without inheriting the installer's environment.
 // The installed runtime file is the authoritative fallback for the whole process tree.
 process.env.Q_PET_HOME=local;
+const selected=require('./program-generation.cjs').resolve({home:local,configuredRoot:process.env.Q_PET_SUITE_ROOT});
+if(!selected)throw new Error('Missing Q-PET program binding');
+if(selected.root)process.env.Q_PET_SUITE_ROOT=selected.root;
+process.env.DOTNET_ROOT=path.dirname(selected.dotnet);
+runtime={...runtime,assembly:selected.assembly,dotnet:selected.dotnet};
 app.setName('Q-PET');app.setPath('userData',path.join(local,'desktop-profile'));
 app.commandLine.appendSwitch('lang','zh-CN');
 app.setAppUserModelId('QPet.Local.Companion');
 let win,tray,settingsWindow,allowed='',settingsOrigin='',restoreFromTray=()=>{};
-const single=app.requestSingleInstanceLock();
-if(!single)app.quit();
+const redirected=path.resolve(selected.desktop).toLowerCase()!==path.resolve(__dirname).toLowerCase();
+const single=!redirected&&app.requestSingleInstanceLock();
+if(redirected){
+  // Release this retained launcher before the selected desktop takes the same
+  // user-data single-instance lock. Carry only fixed supported startup flags.
+  const flags=process.argv.filter(value=>['--qpet-login','--qpet-update-exit'].includes(value));
+  const child=spawn(selected.electron,[selected.desktop,...flags],{cwd:selected.desktop,detached:true,stdio:'ignore'});
+  child.unref();app.quit();
+}
+else if(!single)app.quit();
 else{
   // The verified local updater requests a graceful exit before copying data.
   // app.quit runs before-quit and flushes the saved window state.
@@ -34,7 +47,7 @@ else{
 async function openPanel(){
   const settings=runtime;
   const assembly=path.resolve(settings.assembly);
-  if(!assembly.toLowerCase().startsWith(path.join(local,'builds').toLowerCase()+path.sep)||path.basename(assembly)!=='QPet.Panel.dll')throw new Error('Invalid Q-PET installation');
+  if(assembly!==selected.assembly||path.basename(assembly)!=='QPet.Panel.dll')throw new Error('Invalid Q-PET installation');
   const dotnet=settings.dotnet||path.join(process.env.ProgramFiles,'dotnet','dotnet.exe');
   if(!path.isAbsolute(dotnet)||path.basename(dotnet).toLowerCase()!=='dotnet.exe'||!fs.existsSync(dotnet))throw new Error('Missing .NET host');
   const {stdout}=await exec(dotnet,[assembly,'--url'],{cwd:path.dirname(assembly),timeout:20000,windowsHide:true,maxBuffer:4096});
