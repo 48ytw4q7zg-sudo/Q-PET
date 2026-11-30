@@ -19,6 +19,7 @@ internal sealed record CooperationOptions
     internal string AstrBotAgentUrl { get; init; } = "http://127.0.0.1:6185/";
     internal string AstrBotApiKey { get; init; } = "";
     internal string AstrBotKeyId { get; init; } = "";
+    internal bool AstrNativeEvents { get; init; }
     internal string AstrBotConfigId { get; init; } = "default";
     internal bool VisionEnabled { get; init; } = true;
     internal bool SttEnabled { get; init; } = true;
@@ -56,6 +57,7 @@ internal sealed record CooperationOptions
                 BridgeToken = Text(c, "bridgeToken"), BridgePort = Port(ports, "qpetBridge", 17670), MaiPort = Port(ports, "maiBridge", 17671),
                 AstrBotAgentUrl = Text(c, "astrbotAgentUrl", $"http://127.0.0.1:{Port(ports, "astrbotWeb", 6185)}/"),
                 AstrBotApiKey = Text(c, "astrbotApiKey"), AstrBotKeyId = Text(c, "astrbotKeyId"), AstrBotConfigId = Text(c, "astrbotConfigId", "default"),
+                AstrNativeEvents = Flag(c, "astrbotNativeEvents"),
                 VisionEnabled = root["capabilities"]?["vision"]?["mode"]?.ToString() != "disabled",
                 SttEnabled = root["capabilities"]?["stt"]?["mode"]?.ToString() != "disabled",
                 TtsEnabled = root["capabilities"]?["tts"]?["mode"]?.ToString() != "disabled"

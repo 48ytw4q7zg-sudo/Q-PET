@@ -71,6 +71,7 @@ uv 会为 Python 小版本创建指向具体补丁版本的目录链接，Window
     "enabled": false,
     "dialogueAgent": "maibot",
     "toolAgent": "astrbot",
+    "astrbotNativeEvents": false,
     "botQQ": "",
     "ownerQQ": "",
     "groups": [],
@@ -184,6 +185,7 @@ python configure.py --root ROOT status
 | --- | --- |
 | `cooperation.enabled` | 开启所选协作引擎；需要实时模型，不要求先填 QQ 账号 |
 | `cooperation.dialogueAgent` | `maibot`、`astrbot`、`qpet` |
+| `cooperation.astrbotNativeEvents` | 默认 `false`。开启后仅将已授权的 QQ 会话事件交给 AstrBot 原生插件，不改变对话 Agent 或启用第二个 WebSocket。 |
 | `cooperation.toolAgent` | MaiBot 可选 `astrbot` 或 `disabled`；Q-PET 路线为 `disabled`；AstrBot 自身运行已启用插件 |
 | `model.agentBackend` | `proxy` 是直接统一 API；`pi`、`codex` 只适用于已安装 CLI 的 Q-PET 路线 |
 | `cooperation.groups` | 最多 32 个获准协作的 QQ 群，空列表不开放群聊 |

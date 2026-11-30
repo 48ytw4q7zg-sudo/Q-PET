@@ -371,6 +371,23 @@ class SuiteConfigTests(unittest.TestCase):
         self.assertEqual(config["cooperation"]["botQQ"], config["qq"]["botQQ"])
         self.assertEqual(config["cooperation"]["ownerQQ"], config["qq"]["ownerQQ"])
 
+    def test_opt_in_native_events_use_only_authorized_cooperative_qq_scopes(self):
+        self.initialize()
+        patch = self.full_patch()
+        patch["cooperation"] = {"enabled": True, "groups": ["55501"], "dialogueAgent": "qpet", "toolAgent": "disabled"}
+        file = "instances/astrbot/data/cmd_config.json"
+        suite.run(self.root, "apply", patch)
+        current = self.read_json(file)
+        self.assertEqual(current["platform_settings"]["id_whitelist"], ["20001"])
+        self.assertFalse(self.read_json("config/suite.json")["cooperation"]["astrbotNativeEvents"])
+        suite.run(self.root, "apply", {"cooperation": {"astrbotNativeEvents": True}})
+        current = self.read_json(file)
+        self.assertEqual(current["platform_settings"]["id_whitelist"],
+                         ["20001", "qpet-suite-qq:GroupMessage:55501", "qpet-suite-qq:FriendMessage:123456002"])
+        self.assertFalse(next(row for row in current["platform"] if row["id"] == "qpet-suite-qq")["enable"])
+        suite.run(self.root, "apply", {"cooperation": {"enabled": False}})
+        self.assertEqual(self.read_json(file)["platform_settings"]["id_whitelist"], ["20001"])
+
     def test_internal_keys_are_stable_and_private_across_port_changes(self):
         self.initialize()
         before = self.read_json("config/suite.json")["cooperation"]

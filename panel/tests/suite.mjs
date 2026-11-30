@@ -109,6 +109,11 @@ test('MaiBot and AstrBot use the actual shared API, while Q-PET can select an in
   assert.equal(qpet.cooperation.toolAgent, 'disabled');
 });
 
+test('AstrBot native QQ events are explicit and independent of the dialogue agent', () => {
+  assert.equal(suitePatch(form).cooperation.astrbotNativeEvents, false);
+  assert.equal(suitePatch({ ...form, dialogueAgent: 'qpet', astrbotNativeEvents: true }).cooperation.astrbotNativeEvents, true);
+});
+
 test('saved independent routing survives selecting cooperative groups', () => {
   const value = suitePatch({ ...form, qpetGroups: '12345', astrbotGroups: '67890', maibotGroups: '' });
   assert.deepEqual(value.cooperation.groups, ['12345', '67890']);

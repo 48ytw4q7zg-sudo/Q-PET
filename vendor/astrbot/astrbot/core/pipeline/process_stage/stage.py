@@ -31,6 +31,10 @@ class ProcessStage(Stage):
         event: AstrMessageEvent,
     ) -> None | AsyncGenerator[None, None]:
         """处理事件"""
+        # Q-PET feeds plugin-only QQ events through this native pipeline.
+        # Its normal dialogue or tool calls use a separate WebChat event;
+        # a bridged platform event must never start another Agent here.
+        plugin_only = getattr(event, "qpet_native_plugins_only", False) is True
         # Dispatch after access/safety checks and preprocessing, before plugins.
         for session_filter in tuple(FILTERS):
             session_id = session_filter.filter(event)
@@ -48,6 +52,8 @@ class ProcessStage(Stage):
             async for resp in self.star_request_sub_stage.process(event):
                 # 生成器返回值处理
                 if isinstance(resp, ProviderRequest):
+                    if plugin_only:
+                        continue
                     # Handler 的 LLM 请求
                     event.set_extra("provider_request", resp)
                     _t = False
@@ -60,7 +66,7 @@ class ProcessStage(Stage):
                     yield
 
         # 调用 LLM 相关请求
-        if not self.ctx.astrbot_config["provider_settings"].get("enable", True):
+        if plugin_only or not self.ctx.astrbot_config["provider_settings"].get("enable", True):
             return
 
         if (

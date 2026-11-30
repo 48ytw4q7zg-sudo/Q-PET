@@ -38,11 +38,17 @@ from astrbot.core.message.components import AtAll, File, Image, Plain, Record, R
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
+from astrbot.core.pipeline.process_stage.stage import ProcessStage
+from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
+from astrbot.core.provider.entities import ProviderRequest
+from astrbot.core.star.filter.platform_adapter_type import PlatformAdapterType, PlatformAdapterTypeFilter
+from aiocqhttp import Event
 from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
 from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
 from astrbot.core.star.context import Context
 from astrbot_plugin_qpet import main as plugin
 from astrbot_plugin_qpet.delayed_delivery import normalize_chain
+from astrbot_plugin_qpet.native_events import PROTOCOL as NATIVE, ROUTE as NATIVE_ROUTE, checked_envelope
 
 TOKEN = "runtime-fixture-0123456789abcdef0123456789abcdef"
 KEY = "runtime-key-id"
@@ -55,10 +61,14 @@ class ActualAstrBotTests(unittest.IsolatedAsyncioTestCase):
         self.posts = []
         self.authorized = True
         self.receipt_event = asyncio.Event()
+        self.native_pending = asyncio.Queue()
+        self.native_replies = []
         app = web.Application()
         app.router.add_post("/bridge/v1/astrbot/deliveries", self.receive)
         app.router.add_get("/bridge/v1/astrbot/deliveries/{id}", self.receipt)
         app.router.add_get("/bridge/v1/pet/state", self.state)
+        app.router.add_get(NATIVE_ROUTE, self.claim_native)
+        app.router.add_post(NATIVE_ROUTE + "/reply", self.receive_native)
         self.runner = web.AppRunner(app, access_log=None)
         await self.runner.setup()
         site = web.TCPSite(self.runner, "127.0.0.1", 0)
@@ -104,6 +114,82 @@ class ActualAstrBotTests(unittest.IsolatedAsyncioTestCase):
         await db_helper.engine.dispose()
         self.environment.stop()
         self.tmp.cleanup()
+
+    async def claim_native(self, request):
+        self.assertEqual(request.headers.get("Authorization"), "Bearer " + TOKEN)
+        if self.native_pending.empty():
+            return web.Response(status=204)
+        return web.json_response(self.native_pending.get_nowait())
+
+    async def receive_native(self, request):
+        self.assertEqual(request.headers.get("Authorization"), "Bearer " + TOKEN)
+        body = await request.json()
+        self.assertEqual(set(body), {"protocol", "eventId", "text"})
+        self.assertEqual(body["protocol"], NATIVE)
+        self.native_replies.append(body)
+        return web.json_response({"ok": True, "receipt": 12345})
+
+    async def test_authorized_qq_event_uses_native_filter_and_pipeline_without_a_second_agent(self):
+        self.config["qq"] = {"enabled": True}
+        self.config["cooperation"]["astrbotNativeEvents"] = True
+        self.write_config()
+        raw = {"post_type": "message", "self_id": "90001", "time": 1234, "user_id": "22201", "group_id": "33301",
+               "message_type": "group", "sub_type": "normal", "message_id": "45", "sender": {"user_id": "22201", "nickname": "Fixture"},
+               "message": [{"type": "text", "data": {"text": "fixture"}}]}
+        ident = "d" * 64
+        await self.native_pending.put({"protocol": NATIVE, "eventId": ident, "oneBot": raw})
+        event = await asyncio.wait_for(self.context.get_event_queue().get(), timeout=5)
+        self.assertIsInstance(event, AiocqhttpMessageEvent)
+        self.assertIsInstance(event.message_obj.raw_message, Event)
+        self.assertEqual(event.message_obj.raw_message.group_id, 33301)
+        self.assertTrue(PlatformAdapterTypeFilter(PlatformAdapterType.AIOCQHTTP).filter(event, {}))
+        self.assertEqual(event.unified_msg_origin, "qpet-suite-qq:GroupMessage:33301")
+        self.assertIs(event.get_extra("_api_key_allow_admin_role"), False)
+        self.assertEqual(event.get_message_str(), "fixture")
+        with self.assertRaises(ValueError):
+            await event.bot.send_group_msg(group_id=44401, message="unauthorized")
+        with self.assertRaises(ValueError):
+            await event.bot.call_action("set_group_ban", group_id=33301, user_id=22201)
+        with self.assertRaises(ValueError):
+            await event.bot.send_group_msg(group_id=33301, message="[CQ:at,qq=all]")
+
+        stage = ProcessStage()
+        stage.ctx = SimpleNamespace(astrbot_config={"provider_settings": {"enable": True}})
+        calls = []
+        async def plugin_handler(native):
+            self.assertIs(native, event)
+            yield ProviderRequest(prompt="do not run this model")
+            await native.send(MessageChain([Plain("authorized reply")]))
+            yield None
+        async def forbidden_agent(_):
+            calls.append("unexpected agent")
+            yield None
+        stage.star_request_sub_stage = SimpleNamespace(process=plugin_handler)
+        stage.agent_sub_stage = SimpleNamespace(process=forbidden_agent)
+        event.is_at_or_wake_command = True
+        event.set_extra("activated_handlers", [object()])
+        async for _ in stage.process(event):
+            pass
+        self.assertEqual(calls, [])
+        self.assertEqual(self.native_replies, [{"protocol": NATIVE, "eventId": ident, "text": "authorized reply"}])
+        # Wake without any matching plugin/response must still not fall
+        # through to the normal native Agent.
+        event.set_extra("activated_handlers", [])
+        event._has_send_oper = False
+        async for _ in stage.process(event):
+            pass
+        self.assertEqual(calls, [])
+        self.config["cooperation"]["astrbotNativeEvents"] = False
+        self.write_config()
+        with self.assertRaises(ValueError):
+            await event.send(MessageChain([Plain("revoked")]))
+
+    async def test_native_event_schema_fails_closed(self):
+        for invalid in ({"post_type": "request"}, {"post_type": "notice", "notice_type": "group_admin"},
+                        {"post_type": "message", "message_type": "private", "group_id": "33301"}):
+            with self.assertRaises(ValueError):
+                checked_envelope({"protocol": NATIVE, "eventId": "e" * 64,
+                    "oneBot": {"self_id": "90001", "user_id": "22201", "time": 1, **invalid}})
 
     async def receive(self, request):
         self.assertEqual(request.headers.get("Authorization"), "Bearer " + TOKEN)
