@@ -49,8 +49,12 @@
 
       <form id="talkForm" class="talk-form">
         <label for="sayToPet">和小鲸鱼说句话</label>
-        <div><input id="sayToPet" name="text" type="text" maxlength="120" autocomplete="off" required placeholder="小鲸鱼，今天好累"><button type="submit">说一句</button></div>
+        <div><input id="sayToPet" name="text" type="text" maxlength="120" autocomplete="off" placeholder="小鲸鱼，今天好累"><button type="submit">说一句</button></div>
+        <label for="talkFiles">附件（MaiBot：图片、音频；AstrBot：另支持视频、文件）</label>
+        <input id="talkFiles" type="file" multiple aria-label="选择对话附件" />
+        <small>单个 4 MiB、合计 5 MiB；识别能力取决于已配置的模型。最近回复中的附件见「连接与记忆」。</small>
       </form>
+      <div id="homeAttachments" aria-label="最近回复的附件" hidden></div>
       <button type="button" id="openDesktop">打开桌面分身</button>
 
       <h2>当前状态</h2>

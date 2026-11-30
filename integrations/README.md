@@ -38,6 +38,8 @@
 | Q-PET | `POST /bridge/v1/streams/bind` | 将真实 MaiBot stream 绑定到已登记范围 |
 | Q-PET | `POST /bridge/v1/deliveries` | 提交消息段，等待实际发送回执 |
 | Q-PET | `GET /bridge/v1/deliveries/{deliveryId}` | 查询既有投递状态，不重发 |
+| Q-PET | `POST /bridge/v1/astrbot/deliveries` | AstrBot 原 SSE 结束后的延迟输出，按已登记 session 找目标 |
+| Q-PET | `GET /bridge/v1/astrbot/deliveries/{deliveryId}?sessionId=...` | 延迟投递回执；发送结果不确定时只查询，不重跑 Agent |
 | Q-PET | `POST /bridge/v1/tools/astrbot` | 对当前已绑定会话执行 AstrBot Agent |
 | Q-PET | `GET /bridge/v1/pet/state?sessionId=...` | 读取当前 AstrBot 会话允许的角色状态/摘要 |
 | Q-PET | `POST /bridge/v1/pet/actions` | 请求已实现的桌宠动作 |
@@ -50,7 +52,11 @@ AstrBot 使用 `username=api_key:<key_id>` 对齐 API Key 身份与停止接口�
 
 MaiBot 的入站转换保留文本、@、引用消息 ID、QQ 表情描述、图片和语音二进制。图片/语音读取限于受限大小的内联 base64 或 QQ CDN，不读取任意本地文件。出站支持文本、单独 @、引用、图片、动画表情、原生 QQ 表情，以及 Host 提供的语音和 HTTP(S) 媒体 URL；最终仍由 OneBot 校验与发送。`@全体` 被拒绝。
 
-转发合集、文件、群管理及上游特有消息操作没有被冒充为已完成的统一桥能力。未知入站段会明确显示类型说明，未知出站段会报告失败。MaiBot 模型能否分析图片/音频还取决于所选供应商与模型能力；统一模型默认按文本模型配置。直接 AstrBot 对话目前向统一桌面/QQ 出口返回文本正文；AstrBot 原生管理页仍可使用其附件与插件功能。
+转发合集、QQ 普通文件上传、群管理及上游特有消息操作没有被冒充为已完成的统一桥能力。未知入站段会明确显示类型说明，未知出站段会报告失败。视觉/STT/TTS/embedding 可在统一页显式选择，默认保留原生；模型能否处理这些类型取决于实际服务。
+
+直接 AstrBot 对话支持文字和附件输入、SSE 正文及附件输出；图片/语音/视频可回到桌面及 QQ 消息出口，普通文件支持桌面下载。只有媒体的回复也有效。MaiBot 工具链中的 AstrBot 附件先经过 Q-PET 实际投递，再将结果交还 MaiBot。媒体单个最大 4 MiB、合计 5 MiB；输出不接受任意本地路径。公开地址下载做 DNS/IP 校验并直接连接已验证 IP，重定向逐跳复验。
+
+`qpet_read_url` 是默认启用的公开网址读取工具，使用相同可信会话边界；具体限制与模型配置见 [CAPABILITIES](../CAPABILITIES.md)。AstrBot 原生 Cron/插件在活动 SSE 结束后通过 WebChat `send_by_session` 输出时，最小上游 observer 补丁通知插件的持久队列。插件仅接管 Q-PET Key 下的 `qpet-` 会话，保留其他会话的原生行为。超时后查询原投递 ID，`uncertain` 不自动重试。
 
 可请求的桌宠动作与真实前端一致：`doze`、`stretch`、`coffee`、`inspect`、`snack`、`blush`、`cube`、`surprise`。没有动作入口时返回不可用，不只回显一个成功标志。
 

@@ -42,6 +42,8 @@ MAI_DEFAULT_PERSONALITY = "是女大学生，现在正在上网聊天。一般�
 DENY_ALL = "qpet-suite:deny-all"
 MAX_JSON_BYTES = 128 * 1024
 MAX_CONFIG_BYTES = 8 * 1024 * 1024
+MODEL_ROLES = {"vision": ("vlm", "llm"), "stt": ("voice", "asr"),
+               "tts": ("tts", "tts"), "embedding": ("embedding", "embedding")}
 COOPERATION_PORTS = {"qpetBridge": 17670, "maiBridge": 17671}
 DEFAULT_PORTS = {
     "llbotWeb": 3080, "onebot": 6700, "astrbotWeb": 6185,
@@ -67,6 +69,12 @@ def default_config() -> dict[str, Any]:
             "allowEmptyApiKey": False,
             "agentBackend": "proxy",
         },
+        "capabilities": {
+            **{name: {"mode": "native", "modelId": ""} for name in MODEL_ROLES},
+            "tts": {"mode": "native", "modelId": "", "voice": "alloy"},
+            "urlReaderEnabled": True,
+        },
+        "persona": {"mode": "native", "name": "", "prompt": "", "voice": ""},
         "ports": dict(DEFAULT_PORTS),
         "cooperation": {
             "enabled": False, "dialogueAgent": "maibot", "toolAgent": "astrbot",
@@ -109,11 +117,11 @@ def merge_input(original: dict, patch: dict) -> dict:
         raise ConfigError("输入必须是 JSON 对象。")
     patch = copy.deepcopy(patch)
     allowed = {
-        "schemaVersion", "qq", "model", "ports", "onebotToken", "cooperation",
+        "schemaVersion", "qq", "model", "ports", "onebotToken", "cooperation", "capabilities", "persona",
     }
     if set(patch) - allowed:
         raise ConfigError("统一配置包含不支持的顶层字段。")
-    for section in ("qq", "model", "ports", "cooperation"):
+    for section in ("qq", "model", "ports", "cooperation", "capabilities", "persona"):
         if section in patch and not isinstance(patch[section], dict):
             raise ConfigError("qq、model、ports 必须是 JSON 对象。")
     if patch.get("onebotToken") in (None, ""):
@@ -153,10 +161,14 @@ def migrate_config(config: dict) -> dict:
     if not isinstance(result, dict):
         raise ConfigError("统一配置必须是对象。")
     defaults = default_config()
-    for section in ("qq", "model", "ports", "cooperation"):
+    for section in ("qq", "model", "ports", "cooperation", "capabilities", "persona"):
         target = object_at(result, section)
         for key, value in defaults[section].items():
             target.setdefault(key, value)
+    for name in MODEL_ROLES:
+        role = object_at(result["capabilities"], name)
+        for key, value in defaults["capabilities"][name].items():
+            role.setdefault(key, value)
     cooperation = result["cooperation"]
     for key in ("bridgeToken", "astrbotApiKey", "astrbotKeyId", "astrbotConfigId"):
         if cooperation.get(key) == "":
@@ -204,7 +216,7 @@ def validate_cooperation(config: dict) -> None:
 
 def validate_input(config: dict) -> dict:
     result = copy.deepcopy(config)
-    if set(result) != {"schemaVersion", "qq", "model", "ports", "onebotToken", "cooperation"}:
+    if set(result) != {"schemaVersion", "qq", "model", "ports", "onebotToken", "cooperation", "capabilities", "persona"}:
         raise ConfigError("统一配置字段不完整或包含不支持的字段。")
     if type(result["schemaVersion"]) is not int or result["schemaVersion"] != SCHEMA_VERSION:
         raise ConfigError("统一配置版本不受支持。")
@@ -287,7 +299,39 @@ def validate_input(config: dict) -> dict:
         raise ConfigError("启用实时模型前请填写 API Key；仅无鉴权本机接口可显式允许空 Key。")
     if model["allowEmptyApiKey"] and not model["apiKey"] and not loopback:
         raise ConfigError("空 API Key 仅允许用于本机接口。")
+    validate_capabilities(result)
     return result
+
+
+def validate_capabilities(config: dict) -> None:
+    capabilities = config["capabilities"]
+    if not isinstance(capabilities, dict) or set(capabilities) != {*MODEL_ROLES, "urlReaderEnabled"}:
+        raise ConfigError("扩展能力配置字段不完整或不受支持。")
+    if type(capabilities["urlReaderEnabled"]) is not bool:
+        raise ConfigError("网页读取开关必须是布尔值。")
+    for name in MODEL_ROLES:
+        role = capabilities[name]
+        if not isinstance(role, dict) or set(role) != ({"mode", "modelId", "voice"} if name == "tts" else {"mode", "modelId"}):
+            raise ConfigError("扩展模型仅接受管理方式、模型 ID 和语音音色。")
+        if role["mode"] not in ("native", "shared", "disabled"):
+            raise ConfigError("扩展能力请选择保留原生设置、使用统一 API 或关闭。")
+        mid = role["modelId"]
+        if not isinstance(mid, str) or mid and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:@+~\[\]-]{0,199}", mid)
+                                                or mid.lower().startswith(("sk-", "abk_", "bearer"))):
+            raise ConfigError("扩展模型 ID 无效，请填写对应能力的完整模型 ID，不要填写 API Key。")
+        if role["mode"] == "shared" and not mid:
+            raise ConfigError("使用统一 API 的扩展能力必须选择对应模型；留空请改选保留原生设置。")
+        if name == "tts" and (not isinstance(role["voice"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,119}", role["voice"])):
+            raise ConfigError("语音音色须为服务商支持的非空标识。")
+    persona = config["persona"]
+    if not isinstance(persona, dict) or set(persona) != {"mode", "name", "prompt", "voice"} or persona["mode"] not in ("native", "shared"):
+        raise ConfigError("角色配置请选择保留原生设定或统一角色。")
+    for key, maximum in (("name", 120), ("prompt", 12000), ("voice", 2000)):
+        text = persona[key]
+        if not isinstance(text, str) or len(text) > maximum or "\0" in text:
+            raise ConfigError("角色名称、设定或表达风格格式不正确。")
+    if persona["mode"] == "shared" and not all(persona[key].strip() for key in ("name", "prompt", "voice")):
+        raise ConfigError("启用统一角色前请填写名称、角色设定和表达风格。")
 
 
 def _json_pairs(pairs: list[tuple[str, Any]]) -> dict:
@@ -413,6 +457,14 @@ class Files:
     def put(self, relative: str, content: dict) -> None:
         path = self.path(relative)
         self.pending[path] = toml_bytes(content) if path.suffix == ".toml" else json_bytes(content)
+
+    def view(self, relative: str) -> dict:
+        """Inspect generated configuration without changing read-before-write semantics."""
+        path = self.path(relative)
+        if path not in self.pending:
+            return self.read(relative)
+        raw = self.pending[path]
+        return tomllib.loads(raw.decode("utf-8")) if path.suffix == ".toml" else read_json_bytes(raw)
 
     def commit(self) -> None:
         # Parse/build all configs first. Stage atomically; retain originals only in
@@ -568,6 +620,16 @@ def read_persona() -> dict:
         raise ConfigError("找不到有效的 personas/qpet.json 默认角色文件。") from None
 
 
+def effective_persona(config: dict) -> dict:
+    value = config["persona"]
+    if value["mode"] == "native":
+        return read_persona()
+    persona = {key: value[key].strip() for key in ("name", "prompt", "voice")}
+    persona["prompt"] = f"你是 {persona['name']}。\n{persona['prompt']}\n表达风格：{persona['voice']}"
+    persona["fingerprint"] = hashlib.sha256(json_bytes(value)).hexdigest()
+    return persona
+
+
 def astrbot_persona(files: Files, identifier: str) -> str | None:
     path = files.path("instances/astrbot/data/data_v4.db")
     if not path.exists():
@@ -622,14 +684,72 @@ def configure_astrbot(files: Files, config: dict, persona: dict) -> None:
         source["custom_headers"]["Authorization"] = ""
     object_at(astr, "provider_settings")["enable"] = model["enabled"]
     runner = object_at(astr, "agent_runner")
-    runner["runner_type"] = "local"
-    object_at(object_at(runner, "config"), "model")["provider_id"] = suite_model["id"]
-    role = object_at(object_at(runner, "config"), "persona")
-    if role.get("persona_id", "default") in ("", "default") and astrbot_persona(files, "default") in (None, "You are a helpful and friendly assistant."):
-        role["persona_id"] = ASTR_PERSONA
+    runner.setdefault("runner_type", "local")
+    if runner["runner_type"] == "local":
+        object_at(object_at(runner, "config"), "model")["provider_id"] = suite_model["id"]
+        role = object_at(object_at(runner, "config"), "persona")
+        pristine = not files.path("state/persona.json").exists() and role.get("persona_id", "default") in ("", "default")
+        if config["persona"]["mode"] == "shared" or pristine and astrbot_persona(files, "default") in (None, "You are a helpful and friendly assistant."):
+            role["persona_id"] = ASTR_PERSONA
+    configure_astrbot_capabilities(astr, config)
     # Active replies stay an explicit per-engine choice after basic routing works.
     object_at(object_at(astr, "provider_ltm_settings"), "active_reply").setdefault("enable", False)
     files.put(path, astr)
+
+
+def configure_astrbot_capabilities(astr: dict, config: dict) -> None:
+    """Pinned AstrBot supports flat non-chat providers; chat models use sources.
+
+    Only explicitly shared/disabled roles are managed. A native profile selected
+    for Agent calls retains its own runner and task assignments.
+    """
+    model = config["model"]
+    providers = list_at(astr, "provider")
+    for name in MODEL_ROLES:
+        role = config["capabilities"][name]
+        if role["mode"] == "native":
+            continue
+        identifier = f"qpet-suite/{name}"
+        active = role["mode"] == "shared" and model["enabled"]
+        if role["mode"] == "disabled":
+            for provider in providers:
+                if isinstance(provider, dict) and provider.get("id") == identifier:
+                    provider["enable"] = False
+        elif name == "vision":
+            upsert(providers, "id", identifier, {
+                "provider_source_id": ASTR_PROVIDER, "enable": active,
+                "model": role["modelId"], "custom_extra_body": {"max_tokens": model["maxTokens"]},
+            })
+        else:
+            data = {"provider": "openai", "enable": active, "timeout": 120, "proxy": "",
+                    "custom_headers": {} if model["apiKey"] else {"Authorization": ""}}
+            if name == "embedding":
+                data.update({"type": "openai_embedding", "provider_type": "embedding",
+                             "embedding_api_base": model["baseUrl"], "embedding_api_key": model["apiKey"],
+                             "embedding_model": role["modelId"], "embedding_dimensions_mode": "auto"})
+            else:
+                data.update({"type": "openai_whisper_api" if name == "stt" else "openai_tts_api",
+                             "provider_type": "speech_to_text" if name == "stt" else "text_to_speech",
+                             "api_base": model["baseUrl"], "api_key": model["apiKey"], "model": role["modelId"]})
+                if name == "tts":
+                    data["openai-tts-voice"] = role["voice"]
+            entry = upsert(providers, "id", identifier, data)
+            for header in list(entry.get("custom_headers", {})):
+                if header.lower() == "authorization":
+                    del entry["custom_headers"][header]
+            if not model["apiKey"]:
+                entry["custom_headers"]["Authorization"] = ""
+        if name == "vision":
+            object_at(astr, "provider_settings")["default_image_caption_provider_id"] = identifier if active else ""
+        elif name in ("stt", "tts"):
+            settings = object_at(astr, f"provider_{name}_settings")
+            settings.update({"enable": active, "provider_id": identifier if active else ""})
+            if name == "tts" and active:
+                # Keep text alongside audio so all cooperative destinations have
+                # a readable answer, including a desktop without an audio player.
+                settings["dual_output"] = True
+        # Embedding is made available to real knowledge bases. A model alone
+        # cannot create a knowledge base or populate documents for the user.
 
 
 def configure_maibot(files: Files, config: dict, persona: dict) -> None:
@@ -643,15 +763,16 @@ def configure_maibot(files: Files, config: dict, persona: dict) -> None:
     object_at(bot, "bot").update({"platform": "qq", "qq_account": qq["botQQ"]})
     previous = files.read("state/persona.json")
     personality = object_at(bot, "personality")
-    if personality.get("personality") in (None, MAI_DEFAULT_PERSONALITY, previous.get("prompt")):
+    shared_persona = config["persona"]["mode"] == "shared"
+    if shared_persona or not previous and personality.get("personality") in (None, MAI_DEFAULT_PERSONALITY):
         # Only a pristine upstream preset or an unchanged generated field is
         # managed. Custom personality text is never overwritten by model changes.
         personality["personality"] = persona["prompt"]
-        if not previous or personality.get("behavior_style") == previous.get("prompt"):
+        if shared_persona or not previous:
             personality["behavior_style"] = persona["prompt"]
-        if not previous or personality.get("reply_style") == previous.get("voice"):
+        if shared_persona or not previous:
             personality["reply_style"] = persona["voice"]
-        if object_at(bot, "bot").get("nickname") in (None, "麦麦", previous.get("name")):
+        if shared_persona or object_at(bot, "bot").get("nickname") in (None, "麦麦"):
             bot["bot"]["nickname"] = persona["name"]
     object_at(bot, "debug")["enable_console_input"] = False
     # The managed suite needs no upstream telemetry to chat or use plugins.
@@ -669,7 +790,7 @@ def configure_maibot(files: Files, config: dict, persona: dict) -> None:
         raise ConfigError("MaiBot 公共模型目录版本不受支持。")
     has_suite_provider = any(isinstance(item, dict) and item.get("name") == MAI_PROVIDER
                              for item in list_at(catalog, "api_providers"))
-    if model["enabled"] or has_suite_provider:
+    if model["enabled"] or has_suite_provider or any(config["capabilities"][name]["mode"] == "shared" for name in MODEL_ROLES):
         upsert(list_at(catalog, "api_providers"), "name", MAI_PROVIDER, {
             "base_url": model["baseUrl"], "api_key": model["apiKey"],
             "client_type": "openai", "auth_type": "bearer" if model["apiKey"] else "none",
@@ -683,6 +804,21 @@ def configure_maibot(files: Files, config: dict, persona: dict) -> None:
             tasks = object_at(models, "model_task_config")
             for task in ("utils", "replyer", "planner"):
                 object_at(tasks, task).update({"model_list": [MAI_MODEL], "max_tokens": model["maxTokens"]})
+    for name, (task, model_type) in MODEL_ROLES.items():
+        role = config["capabilities"][name]
+        if role["mode"] == "native":
+            continue
+        tasks = object_at(models, "model_task_config")
+        identifier = f"qpet-suite-{name}"
+        if role["mode"] == "shared":
+            entry = {"model_identifier": role["modelId"], "model_type": model_type,
+                     "api_provider": MAI_PROVIDER, "visual": name == "vision"}
+            if name == "vision":
+                entry["max_tokens"] = model["maxTokens"]
+            if name == "tts":
+                entry["extra_params"] = {"voice_id": role["voice"]}
+            upsert(list_at(catalog, "models"), "name", identifier, entry)
+        object_at(tasks, task)["model_list"] = [identifier] if role["mode"] == "shared" and model["enabled"] else []
     if has_shared_catalog:
         files.put(catalog_path, catalog)
     files.put(model_path, models)
@@ -728,8 +864,8 @@ def configure_maibot(files: Files, config: dict, persona: dict) -> None:
     files.put(policy_path, policy)
 
 
-def provision_astrbot_key(files: Files, config: dict) -> None:
-    """Provision one private, chat-only key using the pinned upstream DB schema.
+def provision_astrbot_key(files: Files, config: dict, commit_files: bool = False) -> None:
+    """Provision one private chat/file key using the pinned upstream DB schema.
 
     This runs only on init/apply after managed workers have stopped. The hash and
     schema match AstrBot 4.29.4 ApiKey/ApiKeyService; other keys and tables remain
@@ -751,7 +887,7 @@ def provision_astrbot_key(files: Files, config: dict) -> None:
                 name VARCHAR(255) NOT NULL, key_hash VARCHAR(128) NOT NULL UNIQUE,
                 key_prefix VARCHAR(24) NOT NULL, scopes JSON, created_by VARCHAR(255) NOT NULL,
                 last_used_at DATETIME, expires_at DATETIME, revoked_at DATETIME)""")
-            found = database.execute("SELECT key_hash, created_by FROM api_keys WHERE key_id = ?", (value["astrbotKeyId"],)).fetchone()
+            found = database.execute("SELECT key_hash, created_by, scopes FROM api_keys WHERE key_id = ?", (value["astrbotKeyId"],)).fetchone()
             if found and found[0] != key_hash:
                 raise ConfigError("AstrBot 内部密钥标识已被其他配置占用，未修改已有密钥。")
             if not found:
@@ -759,21 +895,27 @@ def provision_astrbot_key(files: Files, config: dict) -> None:
                     (created_at, updated_at, key_id, name, key_hash, key_prefix, scopes, created_by)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                     (now, now, value["astrbotKeyId"], "Q-PET internal chat", key_hash,
-                     value["astrbotApiKey"][:12], json.dumps(["chat"]), INSTANCE))
+                     value["astrbotApiKey"][:12], json.dumps(["chat", "file"]), INSTANCE))
+            elif found[1] == INSTANCE and found[2] != json.dumps(["chat", "file"]):
+                # Only our own matching key is upgraded for cooperative media.
+                # Native keys are never granted extra scopes by a suite save.
+                database.execute("UPDATE api_keys SET scopes=?,updated_at=? WHERE key_id=?",
+                                 (json.dumps(["chat", "file"]), now, value["astrbotKeyId"]))
             database.execute("""CREATE TABLE IF NOT EXISTS personas (
                 created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL,
                 id INTEGER PRIMARY KEY AUTOINCREMENT, persona_id VARCHAR(255) NOT NULL UNIQUE,
                 system_prompt TEXT NOT NULL, begin_dialogs JSON, tools JSON, skills JSON,
                 custom_error_message TEXT, folder_id VARCHAR(36), sort_order INTEGER NOT NULL DEFAULT 0)""")
-            persona = read_persona()
-            previous = files.read("state/persona.json")
+            persona = effective_persona(config)
             current = database.execute("SELECT system_prompt FROM personas WHERE persona_id=?", (ASTR_PERSONA,)).fetchone()
             if current is None:
                 database.execute("INSERT INTO personas (created_at,updated_at,persona_id,system_prompt,begin_dialogs,sort_order) VALUES (?,?,?,?,?,0)",
                                  (now, now, ASTR_PERSONA, persona["prompt"], "[]"))
-            elif current[0] == previous.get("prompt") and current[0] != persona["prompt"]:
+            elif config["persona"]["mode"] == "shared" and current[0] != persona["prompt"]:
                 database.execute("UPDATE personas SET system_prompt=?,updated_at=? WHERE persona_id=?",
                                  (persona["prompt"], now, ASTR_PERSONA))
+            if commit_files:
+                files.commit()
         if os.name != "nt":
             path.chmod(0o600)
     except sqlite3.Error:
@@ -799,6 +941,58 @@ def public_state(config: dict, configured: bool) -> dict:
     }
 
 
+def capability_state(files: Files, config: dict) -> dict:
+    """Only observed assignments, never network success or arbitrary upstream fields."""
+    default_astr = files.view("instances/astrbot/data/cmd_config.json")
+    profile = config["cooperation"]["astrbotConfigId"]
+    astr = default_astr
+    profile_found = True
+    if profile != "default":
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", profile):
+            profile_found = False
+            astr = {}
+        else:
+            path = f"instances/astrbot/data/config/abconf_{profile}.json"
+            profile_found = files.path(path).exists()
+            astr = files.view(path) if profile_found else {}
+    mai = files.view("instances/maibot/config/model_config.toml")
+    shared_path = "instances/maibot/host/model_catalog.toml"
+    catalog = files.view(shared_path) if files.path(shared_path).exists() else mai
+    provider_entries = default_astr.get("provider", [])
+    providers = {entry.get("id"): entry for entry in provider_entries if isinstance(entry, dict)} if isinstance(provider_entries, list) else {}
+    model_entries = catalog.get("models", [])
+    mai_models = {entry.get("name"): entry for entry in model_entries if isinstance(entry, dict)} if isinstance(model_entries, list) else {}
+    roles = {}
+    for name, (task, model_type) in MODEL_ROLES.items():
+        assignment = mai.get("model_task_config", {}).get(task, {}).get("model_list", [])
+        mai_configured = isinstance(assignment, list) and any(
+            isinstance(identifier, str) and mai_models.get(identifier, {}).get("model_type") == model_type
+            and bool(mai_models.get(identifier, {}).get("model_identifier"))
+            and (name != "vision" or mai_models.get(identifier, {}).get("visual") is True) for identifier in assignment)
+        if name == "vision":
+            selected = astr.get("provider_settings", {}).get("default_image_caption_provider_id", "")
+            enabled = bool(selected)
+        elif name in ("stt", "tts"):
+            settings = astr.get(f"provider_{name}_settings", {})
+            selected = settings.get("provider_id", "")
+            enabled = settings.get("enable") is True
+        else:
+            selected = f"qpet-suite/{name}"
+            enabled = any(entry.get("enable") is True and entry.get("provider_type") == "embedding" for entry in providers.values())
+        astr_configured = bool(profile_found and enabled and (name == "embedding" or isinstance(selected, str)
+                               and providers.get(selected, {}).get("enable") is True))
+        roles[name] = {"mode": config["capabilities"][name]["mode"],
+                       "maibotConfigured": bool(mai_configured), "astrbotConfigured": astr_configured,
+                       "tested": False}
+    runner = astr.get("agent_runner", {}).get("runner_type", "local")
+    # Names are data displayed from a server, not a place to return credentials.
+    known_runners = {"local", "dify", "coze", "fastgpt", "n8n", "openai_agents", "claude_agent", "custom"}
+    return {"observed": True, "verification": "configuration-only", "profileFound": profile_found,
+            "astrbotDefaultProfile": profile == "default", "astrbotRunner": runner if runner in known_runners else "custom",
+            "roles": roles, "personaMode": config["persona"]["mode"],
+            "urlReaderEnabled": config["capabilities"]["urlReaderEnabled"]}
+
+
 def ensure_fresh_instances(files: Files, version: str) -> None:
     """Never adopt a pre-existing running/custom workspace behind the user's back."""
     if files.path(llbot_data_path(files, version) + "/manager.json").exists():
@@ -817,12 +1011,13 @@ def prepare(files: Files, config: dict, configured: bool) -> dict:
     if config["cooperation"]["enabled"] and files.read("state/install.json").get("sourceMode") != "Vendor":
         raise ConfigError("协作模式需要本地源码构建版；请运行 Install-QPetSuite.cmd 安装 Vendor 模式后再启用。")
     version = llbot_version()
-    persona = read_persona()
+    persona = effective_persona(config)
     configure_llbot(files, config, version)
     configure_astrbot(files, config, persona)
     configure_maibot(files, config, persona)
     files.put("state/persona.json", persona)
     state = public_state(config, configured)
+    state["capabilities"] = capability_state(files, config)
     files.put("config/suite.json", config)
     files.put("state/configuration.json", state)
     return state
@@ -836,34 +1031,32 @@ def run(root: Path, command: str, patch: dict | None = None) -> dict:
         state = files.read("state/configuration.json")
         if not state:
             return {"ok": True, "schemaVersion": SCHEMA_VERSION, "configured": False, "ports": dict(DEFAULT_PORTS)}
-        allowlist = public_state(default_config(), False).keys()
-        return {"ok": True, **{k: state[k] for k in allowlist if k in state}}
+        config = validate_input(merge_input(files.read("config/suite.json"), {}))
+        return {"ok": True, **public_state(config, bool(state.get("configured"))),
+                "capabilities": capability_state(files, config)}
     if command == "init":
         if private_path.exists():
             original = files.read("config/suite.json")
             config = validate_input(merge_input(original, {}))
             previous = files.read("state/configuration.json")
-            unchanged = config == original and files.read("state/persona.json").get("fingerprint") == read_persona()["fingerprint"]
+            unchanged = config == original and files.read("state/persona.json").get("fingerprint") == effective_persona(config)["fingerprint"]
             # Reinstallation can change artifact paths/working directories even
             # when suite.json is identical. Reapply owned runtime fields after
             # the installer has stopped workers; retain all unrelated settings.
             state = prepare(files, config, bool(previous.get("configured")))
-            provision_astrbot_key(files, config)
-            files.commit()
+            provision_astrbot_key(files, config, commit_files=True)
             return {"ok": True, **state, "unchanged": unchanged, "migrated": not unchanged, "reapplied": True}
         ensure_fresh_instances(files, llbot_version())
         config = validate_input(default_config())
         state = prepare(files, config, False)
-        provision_astrbot_key(files, config)
-        files.commit()
+        provision_astrbot_key(files, config, commit_files=True)
         return {"ok": True, **state}
     if not private_path.exists():
         raise ConfigError("尚未初始化统一配置，请先运行安装脚本或 init。")
     config = validate_input(merge_input(files.read("config/suite.json"), patch or {}))
     state = prepare(files, config, True)
     if command == "apply":
-        provision_astrbot_key(files, config)
-        files.commit()
+        provision_astrbot_key(files, config, commit_files=True)
     elif command != "validate":
         raise ConfigError("不支持此配置命令。")
     return {"ok": True, **state, "validated": True, "applied": command == "apply"}

@@ -17,6 +17,10 @@
   --stage-h: 240px;
   color-scheme: dark;
 }
+.cooperation-attachment { display: grid; gap: 6px; max-width: 100%; margin: 8px 0; }
+.cooperation-attachment img, .cooperation-attachment video { display: block; max-width: 100%; max-height: 320px; object-fit: contain; border-radius: 8px; }
+.cooperation-attachment audio { width: 100%; max-width: 400px; }
+.cooperation-attachment a { color: var(--accent); overflow-wrap: anywhere; }
 
 [data-theme="light"] {
   --bg: #eef6fb;

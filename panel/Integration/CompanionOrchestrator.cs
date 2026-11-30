@@ -104,6 +104,10 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
         if (!current.Allows(incoming.Scope)) return new(false, "forbidden", "此聊天范围未获协作授权。");
         if (string.IsNullOrWhiteSpace(incoming.MessageId) || incoming.MessageId.Length > 256 || incoming.Text.Length > 32000 || (incoming.Segments?.Count ?? 0) > 128)
             return new(false, "invalid", "协作消息超出允许范围。");
+        if (!current.VisionEnabled && incoming.Segments?.Any(s => s?["type"]?.ToString() is "image" or "video") == true)
+            return new(false, "disabled", "视觉能力已在统一设置关闭，未投递此媒体消息。");
+        if (!current.SttEnabled && incoming.Segments?.Any(s => s?["type"]?.ToString() == "record") == true)
+            return new(false, "disabled", "语音识别已在统一设置关闭，未投递此语音消息。");
         scopes.Register(incoming.Scope);
         var id = Hash(incoming.Scope.Key + "\n" + incoming.MessageId);
         var fingerprint = Hash(incoming.Text + "\n" + incoming.SpeakerId + "\n" + incoming.Segments?.ToJsonString());
@@ -142,11 +146,11 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
             else
             {
                 var prompt = type == "proactive" ? "请根据当前会话自然主动交流。主动意图：" + incoming.Text : incoming.Text;
-                var answer = await ExecuteAstrAsync(incoming.Scope, prompt, current, cancellationToken);
+                var answer = await ExecuteAstrAsync(incoming.Scope, prompt, current, cancellationToken, incoming.Segments);
                 if (!answer.Ok) result = new(false, "failed", answer.Error);
                 else
                 {
-                    var delivered = await DeliverAsync("astr-" + id, incoming.Scope,
+                    var delivered = await DeliverAsync("astr-" + id, incoming.Scope, answer.Segments ??
                         new JsonArray(new JsonObject { ["type"] = "text", ["data"] = new JsonObject { ["text"] = answer.Text } }), cancellationToken);
                     result = new(delivered.Status == "sent", delivered.Status, delivered.Error);
                 }
@@ -172,6 +176,35 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
     }
     internal OutboxResult DeliveryStatus(string deliveryId) => outbox.Get(deliveryId);
 
+    private CooperationScope AstrScope(string sessionId)
+    {
+        var current = options();
+        if (current.DialogueAgent != "astrbot" && !(current.DialogueAgent == "maibot" && current.ToolAgent == "astrbot"))
+            throw new InvalidDataException("当前未启用 AstrBot 协作能力。");
+        var scope = scopes.ForAstrSession(sessionId);
+        RequireAllowed(scope);
+        return scope;
+    }
+    private static string AstrDeliveryId(string sessionId, string deliveryId)
+    {
+        QqOutbox.ValidateId(deliveryId);
+        if (deliveryId.Length > 128) throw new InvalidDataException("延迟投递标识过长。");
+        return "astr-late-" + Hash(sessionId) + "-" + deliveryId;
+    }
+    internal OutboxResult AstrDeliveryStatus(string sessionId, string deliveryId)
+    {
+        AstrScope(sessionId);
+        return outbox.Get(AstrDeliveryId(sessionId, deliveryId));
+    }
+    internal async Task<OutboxResult> AcceptAstrReplyAsync(JsonObject body, CancellationToken ct)
+    {
+        if (body.ContainsKey("status") || body.ContainsKey("qqMessageId")) throw new InvalidDataException("插件不能声明发送成功。");
+        var sessionId = Required(body, "sessionId", 128);
+        var scope = AstrScope(sessionId);
+        var segments = body["segments"] as JsonArray ?? throw new InvalidDataException("缺少延迟任务消息段。");
+        return await DeliverAsync(AstrDeliveryId(sessionId, Required(body, "deliveryId", 128)), scope, segments, ct);
+    }
+
     internal async Task<OutboxResult> AcceptReplyAsync(JsonObject body, CancellationToken cancellationToken)
     {
         if (options().DialogueAgent != "maibot") throw new InvalidDataException("当前对话引擎不是 MaiBot。");
@@ -184,13 +217,24 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
     private async Task<OutboxResult> DeliverAsync(string id, CooperationScope scope, JsonArray segments, CancellationToken cancellationToken)
     {
         RequireAllowed(scope);
-        if (segments.Count is < 1 or > 128 || segments.ToJsonString().Length > 8 * 1024 * 1024) throw new InvalidDataException("消息段大小超出限制。");
+        if (!QPet.Social.QqBridge.ValidSegments(segments, allowFiles: scope.Kind == "desktop"))
+            throw new InvalidDataException(scope.Kind == "desktop" ? "协作消息段无效或过大。" : "QQ 输出包含不支持的消息段或过大的附件；普通文件请在桌面对话下载。");
         var result = await outbox.DeliverAsync(id, Hash(scope.Key + "\n" + segments.ToJsonString()), async ct =>
         {
             // Recheck immediately before the side effect, including when this
             // callback waited behind another send and settings changed meanwhile.
             if (!options().Allows(scope)) return new("failed", Error: "发送前授权范围已改变。");
-            var receipt = await send(scope, segments, ct);
+            if (!options().TtsEnabled && segments.Any(s => s?["type"]?.ToString() == "record"))
+                return new("failed", Error: "语音输出已在统一设置关闭。");
+            JsonArray normalized;
+            try { normalized = await CooperationMedia.NormalizeAsync(segments, ct); }
+            catch (Exception error) when (error is InvalidDataException or HttpRequestException or IOException or OperationCanceledException)
+            {
+                // No sender has been called yet. This is a definite failure,
+                // unlike losing an acknowledgement after an external send.
+                return new("failed", Error: error is InvalidDataException ? error.Message : "媒体准备失败，尚未发送到目标会话。");
+            }
+            var receipt = await send(scope, normalized, ct);
             if (scope.Kind != "desktop" && receipt.Status == "sent" && receipt.QqMessageId is null)
                 return new("uncertain", Error: "OneBot 未返回实际 QQ 消息 ID。");
             return receipt;
@@ -240,7 +284,18 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
         await Task.Yield();
         UpdateNotice("MaiBot 正在调用 AstrBot Agent 工具");
         AstrBotToolResult result;
-        try { result = await ExecuteAstrAsync(scope, query, current, cancellationToken); }
+        try
+        {
+            result = await ExecuteAstrAsync(scope, query, current, cancellationToken);
+            if (result.Ok && result.Segments?.Any(s => s?["type"]?.ToString() is "image" or "record" or "video" or "file") == true)
+            {
+                var media = new JsonArray(result.Segments.Where(s => s?["type"]?.ToString() != "text").Select(s => s?.DeepClone()).ToArray());
+                var delivery = await DeliverAsync("astr-tool-" + id, scope, media, cancellationToken);
+                result = delivery.Status == "sent"
+                    ? result with { Text = result.Text + "\n[工具附件已通过 Q-PET 投递到当前会话。]", Segments = null }
+                    : new(false, "", delivery.Error ?? "工具附件未获发送回执，不会自动重发。");
+            }
+        }
         catch (OperationCanceledException) { result = new(false, "", "工具任务已取消。"); }
         catch (Exception e) when (e is IOException or InvalidDataException or HttpRequestException or JsonException)
         { result = new(false, "", "工具任务失败（" + e.GetType().Name + "）。"); }
@@ -250,7 +305,7 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
         return result;
     }
 
-    private async Task<AstrBotToolResult> ExecuteAstrAsync(CooperationScope scope, string query, CooperationOptions current, CancellationToken cancellationToken)
+    private async Task<AstrBotToolResult> ExecuteAstrAsync(CooperationScope scope, string query, CooperationOptions current, CancellationToken cancellationToken, JsonArray? inputSegments = null)
     {
         var lane = astrLanes.GetOrAdd(scope.Key, _ => new(1, 1));
         await lane.WaitAsync(cancellationToken);
@@ -258,7 +313,7 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
         {
             RequireAllowed(scope);
             return await astr.ExecuteAsync(current.AstrBotAgentUrl, current.AstrBotApiKey, current.AstrBotKeyId,
-                scope.AstrSessionId, current.AstrBotConfigId, query, cancellationToken);
+                scope.AstrSessionId, current.AstrBotConfigId, query, cancellationToken, inputSegments);
         }
         finally { lane.Release(); }
     }

@@ -12,7 +12,7 @@
 | `ROOT/state/configuration.json` | 经过白名单筛选的状态、端口、群数量、是否已填写凭据；不含账号或凭据内容 |
 | `ROOT/instances/llbot/data/manager.json` | LLBot 统一网关及 `qpet-suite` 实例启动设置 |
 | `ROOT/instances/llbot/data/instances/qpet-suite/plugins.json` | 官方 NTQQ 与 OneBot11 插件配置 |
-| `ROOT/instances/astrbot/data/data_v4.db` | AstrBot 数据库；自动写入一个仅有 `chat` 权限的内部 API Key 哈希及套件角色，不删除其他数据 |
+| `ROOT/instances/astrbot/data/data_v4.db` | AstrBot 数据库；自动写入一个仅有 `chat`、`file` 权限的内部 API Key 哈希及套件角色，不删除其他数据；只升级归属于 Q-PET 且哈希匹配的旧专用 Key |
 | `ROOT/state/persona.json` | 由 `personas/qpet.json` 生成的默认角色及指纹，用于保留用户后续编辑 |
 | `ROOT/instances/astrbot/data/cmd_config.json` | AstrBot 模型、反向 WebSocket、白名单、WebUI 监听地址 |
 | `ROOT/instances/maibot/config/bot_config.toml` | MaiBot 账号及后台运行设置，保留人格等原有字段 |
@@ -91,12 +91,35 @@ uv 会为 Python 小版本创建指向具体补丁版本的目录链接，Window
 - 统一模型允许远程 HTTPS 或本机 HTTP(S) 的 OpenAI 兼容 API 根地址；`localhost` 被规范化为 `127.0.0.1`。地址不含凭据、查询参数或片段，只有裸域名/端口才自动补 `/v1`，供应商自定义路径原样保留。不能填写 `/models`、`/responses` 或 `/chat/completions` 这样的操作地址。
 - 更换模型接口主机或端口时，必须重新提供对应 API Key，避免把旧密钥发送到另一个服务。模型列表和测试请求不会跟随 HTTP 跳转。Q-PET 旧的 CC Switch/CLI 配置导入仍维持其原有回环限制；远程 HTTPS 是显式统一配置能力。
 - 模型 ID 应原样保留，例如列表显示 `cn/hy4flash-free` 就使用这个完整 ID。第一位为 ASCII 字母或数字，其余允许字母、数字及 `-_.:/@+~[]`，总长度不超过 200。Q-PET 还会在保存前拒绝形似秘密的模型 ID。
-- `maxTokens` 为 256 至 32768；只配置文本模型任务，不把同一个文本模型伪装成 embedding、语音或视觉模型。
+- `maxTokens` 为 256 至 32768；默认只配置文本模型任务。额外能力通过下述带类型的 `capabilities` 显式选择，不把文字模型自动当成 embedding、语音或视觉模型。
 - API Key 与 OneBot Token 不允许空白、换行和非 ASCII 字符。正常启用模型需要 API Key；仅明确无鉴权的本机服务才可使用 `allowEmptyApiKey: true`。
 - 七个监听端口均为 1024 至 65535 的不同整数。网关、AstrBot、MaiBot WebUI 及反向 WS 只绑定回环地址。
 - `qqPath` 留空让 LLBot 自动寻找 QQ；填写时使用完整 Windows EXE 路径。路径不会出现在命令输出里。
 
 ## CLI 合约
+
+### 可选模型角色与共用人设
+
+```json
+{
+  "capabilities": {
+    "urlReaderEnabled": true,
+    "vision": {"mode": "native", "modelId": ""},
+    "stt": {"mode": "native", "modelId": ""},
+    "tts": {"mode": "native", "modelId": "", "voice": "alloy"},
+    "embedding": {"mode": "native", "modelId": ""}
+  },
+  "persona": {"mode": "native", "name": "", "prompt": "", "voice": ""}
+}
+```
+
+`shared` 模式必须显式提供对应模型 ID，与主模型共用 API 地址与 Key；不接受每个角色再夹带单独的 Key。`native` 保留现有上游任务，`disabled` 解除受管角色。角色写入使用 AstrBot/MaiBot 实际消费的类型和字段；MaiBot 原生宿主模型目录已迁移时更新宿主目录，旧文件仍按相同来源同步。
+
+`persona.mode=shared` 表示明确选择由统一配置管理名称、人格和说话风格，进入 MaiBot、AstrBot 默认人设和 Q-PET 原生 system prompt；`native` 释放统一覆盖。非默认 AstrBot profile 保留自身配置与 runner。统一页通过真实 `GET /api/v1/chat/configs` 获取 ID；内部 Key 不因读取列表取得额外管理员权限。
+
+状态查询重新检查当前实例的任务绑定，与进程监听、真实模型测试分别显示。输入/输出媒体限制、支持范围和部署后的逐项验证见 [能力说明](../../CAPABILITIES.md)。
+
+### 命令与部分更新
 
 ```text
 python configure.py --root ROOT init

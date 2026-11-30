@@ -1,0 +1,218 @@
+"""Real installed AstrBot Context/Cron/WebChat and Q-PET plugin checks.
+
+Run with the installed AstrBot Python after source installation. --source is
+only for development against the vendored tree with actual upstream deps.
+No QQ login, external model, public request or real credential is involved.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from aiohttp import web
+
+ROOT = Path(__file__).resolve().parents[2]
+parser = argparse.ArgumentParser()
+parser.add_argument("--source", action="store_true")
+args, unittest_args = parser.parse_known_args()
+SUITE = tempfile.TemporaryDirectory(prefix="qpet-astrbot-real-")
+os.environ.update({"ASTRBOT_ROOT": SUITE.name, "OTEL_SDK_DISABLED": "true", "DO_NOT_TRACK": "1",
+                   "ASTRBOT_DISABLE_METRICS": "1"})
+if args.source:
+    sys.path.insert(0, str(ROOT / "vendor/astrbot"))
+sys.path.insert(0, str(ROOT / "integrations"))
+
+from astrbot.core import db_helper
+from astrbot.core.cron.events import CronMessageEvent
+from astrbot.core.cron.manager import CronJobManager
+from astrbot.core.message.components import AtAll, File, Image, Plain, Record, Reply
+from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.message_session import MessageSession
+from astrbot.core.platform.message_type import MessageType
+from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
+from astrbot.core.star.context import Context
+from astrbot_plugin_qpet import main as plugin
+from astrbot_plugin_qpet.delayed_delivery import normalize_chain
+
+TOKEN = "runtime-fixture-0123456789abcdef0123456789abcdef"
+KEY = "runtime-key-id"
+SESSION = "qpet-runtime-late"
+
+
+class ActualAstrBotTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=SUITE.name)
+        self.posts = []
+        self.authorized = True
+        self.receipt_event = asyncio.Event()
+        app = web.Application()
+        app.router.add_post("/bridge/v1/astrbot/deliveries", self.receive)
+        app.router.add_get("/bridge/v1/astrbot/deliveries/{id}", self.receipt)
+        app.router.add_get("/bridge/v1/pet/state", self.state)
+        self.runner = web.AppRunner(app, access_log=None)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        self.config = {"ports": {"qpetBridge": site._server.sockets[0].getsockname()[1]},
+            "cooperation": {"enabled": True, "bridgeToken": TOKEN, "astrbotKeyId": KEY},
+            "capabilities": {"urlReaderEnabled": True, "tts": {"mode": "native"}}}
+        self.file = Path(self.tmp.name) / "suite.json"
+        self.write_config()
+        self.environment = patch.dict(os.environ, {"Q_PET_SUITE_CONFIG": str(self.file), "ASTRBOT_ROOT": self.tmp.name})
+        self.environment.start()
+        await db_helper.initialize()
+        self.adapter = WebChatAdapter({"id": "webchat", "type": "webchat", "enable": True}, {}, asyncio.Queue())
+        self.cron = CronJobManager(db_helper)
+        self.context = Context(event_queue=asyncio.Queue(), config={}, db=db_helper,
+            provider_manager=SimpleNamespace(llm_tools=SimpleNamespace(func_list=[])),
+            platform_manager=SimpleNamespace(platform_insts=[self.adapter]),
+            conversation_manager=None, message_history_manager=None, persona_manager=None,
+            astrbot_config_mgr=SimpleNamespace(get_conf=lambda *_: {}), knowledge_base_manager=None,
+            cron_manager=self.cron)
+        self.plugin = plugin.QPetToolsPlugin(self.context)
+        await self.plugin.initialize()
+        self.session = MessageSession("webchat", MessageType.FRIEND_MESSAGE, "webchat!api_key:" + KEY + "!" + SESSION)
+
+    def write_config(self):
+        self.file.write_text(json.dumps(self.config), encoding="utf-8")
+
+    async def asyncTearDown(self):
+        await self.plugin.terminate()
+        await self.cron.shutdown()
+        await self.adapter.terminate()
+        # Platform.send_by_session and AstrMessageEvent.send schedule native
+        # Metric.upload coroutines. Disable telemetry and drain those tasks
+        # before disposing SQLite or closing the per-test event loop.
+        await asyncio.sleep(0)
+        native_tasks = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()
+                        and not task.done() and getattr(task.get_coro(), "__qualname__", "").startswith("Metric.")]
+        if native_tasks:
+            await asyncio.wait_for(asyncio.gather(*native_tasks), timeout=5)
+        for key in list(webchat_queue_mgr.back_queues):
+            webchat_queue_mgr.remove_back_queue(key)
+        await self.runner.cleanup()
+        await db_helper.engine.dispose()
+        self.environment.stop()
+        self.tmp.cleanup()
+
+    async def receive(self, request):
+        self.assertEqual(request.headers.get("Authorization"), "Bearer " + TOKEN)
+        body = await request.json()
+        self.assertEqual(body["protocol"], "qpet-cooperation-v1")
+        self.assertEqual(body["sessionId"], SESSION)
+        self.assertEqual(set(body), {"protocol", "sessionId", "deliveryId", "segments"})
+        self.posts.append(body)
+        self.receipt_event.set()
+        return web.json_response({"ok": True, "status": "sent", "receipt": {"messageId": "fixture-receipt"}})
+
+    async def receipt(self, request):
+        self.assertEqual(request.query.get("sessionId"), SESSION)
+        found = any(body["deliveryId"] == request.match_info["id"] for body in self.posts)
+        return web.json_response({"ok": True, "status": "sent" if found else "not_found"})
+
+    async def state(self, request):
+        self.assertEqual(request.headers.get("Authorization"), "Bearer " + TOKEN)
+        if not self.authorized or request.query.get("sessionId") != SESSION:
+            return web.json_response({"error": "not authorized"}, status=403)
+        return web.json_response({"name": "Q-PET", "scope": "desktop"})
+
+    async def test_real_cron_after_sse_close_returns_once_to_qpet(self):
+        queue = webchat_queue_mgr.get_or_create_back_queue("active-sse", SESSION)
+        await self.context.send_message(self.session, MessageChain([Plain("during SSE")]))
+        first = await asyncio.wait_for(queue.get(), timeout=2)
+        self.assertEqual(first["type"], "plain")
+        self.assertEqual(first["data"], "during SSE")
+        self.assertEqual(self.posts, [], "An active SSE request must not also use the callback")
+        self.assertFalse(self.plugin._outbox.entries)
+        webchat_queue_mgr.remove_back_queue("active-sse")
+        event = CronMessageEvent(context=self.context, session=self.session, message="fixture timer")
+        async def scheduled_handler():
+            await event.send(MessageChain([Plain("delayed scheduled result")]))
+        job = await self.cron.add_basic_job(name="Q-PET delayed fixture", cron_expression="0 0 * * *", handler=scheduled_handler, enabled=False)
+        try:
+            await self.cron.run_job_now(job.job_id)
+            await asyncio.wait_for(self.receipt_event.wait(), timeout=5)
+            stored = await db_helper.get_cron_job(job.job_id)
+            self.assertEqual(stored.status, "completed")
+            self.assertEqual(len(self.posts), 1)
+            self.assertEqual(self.posts[0]["segments"], [{"type": "text", "data": {"text": "delayed scheduled result"}}])
+            self.assertEqual(webchat_queue_mgr.list_back_request_ids(SESSION), [])
+        finally:
+            await self.cron.delete_job(job.job_id)
+
+    async def test_other_astr_users_and_non_qpet_sessions_are_not_forwarded(self):
+        other = MessageSession("webchat", MessageType.FRIEND_MESSAGE, "webchat!api_key:other-owner!" + SESSION)
+        native = MessageSession("webchat", MessageType.FRIEND_MESSAGE, "webchat!api_key:" + KEY + "!native-session")
+        for session in (other, native):
+            await self.context.send_message(session, MessageChain([Plain("native only")]))
+        self.assertFalse(self.plugin._outbox.entries)
+        self.assertEqual(self.posts, [])
+
+    async def test_passive_websocket_subscriber_does_not_consume_late_callback(self):
+        queue = webchat_queue_mgr.get_or_create_back_queue("ws_sub_fixture", SESSION)
+        await self.context.send_message(self.session, MessageChain([Plain("passive subscriber")]))
+        await asyncio.wait_for(self.receipt_event.wait(), timeout=5)
+        self.assertEqual((await queue.get())["data"], "passive subscriber")
+        self.assertEqual(len(self.posts), 1)
+
+    async def tool_context(self, owner=KEY, session=SESSION):
+        message = await self.adapter.convert_message(("api_key:" + owner, session,
+            {"message_id": "fixture-input", "message": [{"type": "plain", "text": "read a public URL"}]}))
+        return SimpleNamespace(context=SimpleNamespace(event=self.adapter.create_event(message)))
+
+    async def test_real_function_tool_requires_host_owner_scope_and_enabled_reader(self):
+        tool = next(tool for tool in self.context.provider_manager.llm_tools.func_list if tool.name == "qpet_read_url")
+        self.assertEqual(set(tool.parameters["properties"]), {"url"})
+        with patch.object(plugin, "read_public_document", AsyncMock(return_value={"ok": True, "content": "fixture", "sources": [{"url": "https://example.com/"}]})) as reader:
+            good = json.loads(await tool.call(await self.tool_context(), url="https://example.com/"))
+            self.assertTrue(good["ok"])
+            self.assertEqual(reader.await_count, 1)
+            for owner, session in (("other-owner", SESSION), (KEY, "qpet-unknown")):
+                result = json.loads(await tool.call(await self.tool_context(owner, session), url="https://example.com/"))
+                self.assertFalse(result["ok"])
+            self.config["capabilities"]["urlReaderEnabled"] = False
+            self.write_config()
+            self.assertFalse(json.loads(await tool.call(await self.tool_context(), url="https://example.com/"))["ok"])
+            self.assertEqual(reader.await_count, 1)
+
+    async def test_real_media_components_are_bounded_and_confined(self):
+        data = Path(os.environ["ASTRBOT_ROOT"]) / "data"
+        attachments = data / "attachments"
+        attachments.mkdir(exist_ok=True)
+        media = attachments / "fixture.png"
+        png = b"\x89PNG\r\n\x1a\nfixture"
+        media.write_bytes(png)
+        result = await normalize_chain(MessageChain([Plain("picture"), Image.fromFileSystem(str(media))]), (attachments,))
+        self.assertEqual(base64.b64decode(result[1]["data"]["file"][9:]), png)
+        file_result = await normalize_chain(MessageChain([File(name="fixture.png", file=str(media))]), (attachments,))
+        self.assertEqual(file_result[0]["type"], "file")
+        self.assertEqual(file_result[0]["data"]["name"], "fixture.png")
+        private = data / "config-private.txt"
+        private.write_text("private fixture", encoding="utf-8")
+        for chain in (MessageChain([Image.fromFileSystem(str(private))]), MessageChain([File(name="private.txt", file=str(private))]), MessageChain([AtAll()]), MessageChain([Reply(id="native-webchat-id")])):
+            with self.assertRaises(ValueError):
+                await normalize_chain(chain, (attachments,))
+        self.config["capabilities"]["tts"]["mode"] = "disabled"
+        self.write_config()
+        wave = base64.b64encode(b"RIFF\x00\x00\x00\x00WAVEfixture").decode()
+        with self.assertRaises(ValueError):
+            await self.plugin._late_delivery(self.session.session_id, MessageChain([Record.fromBase64(wave)]), "astr-late-" + "3" * 32)
+        self.assertEqual(self.plugin._outbox.entries["astr-late-" + "3" * 32]["status"], "failed")
+        self.assertEqual(self.posts, [])
+
+
+if __name__ == "__main__":
+    try:
+        unittest.main(argv=[sys.argv[0], *unittest_args], exit=False, verbosity=2).result.wasSuccessful() or sys.exit(1)
+    finally:
+        SUITE.cleanup()

@@ -12,6 +12,7 @@
 
     <div id="miniBubble" class="mini-bubble" role="status" hidden>
       <span id="miniText" class="text"></span>
+      <div id="miniAttachments" hidden></div>
       <div class="row">
         <button id="miniReply" type="button">回复</button>
         <button id="miniOpen" type="button">打开输入</button>
@@ -36,6 +37,8 @@
       </div>
       <div id="history" class="history" aria-label="对话记录"></div>
       <form id="compose" class="compose" autocomplete="off">
+        <label for="desktopFiles">附件（单个 4 MiB、合计 5 MiB）</label>
+        <input id="desktopFiles" type="file" multiple aria-label="选择对话附件" />
         <div class="row">
           <input id="utterance" type="text" maxlength="200" placeholder="想说点什么" aria-label="对它说的话" />
           <button id="submitBtn" class="submit primary" type="submit">发送</button>

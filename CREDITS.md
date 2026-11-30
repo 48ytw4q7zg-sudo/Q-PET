@@ -62,6 +62,8 @@ Q-PET 使用 Real-ESRGAN AnimeVideo V3 离线处理自有姿势。推理网络�
 | [MaiBot / Mai-with-u](https://github.com/Mai-with-u/MaiBot) | 1.4.8 | 在独立 Python 3.13 工具环境运行原项目，GPL-3.0 |
 | [MaiBot-SnowLuma-Adapter / MaiBot 团队](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter) | 1.3.3 / 固定提交 | 安装为 MaiBot 官方 OneBot 插件；其 `_manifest.json` 声明 GPL-v3.0-or-later，声明原文随本仓库保留 |
 | [uv / Astral](https://github.com/astral-sh/uv) | 0.13.10 | 取得和隔离 Python 工具环境，MIT / Apache-2.0 |
+| [Git for Windows](https://github.com/git-for-windows/git) | MinGit 2.56.1 | 私有 Git 运行环境，用于源码构建与上游插件安装；保留官方包完整许可文件 |
+| [FFmpeg](https://ffmpeg.org/) / [Gyan builds](https://github.com/GyanD/codexffmpeg) | 9.1 essentials | 私有 FFmpeg/ffprobe，供实际音视频转换与探测；来源及原许可副本在 third_party |
 
 感谢这些维护者提供 QQ 协议适配、插件生态、群聊人格、运行环境和文档，也感谢 [OneBot](https://github.com/botuniverse/onebot-11)、[Node.js](https://nodejs.org/)、[.NET](https://dotnet.microsoft.com/)、[Python](https://www.python.org/) 与 [Electron](https://www.electronjs.org/) 社区。统一目录和进程管理之外，MaiBot 的 MessageGateway 与 Tool、AstrBot 完整 Agent API 和 Q-PET 受限工具组成实际调用链。各组件保持独立运行环境与数据库；上游项目没有因此成为 Q-PET 原创代码。
 

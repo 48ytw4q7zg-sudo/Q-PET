@@ -59,7 +59,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tools/tests -p 'test_suite_*.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test panel/tests/suite.mjs panel/tests/hit-test.mjs desktop/window-geometry.test.cjs desktop/main.test.cjs
+          node --test panel/tests/suite.mjs panel/tests/hit-test.mjs panel/tests/media-view.mjs desktop/window-geometry.test.cjs desktop/main.test.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Actual MaiBot SDK and HTTP plugin contracts
         shell: pwsh
@@ -143,6 +143,13 @@ jobs:
           $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
           & $state.paths.python ./tools/suite/tests/smoke_llbot_runtime.py --node $state.paths.llbotExecutable --core (Split-Path -Parent $state.paths.llbot)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise private Git, FFmpeg, ffprobe and actual AstrBot media processing
+        if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $state = Get-Content -LiteralPath .runtime/suite/state/install.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          & $state.paths.python ./tools/suite/tests/smoke_native_runtimes.py --suite-root .runtime/suite
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise installed AstrBot Agent, generated credentials and Q-PET tools
         if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}
         shell: powershell
@@ -151,6 +158,8 @@ jobs:
           $astrbotPython = Join-Path $PWD '.runtime/suite/runtime/uv-tools/astrbot/Scripts/python.exe'
           if (!(Test-Path -LiteralPath $astrbotPython -PathType Leaf)) { throw 'Installed AstrBot Python environment missing.' }
           & $state.paths.python ./tools/suite/tests/smoke_astrbot_runtime.py --python $astrbotPython
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $astrbotPython ./integrations/tests/astrbot_runtime_checks.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise installed MaiBot Host, Planner and duplex Q-PET gateway
         if: ${{ !cancelled() && steps.verify_install.outcome == 'success' }}

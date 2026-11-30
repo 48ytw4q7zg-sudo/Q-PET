@@ -1,4 +1,4 @@
 name: qpet_tools
 author: Q-PET contributors
-desc: Restricted Q-PET state and action tools for cooperative Agent runs
-version: 1.1.0
+desc: Scoped Q-PET tools, public URL reading and durable late Agent delivery
+version: 1.2.0

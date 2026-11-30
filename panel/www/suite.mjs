@@ -4,6 +4,12 @@ const SERVICES = [
   { id: 'maibot', label: 'MaiBot', detail: '角色对话、记忆与自主交流' },
 ];
 const PORTS = ['llbotWeb', 'onebot', 'astrbotWeb', 'astrbotWs', 'maibotWeb', 'qpetBridge', 'maiBridge'];
+const MODEL_ROLES = [
+  { id: 'vision', label: '图片理解', hint: '选择支持图片输入的视觉模型，用于 MaiBot 图片描述与 AstrBot 视觉任务。' },
+  { id: 'stt', label: '语音识别', hint: '选择兼容 /audio/transcriptions 的 ASR 模型；聊天模型不自动拥有识别能力。' },
+  { id: 'tts', label: '语音回复', hint: '选择兼容 /audio/speech 的 TTS 模型并填写服务商支持的音色。' },
+  { id: 'embedding', label: '向量记忆与知识库', hint: '选择兼容 /embeddings 的向量模型；AstrBot 知识库需另有实际导入的资料。' },
+];
 
 export function parseGroups(value) {
   return [...new Set(value.split(/[\s,，;；、]+/u).map(v => v.trim()).filter(Boolean))];
@@ -32,6 +38,36 @@ export function modelPatch(fields) {
   return { model };
 }
 
+export function capabilityPatch(fields) {
+  const capabilities = { urlReaderEnabled: fields.urlReaderEnabled !== false };
+  for (const { id, label } of MODEL_ROLES) {
+    const mode = fields[`${id}Mode`] || 'native';
+    const modelId = String(fields[`${id}ModelId`] || '').trim();
+    if (!['native', 'shared', 'disabled'].includes(mode)) throw new Error(`${label}请选择有效的管理方式。`);
+    if (mode === 'shared' && !modelId) throw new Error(`${label}使用统一 API 时必须填写对应模型 ID；留空请选保留原生设置。`);
+    capabilities[id] = { mode, modelId };
+    if (id === 'tts') capabilities[id].voice = String(fields.ttsVoice || 'alloy').trim();
+  }
+  return capabilities;
+}
+
+export function personaPatch(fields) {
+  const persona = { mode: fields.personaMode || 'native', name: String(fields.personaName || '').trim(),
+    prompt: String(fields.personaPrompt || '').trim(), voice: String(fields.personaVoice || '').trim() };
+  if (!['native', 'shared'].includes(persona.mode)) throw new Error('请选择原生人设或统一角色。');
+  if (persona.mode === 'shared' && (!persona.name || !persona.prompt || !persona.voice)) throw new Error('统一角色需要名称、角色设定和表达风格。');
+  return persona;
+}
+
+export function capabilityDescription(role, observed, processes = {}) {
+  if (role.mode === 'disabled') return '统一任务已停用；尚未执行外部接口测试。';
+  const ownership = role.mode === 'shared' ? '使用统一 API' : '保留原生设置';
+  if (!observed) return `${ownership} · 等待读取实际组件配置；未测试。`;
+  const parts = [['maibot', 'MaiBot', observed.maibotConfigured], ['astrbot', 'AstrBot', observed.astrbotConfigured]]
+    .map(([id, label, configured]) => `${label} ${configured ? '已有任务配置' : '未发现有效任务配置'}${processes[id] ? '，进程运行中' : '，进程未运行'}`);
+  return `${ownership} · ${parts.join('；')}。配置与进程状态不代表模型能力已经测试通过。`;
+}
+
 export function suitePatch(fields) {
   const groups = Object.fromEntries(['qpetGroups', 'astrbotGroups', 'maibotGroups'].map(name => [name, parseGroups(fields[name] || '')]));
   validateGroupOwnership(groups);
@@ -45,7 +81,9 @@ export function suitePatch(fields) {
     qq: { enabled: !!fields.qqEnabled, botQQ: String(fields.botQQ || '').trim(), ownerQQ: String(fields.ownerQQ || '').trim(),
       qqPath: String(fields.qqPath || '').trim(), ...groups },
     ...modelPatch(fields),
-    cooperation: { enabled: cooperative && !!fields.modelEnabled, dialogueAgent, toolAgent, groups: cooperationGroups },
+    cooperation: { enabled: cooperative && !!fields.modelEnabled, dialogueAgent, toolAgent, groups: cooperationGroups,
+      astrbotConfigId: fields.astrbotConfigId || 'default' },
+    capabilities: capabilityPatch(fields), persona: personaPatch(fields),
     ports: Object.fromEntries(PORTS.map(name => [name, Number(fields[name])])),
   };
   if (cooperative && dialogueAgent !== 'qpet') body.model.agentBackend = 'proxy';
@@ -74,7 +112,7 @@ export function initSuite() {
     <p id="suite-status" class="suite-status" role="status" aria-live="polite">正在读取组件状态…</p>
     <p id="suite-path" class="suite-path"></p>
     <p id="suite-build-mode" class="suite-private-note"></p>
-    <details class="suite-source-details"><summary>查看本地源码与实际运行位置</summary><div id="suite-source-facts"></div></details>
+    <details class="suite-source-details"><summary>查看本地源码、运行环境与实际位置</summary><div id="suite-source-facts"></div></details>
     <div class="suite-toolbar">
       <button type="button" data-suite-action="refresh">刷新状态</button>
       <button type="button" data-suite-action="start">启动全部组件</button>
@@ -86,6 +124,9 @@ export function initSuite() {
     <div class="suite-cards" id="suite-cards"></div>
     <section class="suite-cooperation" aria-label="协作运行状态">
       <h3>协作连接与任务</h3>
+      <button type="button" data-suite-action="agent-test">测试当前 Agent</button>
+      <p id="suite-agent-test-result" class="suite-model-result" role="status" aria-live="polite"></p>
+      <p class="suite-private-note">先保存设置。测试会经过当前真实 Agent，在桌面生成一条测试回复，并显示任务编号；不会发送 QQ 消息。</p>
       <p id="suite-cooperation-status" role="status">正在读取内部连接…</p>
       <ul id="suite-cooperation-tasks" class="suite-task-list"></ul>
     </section>
@@ -116,12 +157,41 @@ export function initSuite() {
           <label>对话引擎<select name="dialogueAgent"><option value="maibot">MaiBot · 角色对话与记忆</option><option value="astrbot">AstrBot · Agent、插件与工具</option><option value="qpet">Q-PET · 轻量桌宠对话</option></select></label>
           <label>MaiBot 的工具助手<select name="toolAgent"><option value="astrbot">AstrBot · 需要时调用已配置工具</option><option value="disabled">关闭跨组件工具调用</option></select></label>
           <label>Q-PET 模型路线<select name="agentBackend"><option value="proxy">统一 API（无需额外 CLI）</option><option value="pi">pi CLI</option><option value="codex">Codex CLI</option></select></label>
+          <label>AstrBot 专用 Agent 配置<select name="astrbotConfigId"><option value="default">default · 统一设置</option></select></label>
         </div>
+        <button type="button" data-suite-action="astrbot-profiles">从 AstrBot 获取配置</button>
+        <p id="suite-profile-result" class="suite-private-note" role="status">default 使用统一模型。选择 AstrBot 已建立的其他配置，可保留它的插件、知识库、Agent runner 与专用设置。</p>
         <p id="suite-route-note" class="suite-private-note"></p>
         <p class="suite-private-note">MaiBot 与 AstrBot 自动共用上面的接口和模型；内部连接凭据自动生成。QQ 账号登录不影响先使用桌面聊天。插件若需要额外服务，仍需填写该插件自身的设置。</p>
       </fieldset>
       <fieldset>
-        <legend>3 · QQ（可选）</legend>
+        <legend>3 · 扩展能力（按需配置）</legend>
+        <p class="suite-private-note">下列模型共用上面的 API 地址和密钥，但必须由服务商实际支持对应接口。默认保留原生设置；填写空白不会替换原生模型。保存后生效，状态只核对配置与进程，真实媒体效果请实际发送图片或语音验证。</p>
+        <datalist id="suite-capability-models"></datalist>
+        <div class="suite-capabilities">${MODEL_ROLES.map(({ id, label, hint }) => `
+          <section class="suite-capability"><h3>${label}</h3>
+            <div class="suite-fields">
+              <label>管理方式<select name="${id}Mode"><option value="native">保留原生设置</option><option value="shared">使用统一 API</option><option value="disabled">停用统一任务</option></select></label>
+              <label>对应模型 ID<input name="${id}ModelId" list="suite-capability-models" maxlength="200" spellcheck="false" placeholder="由供应商提供的完整模型 ID"></label>
+              ${id === 'tts' ? '<label>语音音色<input name="ttsVoice" maxlength="120" value="alloy" spellcheck="false" placeholder="例如 alloy；以模型实际支持为准"></label>' : ''}
+            </div><p class="suite-private-note">${hint}</p><p id="suite-capability-${id}" class="suite-private-note" role="status"></p>
+          </section>`).join('')}</div>
+        <label class="suite-check"><input name="urlReaderEnabled" type="checkbox" checked>允许 AstrBot 读取消息中给出的公开网页 URL</label>
+        <p class="suite-private-note">网页读取工具可由当前 AstrBot Agent 或 MaiBot 的工具助手调用，无需另一份搜索 API Key。它读取明确给出的页面；全网搜索仍使用你配置的搜索插件。</p>
+        <p id="suite-native-profile-note" class="suite-private-note"></p>
+      </fieldset>
+      <fieldset>
+        <legend>4 · 共同角色</legend>
+        <label>人设管理<select name="personaMode"><option value="native">保留各组件原生人设</option><option value="shared">统一角色（Q-PET、MaiBot、AstrBot 默认配置）</option></select></label>
+        <div class="suite-fields suite-persona-fields">
+          <label>角色名称<input name="personaName" maxlength="120" placeholder="小鲸鱼"></label>
+          <label>表达风格<input name="personaVoice" maxlength="2000" placeholder="轻快、友善，认真时清楚温和"></label>
+          <label class="suite-wide">角色设定<textarea name="personaPrompt" maxlength="12000" placeholder="描述角色的身份、兴趣、习惯与交流方式"></textarea></label>
+        </div>
+        <p class="suite-private-note">只有选择统一角色才会覆盖三个组件由套件管理的人设字段。改回保留原生设置后，后续保存不再覆盖组件里的人设编辑；不会恢复旧内容。AstrBot 的其他专用配置保留自身人设。</p>
+      </fieldset>
+      <fieldset>
+        <legend>5 · QQ（可选）</legend>
         <label class="suite-check"><input name="qqEnabled" type="checkbox">启用 QQ 接入</label>
         <div class="suite-fields">
           <label>机器人 QQ<input name="botQQ" type="text" inputmode="numeric" maxlength="20" placeholder="LLBot 登录的 QQ"></label>
@@ -157,6 +227,7 @@ export function initSuite() {
   const status = mount.querySelector('#suite-status');
   const cards = mount.querySelector('#suite-cards');
   const modelResult = mount.querySelector('#suite-model-result');
+  const agentResult = mount.querySelector('#suite-agent-test-result');
   const elements = form.elements;
   let snapshot = null, busy = false, dirty = false, refreshing = false;
   const note = (message, error = false) => { status.textContent = message; status.dataset.error = String(error); };
@@ -196,6 +267,14 @@ export function initSuite() {
     elements.toolAgent.disabled = locked || !cooperative || agent !== 'maibot';
     elements.agentBackend.disabled = locked || (cooperative && agent !== 'qpet');
     if (cooperative && agent !== 'qpet') elements.agentBackend.value = 'proxy';
+    for (const { id } of MODEL_ROLES) {
+      elements[`${id}ModelId`].disabled = locked || elements[`${id}Mode`].value !== 'shared';
+    }
+    elements.ttsVoice.disabled = locked || elements.ttsMode.value !== 'shared';
+    for (const name of ['personaName', 'personaPrompt', 'personaVoice']) elements[name].disabled = locked || elements.personaMode.value !== 'shared';
+    mount.querySelector('#suite-native-profile-note').textContent = elements.astrbotConfigId.value !== 'default'
+      ? '当前选择 AstrBot 原生专用配置。统一扩展角色设置写入默认配置；这个专用配置继续使用自身任务分配与人设。下方读取的是当前选定配置的实际状态。'
+      : '当前选择 AstrBot 默认配置。上面显式启用的能力会同步到 MaiBot 与 AstrBot；原生设置选项不会覆盖已有任务分配。';
     const explanation = !cooperative ? '独立模式按群分工，三个群列表不能重复；桌面由 Q-PET 对话。'
       : agent === 'maibot' ? 'MaiBot 负责桌面和 QQ 角色对话；开启工具助手后，MaiBot 可通过 Q-PET 调用 AstrBot。'
       : agent === 'astrbot' ? 'AstrBot 直接运行 Agent 与已启用的插件；Q-PET 负责桌宠与最终消息发送。'
@@ -230,6 +309,13 @@ export function initSuite() {
     for (const component of value.status?.components || []) {
       if (!component.executable) continue;
       const p = document.createElement('p'); p.textContent = `${component.label || component.id} 实际入口：${component.executable}`; sourceNodes.push(p);
+    }
+    for (const runtime of value.status?.runtimes || []) {
+      const label = ({ git: 'MinGit', ffmpeg: 'FFmpeg', ffprobe: 'ffprobe' })[runtime.id] || runtime.id;
+      const status = runtime.health === 'relocation-required' ? '目录已移动，需要修复' : runtime.installed ? '已安装' : '未安装';
+      const p = document.createElement('p');
+      p.textContent = `${label} · ${status}${runtime.version ? ` · ${runtime.version}` : ' · 未记录版本'}${runtime.executable ? `\n实际入口：${runtime.executable}` : ''}`;
+      sourceNodes.push(p);
     }
     mount.querySelector('#suite-source-facts').replaceChildren(...sourceNodes);
     const startup = value.status?.startup;
@@ -267,6 +353,19 @@ export function initSuite() {
       elements.dialogueAgent.value = c.cooperation?.dialogueAgent || 'maibot';
       elements.toolAgent.value = c.cooperation?.toolAgent || 'astrbot';
       elements.agentBackend.value = c.model.agentBackend || 'proxy';
+      const profileId = c.cooperation?.astrbotConfigId || 'default';
+      if (![...elements.astrbotConfigId.options].some(option => option.value === profileId)) elements.astrbotConfigId.add(new Option(`${profileId} · 已保存，等待读取名称`, profileId));
+      elements.astrbotConfigId.value = profileId;
+      for (const { id } of MODEL_ROLES) {
+        elements[`${id}Mode`].value = c.capabilities?.[id]?.mode || 'native';
+        elements[`${id}ModelId`].value = c.capabilities?.[id]?.modelId || '';
+      }
+      elements.ttsVoice.value = c.capabilities?.tts?.voice || 'alloy';
+      elements.urlReaderEnabled.checked = c.capabilities?.urlReaderEnabled !== false;
+      elements.personaMode.value = c.persona?.mode || 'native';
+      elements.personaName.value = c.persona?.name || '小鲸鱼';
+      elements.personaPrompt.value = c.persona?.prompt || '蓝发鲸尾的 AI 桌面伙伴，喜欢自然地陪伴、分享学习心得与交流。尊重不同聊天范围，不假装知道未知事实。';
+      elements.personaVoice.value = c.persona?.voice || '轻快、友善、有分寸，认真话题时清楚温和。';
       elements.baseUrl.value = c.model.baseUrl; elements.modelId.value = c.model.id; elements.maxTokens.value = c.model.maxTokens;
       for (const [name, port] of Object.entries(c.ports)) if (elements[name]) elements[name].value = port;
     }
@@ -277,6 +376,9 @@ export function initSuite() {
     }
     mount.querySelector('#suite-key-note').textContent = c?.model.apiKeyConfigured
       ? '密钥已保存在本机，页面不回显；同一接口修改其他设置时可留空。' : '请填写模型服务提供的 API Key。若本机服务无需鉴权，可展开 API 密钥选项。';
+    const processes = Object.fromEntries(rows.map(row => [row.id, !!row.running]));
+    for (const { id } of MODEL_ROLES) mount.querySelector(`#suite-capability-${id}`).textContent = capabilityDescription(
+      c?.capabilities?.[id] || { mode: 'native' }, value.capabilityState?.observed ? value.capabilityState.roles?.[id] : null, processes);
     disable();
   }
 
@@ -303,10 +405,23 @@ export function initSuite() {
         const value = await request('/api/suite/models', model);
         elements.modelChoice.replaceChildren(new Option('请选择模型；也可手动填写完整 ID', ''), ...value.models.map(id => new Option(id, id)));
         elements.modelChoice.value = elements.modelId.value;
+        mount.querySelector('#suite-capability-models').replaceChildren(...value.models.map(id => new Option(id, id)));
         modelResult.textContent = value.message; note(value.message);
       } else if (command === 'model-test') {
         const value = await request('/api/suite/model-test', model);
         modelResult.textContent = `${value.model} · ${value.agentBackend}\n${value.text}\n${value.message}`; note('模型测试完成。保存设置后选定引擎才会使用这套配置。');
+      } else if (command === 'agent-test') {
+        if (dirty) throw new Error('请先保存当前修改，再测试已保存的 Agent 配置。');
+        const value = await request('/api/cooperation/test', {});
+        agentResult.textContent = `${value.message || (value.ok ? '测试请求已处理。' : '测试尚未完成。')}${value.taskId ? `\n任务编号：${value.taskId}` : ''}${value.accepted ? '\nAgent 已接纳；实际回复请查看桌面与协作任务回执。' : ''}`;
+        await refreshCooperation(); note(value.message || '请查看桌面测试回复与协作任务。', value.ok === false && !value.accepted);
+      } else if (command === 'astrbot-profiles') {
+        const value = await request('/api/suite/astrbot-configs');
+        const selected = elements.astrbotConfigId.value;
+        elements.astrbotConfigId.replaceChildren(...value.profiles.map(profile => new Option(`${profile.name} · ${profile.id}`, profile.id)));
+        if (![...elements.astrbotConfigId.options].some(option => option.value === selected)) elements.astrbotConfigId.add(new Option(`${selected} · 未在运行列表发现`, selected));
+        elements.astrbotConfigId.value = selected;
+        mount.querySelector('#suite-profile-result').textContent = value.message; note(value.message);
       } else if (command === 'open') {
         await request('/api/suite/open', { component: button.dataset.component }); note('已打开组件管理页。');
       } else {
@@ -314,7 +429,12 @@ export function initSuite() {
         note(command === 'startup-on' ? (value.status?.startup?.enabled ? '已启用整套登录启动。' : '已处理启动项，请核对 Windows 启动应用设置。')
           : command === 'startup-off' ? '已关闭整套登录启动。' : '操作已完成，请查看各组件状态。');
       }
-    } catch (error) { note(error.message, true); if (command === 'models' || command === 'model-test') modelResult.textContent = error.message; }
+    } catch (error) {
+      note(error.message, true);
+      if (command === 'models' || command === 'model-test') modelResult.textContent = error.message;
+      if (command === 'agent-test') agentResult.textContent = error.message;
+      if (command === 'astrbot-profiles') mount.querySelector('#suite-profile-result').textContent = error.message;
+    }
     finally { busy = false; disable(); }
   });
   form.addEventListener('input', () => { dirty = true; roles(); });

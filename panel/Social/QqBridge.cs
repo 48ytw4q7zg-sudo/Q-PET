@@ -376,7 +376,7 @@ internal sealed class QqBridge : IAsyncDisposable
         return await DispatchAsync(dm,args,label,scope,ws,cfg,ct,expectedAccount);
     }
 
-    internal static bool ValidSegments(JsonArray segments)
+    internal static bool ValidSegments(JsonArray segments,bool allowFiles=false)
     {
         if(segments.Count is <1 or >64)return false;
         try{
@@ -390,6 +390,7 @@ internal sealed class QqBridge : IAsyncDisposable
                     case "reply":if(Field("id").Length is <1 or >80||Field("id").Any(char.IsControl))return false;break;
                     case "at":if(!AccountId(Field("qq")))return false;break;
                     case "face":if(!int.TryParse(Field("id"),out var face)||face<0||face>100000)return false;break;
+                    case "file" when allowFiles:
                     case "image":case "record":case "video":
                         var file=Field("file");
                         if(file.StartsWith("base64://",StringComparison.Ordinal)){
@@ -398,7 +399,7 @@ internal sealed class QqBridge : IAsyncDisposable
                         }else if(!Uri.TryCreate(file,UriKind.Absolute,out var uri)||uri.Scheme is not ("https" or "http")||
                             uri.UserInfo.Length>0||uri.IsLoopback||uri.HostNameType==UriHostNameType.Unknown)return false;
                         // Only the declared payload fields cross the process boundary.
-                        if(data.Any(pair=>pair.Key is not ("file" or "type" or "subType" or "cache" or "timeout")))return false;
+                        if(data.Any(pair=>pair.Key is not ("file" or "type" or "subType" or "cache" or "timeout") && !(type=="file"&&pair.Key=="name")))return false;
                         break;
                     default:return false;
                 }

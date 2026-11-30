@@ -19,7 +19,7 @@ try {
     if ($Plan) {
         [pscustomobject]@{ schemaVersion = 1; mode = 'plan'; sourceMode = 'Vendor'; root = $Root; repo = $repo
             modifiesFiles = $false; performsDownloads = $false; sources = $vendors
-            steps = @('Prepare managed Node 24, uv/Python, Yarn, pnpm and Bun',
+            steps = @('Prepare managed Node 24, MinGit, uv/Python, Yarn, pnpm and Bun',
                 'Fingerprint and stage the six vendored sources under .runtime/build',
                 'Verify and restore the official NTQQ native bundle',
                 'Build LLBot core, WebUI and both plugins from local source',
@@ -33,7 +33,8 @@ try {
     Set-QPetSuiteEnvironment $Root $null
     $uv = Install-QPetSuiteUv $Root $manifest
     $node = Install-QPetSuiteNode $Root
-    $paths = [pscustomobject]@{ uv = $uv; node = $node }
+    $git = Install-QPetSuiteGit $Root $manifest
+    $paths = [pscustomobject]@{ uv = $uv; node = $node; git = $git }
     Set-QPetSuiteEnvironment $Root ([pscustomobject]@{ paths = $paths })
     Invoke-QPetSuiteNative $uv @('python', 'install', '--no-bin', '--no-registry', '3.12', '3.13') | Out-Host
     $python = (Invoke-QPetSuiteNative $uv @('python', 'find', '--system', '3.13') | Out-String).Trim()

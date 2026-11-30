@@ -91,7 +91,7 @@ try {
     foreach ($relative in $sentinels) {
         Assert-Relocation ([IO.File]::ReadAllText((Join-Path $moved $relative)) -ceq 'Retain this instance-owned CI fixture.') 'instance-owned data was lost'
     }
-    foreach ($name in @('python', 'uv', 'node', 'dotnet', 'llbot', 'astrbot', 'maibot')) {
+    foreach ($name in @('python', 'uv', 'node', 'dotnet', 'git', 'ffmpeg', 'ffprobe', 'llbot', 'astrbot', 'maibot')) {
         $entry = [IO.Path]::GetFullPath($after.paths.$name)
         Assert-Relocation ($entry.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $entry -PathType Leaf)) ('stale or missing executable: ' + $name)
     }
@@ -109,6 +109,8 @@ try {
     }
     & $after.paths.python (Join-Path $moved 'tools/suite/tests/smoke_llbot_runtime.py') --node $after.paths.llbotExecutable --core (Split-Path -Parent $after.paths.llbot)
     Assert-Relocation ($LASTEXITCODE -eq 0) 'the relocated LLBot core or local plugins could not run'
+    & $after.paths.python (Join-Path $moved 'tools/suite/tests/smoke_native_runtimes.py') --suite-root $root
+    Assert-Relocation ($LASTEXITCODE -eq 0) 'the relocated private Git or media tools could not run'
     $desktop = Get-Content -LiteralPath (Join-Path $relocatedQPetHome 'desktop/runtime.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     & $after.paths.python (Join-Path $moved 'tools/suite/tests/smoke_cooperative_runtime.py') `
         --maibot-python (Join-Path $root 'runtime/uv-tools/maibot/Scripts/python.exe') `

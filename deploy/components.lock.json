@@ -196,6 +196,65 @@
     }
   },
   "bootstrap": {
+    "git": {
+      "version": "2.56.1",
+      "repository": "https://github.com/git-for-windows/git",
+      "sourceCommit": "7bda9d349370004e1aec464249d784d18e58c001",
+      "releaseUrl": "https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.1",
+      "artifact": {
+        "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip",
+        "sha256": "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd",
+        "kind": "zip",
+        "filename": "MinGit-2.56.1-64-bit.zip"
+      },
+      "entryPoint": "cmd/git.exe",
+      "requiredFiles": [
+        "cmd/git.exe",
+        "ucrt64/bin/git.exe",
+        "ucrt64/bin/git-remote-https.exe",
+        "LICENSE.txt"
+      ],
+      "license": {
+        "spdx": "GPL-2.0-only",
+        "path": "third_party/licenses/MinGit-2.56.1-LICENSE.txt",
+        "sourceUrl": "https://github.com/git-for-windows/git/blob/v2.56.1.windows.1/COPYING",
+        "redistribution": "official-download-only",
+        "note": "Git's license is recorded here. The complete official MinGit archive, including dependency licenses, is preserved in the private runtime."
+      },
+      "verifiedOn": "2026-11-30"
+    },
+    "ffmpeg": {
+      "version": "9.1",
+      "repository": "https://github.com/FFmpeg/FFmpeg",
+      "sourceCommit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5",
+      "binaryProvider": "https://www.gyan.dev/ffmpeg/builds/",
+      "providerReference": "https://ffmpeg.org/download.html",
+      "releaseUrl": "https://github.com/GyanD/codexffmpeg/releases/tag/9.1",
+      "checksumsUrl": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip.sha256",
+      "artifact": {
+        "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+        "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+        "kind": "zip",
+        "filename": "ffmpeg-9.1-essentials_build.zip"
+      },
+      "archiveRoot": "ffmpeg-9.1-essentials_build",
+      "entryPoint": "bin/ffmpeg.exe",
+      "probeEntryPoint": "bin/ffprobe.exe",
+      "requiredFiles": [
+        "bin/ffmpeg.exe",
+        "bin/ffprobe.exe",
+        "LICENSE",
+        "README.txt"
+      ],
+      "license": {
+        "spdx": "GPL-3.0-or-later",
+        "path": "third_party/licenses/FFmpeg-9.1-LICENSE.txt",
+        "sourceUrl": "https://github.com/FFmpeg/FFmpeg/blob/74e4393595cf2b5857f0da925c4e0dd74ea306e5/LICENSE.md",
+        "redistribution": "upstream-download-only",
+        "note": "The Windows essentials build is supplied by Gyan Doshi, a builder linked from FFmpeg.org. Preserve its complete LICENSE, README and bundled documentation."
+      },
+      "verifiedOn": "2026-11-30"
+    },
     "uv": {
       "version": "0.13.10",
       "repository": "https://github.com/astral-sh/uv",
