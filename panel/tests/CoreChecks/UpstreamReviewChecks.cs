@@ -99,7 +99,8 @@ internal static class UpstreamReviewChecks
             if (path.EndsWith("/git/ref/notes/qpet-upstream-status")) return weekly is null ? Results.NotFound() : Results.Json(new
             {
                 @ref = weeklyFailure == "ref" ? "refs/heads/attacker" : "refs/notes/qpet-upstream-status",
-                @object = new { type = "commit", sha = weeklyFailure == "sha" ? "../main" : weeklyCommit,
+                @object = new { type = "commit", sha = weeklyFailure == "sha" ? "../main" :
+                    weeklyFailure == "sha-newline" ? weeklyCommit + "\n" : weeklyCommit,
                     url = "https://untrusted.example.invalid/never-follow" }
             });
             if (path.EndsWith("/contents/third_party/upstream-status.json"))
@@ -630,7 +631,7 @@ internal static class UpstreamReviewChecks
             phase = "unchanged";
             var officialState = JsonNode.Parse(File.ReadAllText(Path.Combine(temporaryRoot,
                 "upstream-review-official-maibot-docs", "state", "upstream-review.json")))!;
-            foreach (var corruption in new[] { "commit", "source", "model", "risk-floor", "component-floor" })
+            foreach (var corruption in new[] { "commit", "source", "model", "risk-floor", "component-floor", "commit-newline", "base-newline", "head-newline" })
             {
                 var name = "official-cache-" + corruption;
                 var directory = Path.Combine(temporaryRoot, "upstream-review-" + name, "state");
@@ -640,6 +641,9 @@ internal static class UpstreamReviewChecks
                 if (corruption == "commit") report["officialWeekly"]!["reportCommit"] = "../main";
                 if (corruption == "source") report["officialWeekly"]!["sources"]![7]!["repository"] = "attacker/docs";
                 if (corruption == "model") report["officialWeekly"]!["modelAssisted"] = true;
+                if (corruption == "commit-newline") report["officialWeekly"]!["reportCommit"] = weeklyCommit + "\n";
+                if (corruption == "base-newline") report["officialWeekly"]!["baseCommit"] = new string('a', 40) + "\n";
+                if (corruption == "head-newline") report["officialWeekly"]!["sources"]![0]!["headCommit"] = new string('b', 40) + "\n";
                 if (corruption == "risk-floor") { report["risk"] = "low"; report["potentialImpact"] = false; }
                 if (corruption == "component-floor") report["components"]!.AsArray()
                     .Single(row => row!["component"]!.GetValue<string>() == "maibot")!["risk"] = "low";
@@ -671,18 +675,20 @@ internal static class UpstreamReviewChecks
                     result.Report.Limitations.Any(value => value.Contains("官方周报")) && result.Error.Length == 0,
                     "a weekly report expiring during collection becomes a readable evidence gap instead of corrupting new state");
             }
-            foreach (var invalid in new[] { "old-week", "repository", "duplicate", "ref", "sha", "missing" })
+            foreach (var invalid in new[] { "old-week", "repository", "duplicate", "ref", "sha", "sha-newline", "missing" })
             {
                 weekly = UpstreamChecks.WeeklyFixture(invalid == "old-week" ? clock.AddDays(-7) : clock, "maibot-docs", "high");
                 weeklyFailure = invalid;
                 if (invalid == "repository") weekly["sources"]![7]!["repository"] = "attacker/docs";
                 if (invalid == "duplicate") weekly["sources"]![7]!["id"] = "llbot-docs";
+                var requestStart = calls.Count;
                 using var rejected = Service("official-invalid-" + invalid);
                 var result = await rejected.CheckAsync(CancellationToken.None);
                 var view = JsonSerializer.SerializeToNode(result, new JsonSerializerOptions(JsonSerializerDefaults.Web));
                 check(result.Report is { PotentialImpact: true, Risk: "unknown" } &&
                     result.Report.Limitations.Any(value => value.Contains("官方周报")) && view?["report"]?["officialWeekly"] is null &&
-                    !JsonSerializer.Serialize(result).Contains("attacker/docs"),
+                    !JsonSerializer.Serialize(result).Contains("attacker/docs") &&
+                    (invalid != "sha-newline" || !calls.Skip(requestStart).Any(path => path.Contains("/contents/third_party/upstream-status.json"))),
                     "unverified weekly notes remain an explicit documentation evidence gap: " + invalid);
             }
             weekly = null; weeklyFailure = ""; ready = true; modelMode = "valid";

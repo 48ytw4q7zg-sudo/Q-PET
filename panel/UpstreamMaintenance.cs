@@ -76,7 +76,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         public int SchemaVersion { get; init; } = 1;
         public bool ModelAssisted { get; init; }
         public string Url => Regex.IsMatch(Week ?? "", "^[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])$") &&
-            Regex.IsMatch(ReportCommit ?? "", "^[a-f0-9]{40}$")
+            WeeklySha(ReportCommit)
             ? $"https://github.com/{Project}/blob/{ReportCommit}/docs/upstream-reports/{Week}.md" : "";
     }
     internal sealed record ReportStatus(string AttemptStatus, DateTimeOffset? AttemptAt, DateTimeOffset? SuccessAt, string Stage, string Source, string Commit = "")
@@ -93,7 +93,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         public string Schedule { get; set; } = "17 3 * * 1";
         public string Timezone { get; set; } = "UTC";
         public string WorkflowUrl => $"https://github.com/{Project}/actions/workflows/upstream.yml";
-        public string ReportUrl => $"https://github.com/{Project}/blob/{(Regex.IsMatch(Report?.Commit ?? "", "^[a-f0-9]{40}$") ? Report!.Commit : Report?.Source == "automation-status-branch" ? StatusBranch : "main")}/{ReportPath}";
+        public string ReportUrl => $"https://github.com/{Project}/blob/{(WeeklySha(Report?.Commit) ? Report!.Commit : Report?.Source == "automation-status-branch" ? StatusBranch : "main")}/{ReportPath}";
         public string PullsUrl => $"https://github.com/{Project}/pulls";
         public string InstalledAt { get; set; } = "";
         public string InstalledCommit { get; set; } = "";
@@ -399,7 +399,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         if (statusReference is not null)
         {
             reportCommit = Sha(statusReference["object"]?["sha"]);
-            if (Text(statusReference["ref"]) != StatusRef || Text(statusReference["object"]?["type"]) != "commit" || reportCommit.Length == 0)
+            if (Text(statusReference["ref"]) != StatusRef || Text(statusReference["object"]?["type"]) != "commit" || reportCommit.Length != 40)
                 throw new JsonException();
             // The ref is fixed and the content request is pinned to the returned
             // commit. Never follow an API-provided URL or hide damaged notes by
@@ -486,12 +486,14 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
     internal static string CombineRisk(params string[] risks) => risks.Contains("high") ? "high" : risks.Contains("unknown")
         ? "unknown" : risks.Contains("medium") ? "medium" : "low";
 
+    private static bool WeeklySha(string? value) => value is { Length: 40 } && Regex.IsMatch(value, "^[a-f0-9]{40}$");
+
     internal static bool ValidWeekly(WeeklyReport value)
     {
         try
         {
             if (value.SchemaVersion != 1 || value.ModelAssisted || value.GeneratedAt == default || value.Week != WeekOf(value.GeneratedAt) ||
-                !Regex.IsMatch(value.BaseCommit ?? "", "^[a-f0-9]{40}$") || !Regex.IsMatch(value.ReportCommit ?? "", "^[a-f0-9]{40}$") ||
+                !WeeklySha(value.BaseCommit) || !WeeklySha(value.ReportCommit) ||
                 value.Risk is not ("low" or "medium" or "high" or "unknown") || value.Sources is null || value.Sources.Length != WeeklySources.Count)
                 return false;
             var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -500,7 +502,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
                 var id = row?.Id ?? "";
                 if (row is null || !WeeklySources.TryGetValue(id, out var source) || !ids.Add(id) ||
                     row.Name != source.Name || row.Repository != source.Repository || row.Kind != source.Kind || row.Component != source.Component ||
-                    row.HeadCommit is null || row.HeadCommit.Length > 0 && !Regex.IsMatch(row.HeadCommit, "^[a-f0-9]{40}$") ||
+                    row.HeadCommit is null || row.HeadCommit.Length > 0 && !WeeklySha(row.HeadCommit) ||
                     row.HeadCommit.Length == 0 && row.Complete ||
                     row.Risk is not ("low" or "medium" or "high" or "unknown") ||
                     !row.PotentialImpact && (row.Risk != "low" || !row.Complete)) return false;

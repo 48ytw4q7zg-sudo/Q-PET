@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -232,6 +233,36 @@ class BackupRetentionTests(unittest.TestCase):
         self.assertEqual(result["backupsRemoved"], 0)
         self.assertEqual(result["backupsRetained"], 0)
         self.assertFalse((self.anchor / "updates").exists())
+
+    def test_hash_compares_change_times_within_the_same_stat_api(self):
+        # Windows stat(path) may report creation time while fstat reports
+        # metadata change time. Distinct, stable values are not a mutation.
+        file = self.home / "private.bin"
+        write(file, b"unchanged private bytes")
+        by_path = file.stat()
+        by_handle = SimpleNamespace(**{name: getattr(by_path, name) for name in
+            ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")})
+        by_handle.st_ctime_ns += 100_000
+        with patch.object(retention.os, "fstat", return_value=by_handle):
+            self.assertEqual(retention._hash(file), checksum(file))
+
+    def test_hash_rejects_handle_or_path_change_time_mutation(self):
+        file = self.home / "private.bin"
+        write(file, b"unchanged private bytes")
+        original = file.stat()
+        def evidence(change):
+            value = SimpleNamespace(**{name: getattr(original, name) for name in
+                ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")})
+            value.st_ctime_ns += change
+            return value
+        with self.subTest(api="handle"), patch.object(retention, "_file", return_value=original), \
+                patch.object(retention.os, "fstat", side_effect=[evidence(100_000), evidence(100_001)]):
+            with self.assertRaisesRegex(retention.RetentionError, "changed while reading"):
+                retention._hash(file)
+        with self.subTest(api="path"), patch.object(retention, "_file", side_effect=[original, evidence(1)]), \
+                patch.object(retention.os, "fstat", return_value=evidence(100_000)):
+            with self.assertRaisesRegex(retention.RetentionError, "changed while reading"):
+                retention._hash(file)
 
     def test_backup_changed_after_inventory_scan_is_not_deleted(self):
         self.baseline(4)

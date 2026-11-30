@@ -72,11 +72,15 @@ def _identity(value):
 def _hash(path: Path) -> str:
     before = _file(path)
     with path.open("rb") as handle:
-        if _identity(before) != _identity(os.fstat(handle.fileno())):
+        opened = os.fstat(handle.fileno())
+        # Windows path stat and fstat can give ctime different meanings
+        # (creation versus change time; CPython issue 157671). Compare file
+        # identity across APIs, but retain both full before/after checks.
+        if _identity(before)[:4] != _identity(opened)[:4]:
             raise RetentionError("Backup changed while opening it.")
         result = hashlib.file_digest(handle, "sha256").hexdigest()
         after = os.fstat(handle.fileno())
-    if _identity(before) != _identity(after) or _identity(after) != _identity(_file(path)):
+    if _identity(opened) != _identity(after) or _identity(before) != _identity(_file(path)):
         raise RetentionError("Backup changed while reading it.")
     return result
 

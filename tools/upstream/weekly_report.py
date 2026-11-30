@@ -560,8 +560,16 @@ def _history_text(text, week):
         body = text
     if "<" in body or ">" in body or "![" in body or "\0" in body:
         raise EvidenceError("Historical weekly Markdown contains unsafe active markup.")
-    for url in re.findall(r"\]\(([^)]+)\)", body):
-        if not _official_url(url):
+    for match in re.finditer(r"\]\(([^)]+)\)", body):
+        preceding = match.start() - 1
+        while preceding >= 0 and body[preceding] == "\\":
+            preceding -= 1
+        # The renderer escapes upstream brackets. An odd backslash run
+        # escapes the closing bracket, so this is literal text, not a link.
+        # Even runs leave an active bracket and still require an approved URL.
+        if (match.start() - 1 - preceding) % 2:
+            continue
+        if not _official_url(match.group(1)):
             raise EvidenceError("Historical weekly Markdown contains an unreviewed link.")
 
 

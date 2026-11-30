@@ -106,6 +106,8 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
     Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/third_party/upstream-status.json')) 'The installation baseline report must remain available offline.'
     Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/tools/upstream/local_update.py')) 'The installed controller must carry its detached updater.'
     Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/tools/source_redactions.py')) 'The installed controller must carry its source redaction verifier.'
+    Assert-That ([IO.File]::ReadAllText((Join-Path $copyTarget 'control/tools/source_redactions.py')) -ceq 'fixture') 'The installed controller must carry its source-redaction validator unchanged.'
+    Assert-That ([IO.File]::ReadAllText((Join-Path $copyTarget 'control/tools/release_request.py')) -ceq 'fixture') 'The installed controller must retain its release evidence client unchanged.'
     foreach ($relative in @('deploy/local', 'deploy/suite.json', 'tools/suite/__pycache__', 'tools/upstream/__pycache__', 'integrations/bridge/__pycache__')) {
         Assert-That (!(Test-Path -LiteralPath (Join-Path $copyTarget ('control/' + $relative)))) 'Private/ignored data must never be copied into the controller.'
     }
@@ -551,6 +553,7 @@ try {
         $status = Get-QPetSuiteStatus $lifecycle
         Assert-That (!($status.components | Where-Object id -eq 'astrbot').running) 'Stop must terminate the managed wrapper.'
     }
+    & (Join-Path $PSScriptRoot 'local-update-runtime.tests.ps1')
     Write-Host 'Q-PET suite installer boundary tests passed.'
 } finally {
     if (Test-Path -LiteralPath $testRoot) { Remove-Item -LiteralPath $testRoot -Recurse -Force }

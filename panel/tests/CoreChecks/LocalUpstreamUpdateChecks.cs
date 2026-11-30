@@ -359,6 +359,25 @@ internal static class LocalUpstreamUpdateChecks
             previewState.Preview.ValidationUrl == "https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/105" &&
             !exposedPreview.Contains("private") && !exposedPreview.Contains(previewAnchor) && !exposedPreview.Contains(home),
             "preview exposes the bound versions and source files but never raw metadata, arbitrary URLs or private directories");
+        var protocolWorker = Path.Combine(repository, "tools", "upstream", "local_update.py");
+        foreach (var wholeMode in new[] { "whole", "whole-release" })
+        {
+            var protocolAnchor = Path.Combine(root, "component-only-controller-" + wholeMode);
+            Write(Path.Combine(protocolAnchor, "state", "install.json"), Installation(protocolAnchor));
+            Owner(protocolAnchor);
+            var protocolStarts = 0;
+            var protocolController = new LocalUpstreamUpdate(protocolAnchor, home, start =>
+            {
+                protocolStarts++;
+                return Task.FromResult(new LocalUpstreamUpdate.WorkerIdentity(8101, at, start.FileName));
+            }, _ => LocalUpstreamUpdate.WorkerState.Gone, () => at, true);
+            var denied = false;
+            try { await protocolController.PreviewAsync(wholeMode, CancellationToken.None); }
+            catch (SuiteOperationException) { denied = true; }
+            check(denied && protocolStarts == 0,
+                wholeMode + " preview refuses a component-only controller before launching it");
+        }
+        File.WriteAllText(protocolWorker, "PLAN_PROTOCOL = 1\nWHOLE_SUITE_PROTOCOL = 1\n");
         var wholeAnchor = Path.Combine(root, "whole-preview");
         Write(Path.Combine(wholeAnchor, "state", "install.json"), Installation(wholeAnchor));
         Owner(wholeAnchor);
@@ -395,10 +414,32 @@ internal static class LocalUpstreamUpdateChecks
         check(wholeDenied && wholeStarts.Count == 1, "whole confirmation refuses a plan that omits the program replacement scope");
         wholePlan["scope"] = "qpet-program-and-upstream-components";
         Write(wholePath, wholePlan);
+        File.WriteAllText(protocolWorker, "PLAN_PROTOCOL = 1\n");
+        var wholeProtocolDenied = false;
+        try { await wholeController.ConfirmAsync(planId, planHash, false, CancellationToken.None); }
+        catch (SuiteOperationException) { wholeProtocolDenied = true; }
+        check(wholeProtocolDenied && wholeStarts.Count == 1,
+            "whole confirmation rechecks controller capability after its successful preview");
+        var wholeRetainedTools = Path.Combine(wholeAnchor, "control", "tools");
+        Directory.CreateDirectory(Path.Combine(wholeRetainedTools, "upstream"));
+        var wholeRetainedScript = Path.Combine(wholeRetainedTools, "Update-QPetSuite.ps1");
+        var wholeRetainedWorker = Path.Combine(wholeRetainedTools, "upstream", "local_update.py");
+        File.WriteAllText(wholeRetainedScript, "# Retained whole controller fixture; never executed.");
+        File.WriteAllText(wholeRetainedWorker, "PLAN_PROTOCOL = 1\nWHOLE_SUITE_PROTOCOL = 2\n");
+        wholeProtocolDenied = false;
+        try { await wholeController.ConfirmAsync(planId, planHash, false, CancellationToken.None); }
+        catch (SuiteOperationException) { wholeProtocolDenied = true; }
+        check(wholeProtocolDenied && wholeStarts.Count == 1,
+            "whole confirmation refuses an unsupported retained controller protocol version");
+        File.WriteAllText(wholeRetainedWorker, "PLAN_PROTOCOL = 1\nWHOLE_SUITE_PROTOCOL = 1\n");
         await wholeController.ConfirmAsync(planId, planHash, false, CancellationToken.None);
         check(wholeStarts.Count == 2 && wholeStarts.Last().ArgumentList.TakeLast(4).SequenceEqual(new[] { "-PlanId", planId, "-PlanHash", planHash }) &&
             !wholeStarts.Last().ArgumentList.Contains("-WholeSuite"),
             "whole replacement reaches execution only as the same immutable confirmed plan, without a direct whole-update switch");
+        check(wholeStarts.Last().ArgumentList.Contains(wholeRetainedScript) &&
+            !wholeStarts.Last().ArgumentList.Contains(Path.Combine(repository, "tools", "Update-QPetSuite.ps1")),
+            "whole confirmation selects a compatible retained controller over component-only historical source");
+        File.WriteAllText(protocolWorker, "PLAN_PROTOCOL = 1\nWHOLE_SUITE_PROTOCOL = 1\n");
         var advancedPlan = Plan(previewAnchor, "advanced");
         var planPath = Path.Combine(previewAnchor, "updates", planId, "plan.json");
         Write(planPath, advancedPlan);

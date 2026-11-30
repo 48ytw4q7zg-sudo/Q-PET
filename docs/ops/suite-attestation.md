@@ -54,6 +54,21 @@ revocation. Stale events cannot sign a newer run or attempt. GitHub reads and
 status writes are not one atomic API transaction; strict branch freshness remains
 necessary alongside these checks.
 
+## Main verification after an upstream merge
+
+A merge made with the repository's `GITHUB_TOKEN` does not trigger an ordinary
+push workflow. After a confirmed main ref update, the upstream controller emits
+that exact commit before secondary report/PR writes. A separate least-privilege
+job loads the trusted pre-import controller and requests the fixed main suite.
+It has no candidate checkout input and never writes a success status. Existing
+runs and uncertain acknowledgements are reconciled by bounded readback; reruns do
+not repeat a possibly accepted dispatch. Main drift fails closed.
+
+Stable update previews independently require all five successful jobs, each with
+the actual main event/base/head source binding, and the same latest successful
+run/attempt before and after job collection. A dispatch acknowledgement or an
+older passing run cannot substitute for those checks.
+
 ## Missing events and workflow changes
 
 `workflow_run` handles requested, in-progress and completed suite runs. A missed

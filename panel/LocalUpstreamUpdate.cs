@@ -234,7 +234,7 @@ internal sealed class LocalUpstreamUpdate
         { throw new SuiteOperationException(InvalidInstallation); }
     }
 
-    private Installation Binding()
+    private Installation Binding(bool requireWhole = false)
     {
         var active = ResolveActive(anchor);
         var installation = Read(Path.Combine(active, "state", "install.json"));
@@ -261,20 +261,22 @@ internal sealed class LocalUpstreamUpdate
         // A rollback may select a historical source checkout. The live panel
         // must never send preview/confirmation flags to its older wrapper or
         // silently invoke the legacy immediate-update command.
-        var script = scripts.FirstOrDefault(SupportsPlanProtocol);
+        var script = scripts.FirstOrDefault(script => SupportsPlanProtocol(script, requireWhole));
         if (script is null) throw new SuiteOperationException(Errors["updater_unsupported"]);
         var executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
             "WindowsPowerShell", "v1.0", "powershell.exe");
         return new(active, script, executable);
     }
 
-    private static bool SupportsPlanProtocol(string script)
+    private static bool SupportsPlanProtocol(string script, bool requireWhole = false)
     {
         NoLinks(script);
         var worker = Path.Combine(Path.GetDirectoryName(script)!, "upstream", "local_update.py");
         NoLinks(worker);
         if (!File.Exists(script) || !File.Exists(worker) || new FileInfo(worker).Length > 1024 * 1024) return false;
-        return Regex.IsMatch(File.ReadAllText(worker), @"^PLAN_PROTOCOL[ \t]*=[ \t]*1[ \t]*(?:#[^\r\n]*)?\r?$", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+        var code = File.ReadAllText(worker);
+        return Regex.IsMatch(code, @"^PLAN_PROTOCOL[ \t]*=[ \t]*1[ \t]*(?:#[^\r\n]*)?\r?$", RegexOptions.Multiline | RegexOptions.CultureInvariant) &&
+            (!requireWhole || Regex.IsMatch(code, @"^WHOLE_SUITE_PROTOCOL[ \t]*=[ \t]*1[ \t]*(?:#[^\r\n]*)?\r?$", RegexOptions.Multiline | RegexOptions.CultureInvariant));
     }
 
     private Job? ReadJob()
@@ -577,6 +579,7 @@ internal sealed class LocalUpstreamUpdate
                 throw new SuiteOperationException("当前没有经过确认的可回滚版本。");
             var installation = Binding();
             if (action == "update") mode = ValidateConfirmation(planId, planHash, confirmAdvanced, installation.ActiveRoot);
+            if (mode is "whole" or "whole-release") installation = Binding(requireWhole: true);
             var lockPath = Path.Combine(StateDirectory, "local-upstream-update-panel.lock");
             NoLinks(lockPath);
             FileStream starter;
@@ -594,7 +597,11 @@ internal sealed class LocalUpstreamUpdate
                     return current.Action == action ? current : throw new SuiteOperationException(Errors["update_busy"]);
                 ct.ThrowIfCancellationRequested();
                 var at = now();
-                if (action == "update") mode = ValidateConfirmation(planId, planHash, confirmAdvanced, installation.ActiveRoot);
+                if (action == "update")
+                {
+                    mode = ValidateConfirmation(planId, planHash, confirmAdvanced, installation.ActiveRoot);
+                    if (mode is "whole" or "whole-release") installation = Binding(requireWhole: true);
+                }
                 var job = new Job(Guid.NewGuid().ToString("N"), action, anchor, home, at, at + JobLimit, Mode: mode, PlanId: planId, PlanHash: planHash);
                 Save(job);
                 // Once accepted, browser cancellation or panel shutdown must not

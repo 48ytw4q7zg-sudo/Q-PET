@@ -55,6 +55,24 @@ def verified_commit(client: OfficialClient, commit: str, expected: dict | None =
     workflow = client.get_json(prefix + "/actions/workflows/suite.yml")
     if workflow.get("path") != WORKFLOW or not number(workflow.get("id")):
         raise Blocked("The complete Q-PET suite workflow could not be verified.")
+    run = complete_main_run(client, commit, workflow["id"])
+    evidence = {"commit": commit, "workflowId": workflow["id"], "runId": run["id"], "runAttempt": run["run_attempt"],
+                "url": f"https://github.com/{PROJECT}/actions/runs/{run['id']}"}
+    if expected is not None and any(expected.get(key) != value for key, value in evidence.items()):
+        raise Blocked("The previewed Q-PET verification changed; generate a new preview.")
+    # Main push and dispatch runs must prove the actual checked-out source in
+    # every gate, including jobs that build/install real upstream runtimes.
+    binding = f"Bind Q-PET source {run['event']} base {commit} head {commit}"
+    verified_jobs(client, run, commit, (binding,))
+    current = complete_main_run(client, commit, workflow["id"])
+    if any(current.get(key) != run.get(key) for key in ("id", "run_attempt", "event")):
+        raise Blocked("The Q-PET suite run or attempt changed during verification; generate a new preview.")
+    return evidence
+
+
+def complete_main_run(client: OfficialClient, commit: str, workflow_id: int) -> dict:
+    """Read the latest exact-head main run before and after collecting its jobs."""
+    prefix = API + "repos/" + PROJECT
     runs = client.get_json(prefix + "/actions/workflows/suite.yml/runs?branch=main&head_sha=" + commit + "&per_page=100").get("workflow_runs")
     if not isinstance(runs, list):
         raise Blocked("Q-PET suite verification did not return a run list.")
@@ -67,19 +85,14 @@ def verified_commit(client: OfficialClient, commit: str, expected: dict | None =
     selected = max(candidates, key=lambda row: row["id"])
     run = client.get_json(prefix + f"/actions/runs/{selected['id']}")
     attempt = run.get("run_attempt")
-    if (run.get("id") != selected["id"] or not number(attempt) or run.get("workflow_id") != workflow["id"]
+    if (run.get("id") != selected["id"] or not number(attempt) or run.get("workflow_id") != workflow_id
             or run.get("path") != WORKFLOW or run.get("head_sha") != commit or run.get("head_branch") != "main"
             or run.get("event") not in {"push", "workflow_dispatch"}
             or run.get("repository", {}).get("full_name") != PROJECT
             or run.get("head_repository", {}).get("full_name") != PROJECT
             or run.get("status") != "completed" or run.get("conclusion") != "success"):
         raise Blocked("The exact Q-PET main commit has not passed the complete trusted suite workflow.")
-    evidence = {"commit": commit, "workflowId": workflow["id"], "runId": run["id"], "runAttempt": attempt,
-                "url": f"https://github.com/{PROJECT}/actions/runs/{run['id']}"}
-    if expected is not None and any(expected.get(key) != value for key, value in evidence.items()):
-        raise Blocked("The previewed Q-PET verification changed; generate a new preview.")
-    verified_jobs(client, run, commit)
-    return evidence
+    return run
 
 
 def verified_jobs(client: OfficialClient, run: dict, commit: str, extra_steps: tuple[str, ...] = ()) -> None:

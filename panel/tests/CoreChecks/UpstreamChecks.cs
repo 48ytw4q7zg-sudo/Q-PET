@@ -142,7 +142,8 @@ internal static class UpstreamChecks
                 {
                     @ref = phase == "notes-wrong-ref" ? "refs/notes/untrusted-report" : "refs/notes/qpet-upstream-status",
                     @object = new { type = phase == "notes-wrong-type" ? "tag" : "commit",
-                        sha = phase == "notes-wrong-sha" ? "https://untrusted.example.invalid/secret" : reportSha,
+                        sha = phase == "notes-wrong-sha" ? "https://untrusted.example.invalid/secret" :
+                            phase == "notes-sha-newline" ? reportSha + "\n" : reportSha,
                         url = "https://untrusted.example.invalid/never-follow" },
                 });
             }
@@ -239,6 +240,16 @@ internal static class UpstreamChecks
                 check(service.Get().Error.Contains("缓存") && !JsonSerializer.Serialize(service.Get(), json).Contains("untrusted.example.invalid"),
                     "weekly cache rejects forged immutable identity or provenance: " + field);
             }
+            foreach (var identity in new[] { "baseCommit", "reportCommit", "headCommit" })
+            {
+                var forged = JsonNode.Parse(validCache)!;
+                var projected = forged["report"]!["weekly"]!;
+                if (identity == "headCommit") projected["sources"]![0]![identity] = new string('b', 40) + "\n";
+                else projected[identity] = (identity == "reportCommit" ? reportSha : new string('a', 40)) + "\n";
+                if (identity == "reportCommit") forged["report"]!["commit"] = reportSha + "\n";
+                File.WriteAllText(cacheFile, forged.ToJsonString());
+                check(service.Get().Error.Contains("缓存"), "weekly cache requires exact SHA length without trailing newlines: " + identity);
+            }
             File.WriteAllText(cacheFile, validCache);
             var weekBoundary = DateTimeOffset.Parse("2026-11-29T16:00:00Z");
             check(UpstreamMaintenance.WeekOf(weekBoundary.AddTicks(-1)) == "2026-W48" &&
@@ -252,7 +263,7 @@ internal static class UpstreamChecks
             check(service.Get().Report?.Weekly is null && service.Get().Error.Length == 0 && File.ReadAllText(cacheFile) == validCache,
                 "maintenance drops an outdated weekly projection without destroying the cached baseline");
             clock = currentClock;
-            foreach (var weeklyInvalid in new[] { "old-week", "future", "repository", "duplicate", "aggregate", "model", "url" })
+            foreach (var weeklyInvalid in new[] { "old-week", "future", "repository", "duplicate", "aggregate", "model", "url", "base-newline", "head-newline" })
             {
                 clock = clock.AddMinutes(16);
                 weekly = WeeklyFixture(weeklyInvalid == "old-week" ? clock.AddDays(-7) : weeklyInvalid == "future" ? clock.AddDays(7) : clock,
@@ -262,6 +273,8 @@ internal static class UpstreamChecks
                 if (weeklyInvalid == "aggregate") weekly["potentialImpact"] = false;
                 if (weeklyInvalid == "model") weekly["modelAssisted"] = true;
                 if (weeklyInvalid == "url") weekly["url"] = "https://untrusted.example.invalid/report";
+                if (weeklyInvalid == "base-newline") weekly["baseCommit"] = new string('a', 40) + "\n";
+                if (weeklyInvalid == "head-newline") weekly["sources"]![0]!["headCommit"] = new string('b', 40) + "\n";
                 var rejected = await service.CheckAsync(CancellationToken.None);
                 check(rejected.LastAttemptStatus == "failed" && rejected.Stale &&
                     !JsonSerializer.Serialize(rejected, json).Contains("untrusted.example.invalid"),
@@ -283,14 +296,15 @@ internal static class UpstreamChecks
             check(legacyConfiguration.Available && legacyConfiguration.LastAttemptStatus == "ok" && legacyConfiguration.Report?.Source == "automation-status-notes",
                 "an older fixed-branch policy remains compatible while the updated reader prefers durable notes reports");
             File.WriteAllText(policyFile, notesPolicy);
-            foreach (var notesFailure in new[] { "notes-wrong-ref", "notes-wrong-type", "notes-wrong-sha", "notes-ref-denied", "notes-content-missing" })
+            foreach (var notesFailure in new[] { "notes-wrong-ref", "notes-wrong-type", "notes-wrong-sha", "notes-sha-newline", "notes-ref-denied", "notes-content-missing" })
             {
                 var lastSuccess = service.Get().LastSuccessAt;
                 clock = clock.AddMinutes(16); phase = notesFailure; before = calls.Count;
                 var brokenNotes = await service.CheckAsync(CancellationToken.None);
                 check(brokenNotes.LastAttemptStatus == "failed" && brokenNotes.Stale && brokenNotes.LastSuccessAt == lastSuccess &&
                     !calls.Skip(before).Any(path => path.Contains("automation%2Fupstream-status") || path.EndsWith("?ref=" + mainSha)) &&
-                    !JsonSerializer.Serialize(brokenNotes, json).Contains("private-notes-error"),
+                    !JsonSerializer.Serialize(brokenNotes, json).Contains("private-notes-error") &&
+                    (notesFailure != "notes-sha-newline" || !calls.Skip(before).Any(path => path.Contains("/contents/third_party/upstream-status.json"))),
                     "notes failure cannot silently fall back to old reports or follow untrusted reference values: " + notesFailure);
             }
 

@@ -117,12 +117,42 @@ switch ($Action) {
         $status = Invoke-RestMethod -Uri ($url.TrimEnd('/') + '/api/suite') -Headers @{'X-Q-Pet'='panel'} -TimeoutSec 15
         if (!$status.installed -or $status.root -ine $Root) { throw 'The panel did not bind the activated runtime.' }
         if ($Desktop) {
+            $requestedAt = [DateTime]::UtcNow
+            $retainedIdentity = $null
+            $retainedDesktop = Get-UpdateDesktop
+            if ($retainedDesktop) {
+                try { $retainedIdentity = @{ pid = $retainedDesktop.Id; started = $retainedDesktop.StartTime.ToUniversalTime().Ticks } }
+                finally { $retainedDesktop.Dispose() }
+            }
             Open-QPetSuiteDesktop
             $deadline = [DateTime]::UtcNow.AddSeconds(45)
             do {
-                $ownedDesktop = Get-UpdateDesktop
-                if ($ownedDesktop) { $ownedDesktop.Dispose(); break }
-                if ([DateTime]::UtcNow -ge $deadline) { throw 'The activated desktop did not report a live owned process.' }
+                $ownedDesktop = $null
+                $ready = $false
+                try {
+                    $ownedDesktop = Get-UpdateDesktop
+                    $stamp = Read-QPetSuiteJson (Join-Path $QPetHome 'desktop-status.json')
+                    if ($ownedDesktop -and $stamp -and [int]$stamp.pid -eq $ownedDesktop.Id -and
+                        @('sprite', 'live2d', 'loading') -ccontains (Get-QPetSuiteProperty $stamp 'renderer')) {
+                        $startedAt = $ownedDesktop.StartTime.ToUniversalTime()
+                        # Recovery may reuse the exact healthy process after a
+                        # graceful stop failed. A reused PID is a different start.
+                        $boundary = $requestedAt
+                        if ($retainedIdentity -and $retainedIdentity.pid -eq $ownedDesktop.Id -and $retainedIdentity.started -eq $startedAt.Ticks) {
+                            $boundary = $startedAt
+                        }
+                        $reportedAt = [DateTimeOffset]::MinValue
+                        if ([DateTimeOffset]::TryParse([string](Get-QPetSuiteProperty $stamp 'at'),
+                            [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$reportedAt)) {
+                            $ready = $reportedAt.UtcDateTime -ge $boundary.AddSeconds(-1) -and
+                                $reportedAt.UtcDateTime -ge $startedAt.AddSeconds(-1) -and
+                                $reportedAt.UtcDateTime -le [DateTime]::UtcNow.AddSeconds(1)
+                        }
+                    }
+                } catch { $ready = $false }
+                finally { if ($ownedDesktop) { $ownedDesktop.Dispose() } }
+                if ($ready) { break }
+                if ([DateTime]::UtcNow -ge $deadline) { throw 'The activated desktop did not report a fresh renderer startup.' }
                 Start-Sleep -Milliseconds 250
             } while ($true)
         }

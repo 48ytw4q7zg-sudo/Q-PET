@@ -550,7 +550,8 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             var reference = await ApiAsync(UpstreamMaintenance.Project, "/git/ref/" + UpstreamMaintenance.StatusRef[5..], ct);
             referenceFound = true;
             var commit = Text(reference["object"]?["sha"]);
-            if (Text(reference["ref"]) != UpstreamMaintenance.StatusRef || Text(reference["object"]?["type"]) != "commit" || !IsSha(commit))
+            if (Text(reference["ref"]) != UpstreamMaintenance.StatusRef || Text(reference["object"]?["type"]) != "commit" ||
+                commit.Length != 40 || !IsSha(commit))
                 throw new InvalidDataException();
             // Resolve exactly one fixed ref, then pin content and the archive
             // URL to that commit. Never follow URLs returned by the API.

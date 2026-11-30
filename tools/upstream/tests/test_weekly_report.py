@@ -241,6 +241,20 @@ class WeeklyRulesTests(unittest.TestCase):
                 weekly.sync_issue(api, value, AFTER)
             self.assertFalse(any(method in {"POST", "PATCH"} for method, _, _ in api.calls))
 
+    def test_weekly_issue_author_id_requires_an_integer_for_both_marker_formats(self):
+        value = report()
+        for marker in (weekly.issue_marker(value["week"]), "<!-- qpet-upstream-weekly:" + value["week"] + " -->"):
+            for identity in (41898282.0, "41898282", True, None):
+                with self.subTest(marker=marker, identity=identity):
+                    api = IssueApi()
+                    api.items = [{"number": 57, "body": marker,
+                                  "user": {"login": "github-actions[bot]", "id": identity, "type": "Bot"}}]
+                    original = copy.deepcopy(api.items)
+                    with self.assertRaises(weekly.EvidenceError):
+                        weekly.sync_issue(api, value, AFTER)
+                    self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+                    self.assertEqual(api.items, original)
+
     def test_disabled_policy_does_not_collect_or_overwrite_the_report(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -289,6 +303,29 @@ class IssueApi:
 
 
 class WeeklyArchiveTests(cleanup_tests.GitFixture):
+    def test_rendered_external_markdown_stays_literal_and_roundtrips_through_history(self):
+        class LinkedEvidence(EvidenceClient):
+            def get(self, repository, suffix):
+                value = super().get(repository, suffix)
+                if unquote(urlsplit(suffix).path) == "/releases":
+                    for item in value:
+                        item["body"] = ("Read [deployment docs](https://docs.astrbot.app/deploy/). "
+                                        "![image](https://images.example.invalid/pic.png) "
+                                        r"A literal slash \\[guide](https://docs.example.invalid/).")
+                return value
+        value = report(LinkedEvidence())
+        rendered = weekly.render(value)
+        weekly._history_text(rendered, value["week"])
+        outer = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": value}
+        first = workflow.publish_report(self.api, self.policy, outer)
+        second = workflow.publish_report(self.api, self.policy, {"schemaVersion": 1, "lastAttempt": {"status": "failed"}})
+        self.assertEqual(self.command("show", second + ":" + weekly.report_path(value["week"]), root=self.remote), rendered.strip())
+        self.assertEqual(self.command("show", "-s", "--format=%P", second, root=self.remote), first)
+        marker = f"<!-- qpet-upstream-weekly:v1 week={value['week']} -->\n"
+        for link in ("[active](https://outside.invalid/)", r"[active\\](https://outside.invalid/)"):
+            with self.subTest(link=link), self.assertRaises(weekly.EvidenceError):
+                weekly._history_text(marker + link, value["week"])
+
     def test_blob_api_preserves_utf8_and_all_newlines(self):
         for content in ("中文报告\n\n", "中文报告\r\n\r\n", "中文报告 without final newline"):
             with self.subTest(newlines=repr(content[-4:])):
