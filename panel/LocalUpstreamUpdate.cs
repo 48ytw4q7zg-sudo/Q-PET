@@ -14,6 +14,7 @@ internal sealed class LocalUpstreamUpdate
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly Regex JobIdPattern = new("^[a-f0-9]{32}$", RegexOptions.CultureInvariant);
     private static readonly Regex CommitPattern = new("^[a-fA-F0-9]{40}$", RegexOptions.CultureInvariant);
+    private static readonly Regex DigestPattern = new("^[a-f0-9]{64}$", RegexOptions.CultureInvariant);
     private static readonly TimeSpan JobLimit = TimeSpan.FromSeconds(7200);
     private const string ReportName = "local-upstream-update.json";
     private const string JobName = "local-upstream-update-panel.json";
@@ -56,7 +57,17 @@ internal sealed class LocalUpstreamUpdate
         ["interrupted"] = "更新进程已中断且没有完整结果；不会自动重放更新。",
         ["launch_failed"] = "无法启动本地更新进程，任务未确认执行。",
         ["state_invalid"] = "本地更新记录无法安全读取，请保留报告并修复安装。",
-        ["internal_error"] = "更新未完成，详情保留在本机任务报告中。"
+        ["internal_error"] = "更新未完成，详情保留在本机任务报告中。",
+        ["preview_required"] = "请先检查并查看不可变更新预览，再确认应用。",
+        ["preview_changed"] = "预览或其来源已经变化，请重新检查并确认新的文件清单。",
+        ["preview_expired"] = "更新预览已过期，请重新检查。",
+        ["advanced_confirmation_required"] = "高级模式需要再次确认该候选及其兼容性风险。",
+        ["ci_unverified"] = "尚未找到精确提交通过全部必需 Q-PET CI 作业与步骤的证据。",
+        ["stable_diverged"] = "稳定候选不能证明是当前安装的后续版本，已拒绝不明降级或分叉。",
+        ["source_modified"] = "当前源码含有未纳入该 Q-PET 提交的本地修改；稳定更新不会覆盖，请先保留并审查这些修改。",
+        ["preview_too_large"] = "完整文件清单超过预览上限，已停止自动应用，请单独审查该版本。",
+        ["program_invalid"] = "Q-PET 本体程序代际、来源或文件校验不匹配，已停止切换。",
+        ["external_data_unverified"] = "已配置的外置个人数据目录无法安全核对或备份，更新已停止；请保留原目录并修复其绝对路径与目录绑定。"
     };
     private readonly string anchor;
     private readonly string home;
@@ -73,8 +84,13 @@ internal sealed class LocalUpstreamUpdate
     internal sealed record WorkerIdentity(int Pid, DateTimeOffset? StartedAt, string Executable);
     private sealed record Job(string JobId, string Action, string AnchorRoot, string QpetHome,
         DateTimeOffset StartedAt, DateTimeOffset DeadlineAt, WorkerIdentity? Worker = null,
-        string Status = "queued", string ErrorCode = "");
+        string Status = "queued", string ErrorCode = "", string Channel = "stable", string PreviewId = "");
     private sealed record Installation(string ActiveRoot, string Script, string Executable);
+    internal sealed record UpdateRequest(string PreviewId, string PreviewDigest, bool ConfirmAdvanced = false);
+    internal sealed record PreviewFile(string Path, string Change);
+    internal sealed record PreviewCi(long RunId, int RunAttempt, string Url, string MainHeadCommit, bool UsingPreviousVerified);
+    internal sealed record PreviewDetails(string Id, string Digest, string Channel, string FromCommit, string CandidateCommit,
+        DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, string RiskLevel, string[] Reasons, PreviewFile[] Files, PreviewCi? Ci);
     internal sealed record Snapshot
     {
         public bool Available { get; init; }
@@ -96,6 +112,11 @@ internal sealed class LocalUpstreamUpdate
         public bool RetainedNewerData { get; init; }
         public bool AutoRolledBack { get; init; }
         public bool RecoveryRequired { get; init; }
+        public PreviewDetails? Preview { get; init; }
+        public string Channel { get; init; } = "stable";
+        public int BackupRetention { get; init; } = 3;
+        public int BackupsRetained { get; init; }
+        public bool RetentionProtected { get; init; }
         public string ReportPath => "state/" + ReportName;
     }
 
@@ -251,7 +272,7 @@ internal sealed class LocalUpstreamUpdate
         var value = Read(JobFile, 32 * 1024);
         if (value is null) return null;
         var job = value.Deserialize<Job>(Json) ?? throw new InvalidDataException("Invalid updater job.");
-        if (!JobIdPattern.IsMatch(job.JobId) || job.Action is not ("update" or "rollback") ||
+        if (!JobIdPattern.IsMatch(job.JobId) || job.Action is not ("preview" or "update" or "rollback") ||
             !SamePath(CompanionSuite.AbsoluteDirectory(job.AnchorRoot), anchor) ||
             !SamePath(CompanionSuite.AbsoluteDirectory(job.QpetHome), home) ||
             job.DeadlineAt - job.StartedAt != JobLimit || job.StartedAt > now().AddMinutes(1) ||
@@ -335,7 +356,7 @@ internal sealed class LocalUpstreamUpdate
         var fallback = new Snapshot
         {
             Available = true, Running = running, JobId = job?.JobId ?? "", Action = job?.Action ?? "",
-            StartedAt = job?.StartedAt, Status = job is null ? "idle" : running ? "running" : job.Status == "failed" ? "failed" : "interrupted",
+            StartedAt = job?.StartedAt, Channel = job?.Channel ?? "stable", Status = job is null ? "idle" : running ? "running" : job.Status == "failed" ? "failed" : "interrupted",
             Stage = running ? job?.Worker is null || starting ? "queued" : "validating" : "",
             ErrorCode = job is null || running ? "" : job.Status == "failed" ? "launch_failed" : "interrupted",
             Message = job is null ? "尚未执行本地更新。" : running ? Stages[job?.Worker is null || starting ? "queued" : "validating"] :
@@ -343,14 +364,14 @@ internal sealed class LocalUpstreamUpdate
         };
         try
         {
-            var report = Read(ReportFile);
+            var report = Read(ReportFile, 4 * 1024 * 1024);
             if (report is null) return Deadline(fallback, job);
             var id = Text(report["jobId"]);
             var action = Text(report["action"]);
             var status = Text(report["status"]);
             var stage = Text(report["stage"]);
-            if (!Schema(report) || !JobIdPattern.IsMatch(id) || action is not ("update" or "rollback") ||
-                status is not ("queued" or "running" or "conflict" or "failed" or "completed" or "rolled_back" or "no_updates") ||
+            if (!Schema(report) || !JobIdPattern.IsMatch(id) || action is not ("preview" or "update" or "rollback") ||
+                status is not ("queued" or "running" or "conflict" or "failed" or "completed" or "rolled_back" or "no_updates" or "preview_ready") ||
                 !Stages.ContainsKey(stage) || Date(report["startedAt"]) is null)
                 throw new InvalidDataException("Invalid updater report.");
             if (job is not null && id != job.JobId)
@@ -366,10 +387,12 @@ internal sealed class LocalUpstreamUpdate
             }
             if (job is not null && action != job.Action)
                 throw new InvalidDataException("Invalid updater report.");
+            var preview = ParsePreview(report["preview"]);
             if (status is "completed" or "rolled_back" && (!Flag(report["activated"]) || !Flag(report["healthVerified"])) ||
-                status == "no_updates" && !Flag(report["checkVerified"]))
+                status is "no_updates" or "preview_ready" && !Flag(report["checkVerified"]) ||
+                status == "preview_ready" && preview is null)
                 return fallback with { Status = "interrupted", Stage = "recovery", ErrorCode = "interrupted", Message = Errors["interrupted"] };
-            var terminal = status is "conflict" or "failed" or "completed" or "rolled_back" or "no_updates";
+            var terminal = status is "conflict" or "failed" or "completed" or "rolled_back" or "no_updates" or "preview_ready";
             if (report["workerPid"] is not null)
             {
                 // The PowerShell launcher may exit before its independent
@@ -384,7 +407,12 @@ internal sealed class LocalUpstreamUpdate
             {
                 "completed" => "新版本已完成激活和健康检查。",
                 "rolled_back" => "已恢复上一代运行版本并通过健康检查。",
-                "no_updates" => "已完成上游检查，当前没有需要应用的更新。",
+                "no_updates" => preview?.Ci?.UsingPreviousVerified == true
+                    ? $"当前安装已是上次通过完整 CI 的提交 {preview.CandidateCommit[..12]}；最新 main {preview.Ci.MainHeadCommit[..12]} 尚未完成验证，本次没有可应用的稳定更新。"
+                    : "已完成上游检查，当前没有需要应用的更新。",
+                "preview_ready" => preview?.Ci?.UsingPreviousVerified == true
+                    ? "当前 main 尚未满足整套 CI 要求；预览使用上次已验证的精确提交，请检查文件与风险后确认。"
+                    : "更新候选已固定，请检查文件清单与风险后确认应用。",
                 "conflict" => "本地改动与更新源码存在冲突，已停止自动更新并保留冲突报告。",
                 "failed" => Errors[errorCode],
                 _ => Stages[stage]
@@ -402,7 +430,11 @@ internal sealed class LocalUpstreamUpdate
                 DataPolicy = Text(report["dataPolicy"]) is "preserve-current-data" or "previous-generation-snapshot" ? Text(report["dataPolicy"]) : "",
                 RetainedNewerData = Flag(report["retainedNewerData"]),
                 AutoRolledBack = Flag(report["autoRolledBack"]),
-                RecoveryRequired = Flag(report["recoveryRequired"])
+                RecoveryRequired = Flag(report["recoveryRequired"]), Preview = preview,
+                Channel = Text(report["channel"]) is "advanced" ? "advanced" : "stable",
+                BackupRetention = PositiveInt(report["backupRetention"], 3),
+                BackupsRetained = PositiveInt(report["backupsRetained"], 0),
+                RetentionProtected = Flag(report["retentionProtected"])
             };
             if (!terminal && !snapshot.Running)
                 return snapshot with { Status = "interrupted", Stage = "recovery", ErrorCode = "interrupted", Message = Errors["interrupted"] };
@@ -425,19 +457,77 @@ internal sealed class LocalUpstreamUpdate
         (new[] { "vendor/", "panel/", "tools/", "integrations/", "deploy/", "contracts/", "third_party/" }.Any(prefix => path.StartsWith(prefix, StringComparison.Ordinal)) ||
             path is "README.md" or "COOPERATION.md" or "CAPABILITIES.md" or "SHA256SUMS.txt");
 
+    private static int PositiveInt(JsonNode? value, int fallback) =>
+        value is JsonValue number && number.TryGetValue<int>(out var parsed) && parsed is >= 0 and <= 100_000 ? parsed : fallback;
+
+    private static bool SafeSourcePath(string path) => path.Length is > 0 and <= 512 && !Path.IsPathFullyQualified(path) &&
+        !path.Any(c => char.IsControl(c) || c is '\\' or ':') &&
+        path.Split('/').All(part => part is not ("" or "." or ".." or ".git" or ".runtime"));
+
+    private static PreviewDetails? ParsePreview(JsonNode? node)
+    {
+        if (node is null) return null;
+        if (node is not JsonObject value || !JobIdPattern.IsMatch(Text(value["id"])) ||
+            !DigestPattern.IsMatch(Text(value["digest"])) || Text(value["channel"]) is not ("stable" or "advanced") ||
+            Commit(value["fromCommit"]).Length == 0 || Commit(value["candidateCommit"]).Length == 0 ||
+            Date(value["createdAt"]) is not { } created || Date(value["expiresAt"]) is not { } expires ||
+            expires - created != TimeSpan.FromHours(24) || Text(value["riskLevel"]) is not ("low" or "medium" or "high") ||
+            value["files"] is not JsonArray { Count: <= 10_000 } files || value["reasons"] is not JsonArray { Count: <= 3 } reasons)
+            throw new InvalidDataException("Invalid update preview.");
+        var allowedReasons = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "直接上游候选尚未通过 Q-PET 云端整套 CI，必须本机构建和契约测试通过后切换。",
+            "变更包含许可证或第三方声明，需要核对相应授权边界。",
+            "变更涉及 Q-PET 本体、安装或运行接口，将构建独立程序代际并验证重启。"
+        };
+        var selectedReasons = reasons.Select(Text).ToArray();
+        if (selectedReasons.Any(reason => !allowedReasons.Contains(reason))) throw new InvalidDataException("Invalid preview reasons.");
+        var selectedFiles = new List<PreviewFile>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in files)
+        {
+            if (item is not JsonObject file || !SafeSourcePath(Text(file["path"])) ||
+                Text(file["change"]) is not ("added" or "modified" or "deleted") || !names.Add(Text(file["path"])))
+                throw new InvalidDataException("Invalid preview file list.");
+            selectedFiles.Add(new(Text(file["path"]), Text(file["change"])));
+        }
+        PreviewCi? ci = null;
+        if (Text(value["channel"]) == "stable")
+        {
+            var attempt = PositiveInt(value["ci"]?["runAttempt"], 0);
+            if (value["ci"] is not JsonObject evidence || evidence["runId"] is not JsonValue runNumber ||
+                !runNumber.TryGetValue<long>(out var run) || run <= 0 || attempt <= 0 ||
+                Text(evidence["url"]) != $"https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/{run}" ||
+                Commit(evidence["mainHeadCommit"]).Length == 0)
+                throw new InvalidDataException("Invalid preview CI evidence.");
+            ci = new(run, attempt, Text(evidence["url"]), Commit(evidence["mainHeadCommit"]), Flag(evidence["usingPreviousVerified"]));
+        }
+        else if (value["ci"] is not null) throw new InvalidDataException("Advanced preview cannot claim stable CI.");
+        return new(Text(value["id"]), Text(value["digest"]), Text(value["channel"]), Commit(value["fromCommit"]),
+            Commit(value["candidateCommit"]), created, expires, Text(value["riskLevel"]), selectedReasons, selectedFiles.ToArray(), ci);
+    }
+
     internal void AssertIdle()
     {
         if (Get().Running) throw new SuiteOperationException(Errors["update_busy"]);
     }
 
-    internal Task<Snapshot> StartAsync(CancellationToken ct) => BeginAsync("update", ct);
+    internal Task<Snapshot> StartAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        throw new SuiteOperationException(Errors["preview_required"]);
+    }
+    internal Task<Snapshot> StartAsync(UpdateRequest request, CancellationToken ct) => BeginAsync("update", ct, request: request);
+    internal Task<Snapshot> PreviewAsync(string channel, CancellationToken ct) => BeginAsync("preview", ct, channel);
     internal Task<Snapshot> RollbackAsync(CancellationToken ct) => BeginAsync("rollback", ct);
 
-    private async Task<Snapshot> BeginAsync(string action, CancellationToken ct)
+    private async Task<Snapshot> BeginAsync(string action, CancellationToken ct, string? channel = null, UpdateRequest? request = null)
     {
         await starts.WaitAsync(ct);
         try
         {
+            if (action == "preview" && channel is not ("stable" or "advanced"))
+                throw new SuiteOperationException(Errors["preview_required"]);
             var current = Get();
             if (!current.Available) throw new SuiteOperationException(current.Message);
             if (current.Running)
@@ -445,6 +535,21 @@ internal sealed class LocalUpstreamUpdate
             if (current.ErrorCode == "state_invalid") throw new SuiteOperationException(current.Message);
             if (action == "rollback" && !current.RollbackAvailable)
                 throw new SuiteOperationException("当前没有经过确认的可回滚版本。");
+            PreviewDetails? selected = null;
+            if (action == "update")
+            {
+                if (request is null || !JobIdPattern.IsMatch(request.PreviewId ?? "") || !DigestPattern.IsMatch(request.PreviewDigest ?? ""))
+                    throw new SuiteOperationException(Errors["preview_required"]);
+                try { selected = ParsePreview(Read(Path.Combine(StateDirectory, "local-upstream-preview.json"), 3 * 1024 * 1024)?["preview"]); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+                { throw new SuiteOperationException(Errors["preview_changed"]); }
+                if (selected is null || selected.Id != request.PreviewId || selected.Digest != request.PreviewDigest)
+                    throw new SuiteOperationException(Errors["preview_changed"]);
+                if (now() >= selected.ExpiresAt || selected.CreatedAt > now().AddMinutes(1))
+                    throw new SuiteOperationException(Errors["preview_expired"]);
+                if (selected.Channel == "advanced" && !request.ConfirmAdvanced)
+                    throw new SuiteOperationException(Errors["advanced_confirmation_required"]);
+            }
             var installation = Binding();
             var lockPath = Path.Combine(StateDirectory, "local-upstream-update-panel.lock");
             NoLinks(lockPath);
@@ -463,7 +568,8 @@ internal sealed class LocalUpstreamUpdate
                     return current.Action == action ? current : throw new SuiteOperationException(Errors["update_busy"]);
                 ct.ThrowIfCancellationRequested();
                 var at = now();
-                var job = new Job(Guid.NewGuid().ToString("N"), action, anchor, home, at, at + JobLimit);
+                var job = new Job(Guid.NewGuid().ToString("N"), action, anchor, home, at, at + JobLimit,
+                    Channel: selected?.Channel ?? channel ?? "stable", PreviewId: selected?.Id ?? "");
                 Save(job);
                 // Once accepted, browser cancellation or panel shutdown must not
                 // terminate a transaction that may be switching its own build.
@@ -478,6 +584,12 @@ internal sealed class LocalUpstreamUpdate
                     foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                         installation.Script, "-Root", anchor, "-QPetHome", home, "-JobId", job.JobId }) start.ArgumentList.Add(arg);
                     if (action == "rollback") start.ArgumentList.Add("-Rollback");
+                    if (action == "preview") { start.ArgumentList.Add("-PreviewChannel"); start.ArgumentList.Add(channel!); }
+                    if (action == "update")
+                    {
+                        foreach (var argument in new[] { "-PreviewId", selected!.Id, "-PreviewDigest", selected.Digest }) start.ArgumentList.Add(argument);
+                        if (request!.ConfirmAdvanced) start.ArgumentList.Add("-ConfirmAdvanced");
+                    }
                     accepted = await launch(start);
                     if (accepted.Pid <= 0) throw new InvalidOperationException("Worker did not return a process identity.");
                 }

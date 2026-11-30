@@ -26,6 +26,7 @@ internal static class Program
     {
         try
         {
+            if (await ProgramGeneration.ForwardAsync(args) is int forwarded) return forwarded;
             if (args is ["--serve"]) { await ServeAsync(); return 0; }
             if (args is ["--url"]) { Console.WriteLine(await OpenAsync()); return 0; }
             if (args is ["--activate-build"]) { Console.WriteLine(await ActivateBuildAsync()); return 0; }
@@ -152,7 +153,7 @@ internal static class Program
         var models = new ModelLibrary(DataDirectory, AppDirectory); models.Refresh();
         var sessions = Environment.GetEnvironmentVariable("Q_PET_SESSIONS_DIR") ?? Path.Combine(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"), "sessions");
         await using var service = new PanelService(DataDirectory, sessions, models);
-        using var suite = new CompanionSuite(DataDirectory);
+        using var suite = new CompanionSuite(DataDirectory, AppPaths.Home);
         CooperationHost? bridgeHost=null;
         string? bridgeError=null;
         var bridgeRetry=DateTimeOffset.MinValue;
@@ -234,15 +235,34 @@ internal static class Program
             return Results.Json(suite.AcknowledgeReview(reportId), Json);
         });
         app.MapGet("/api/suite/upstreams/update", () => Results.Json(suite.UpdateState(), Json));
+        app.MapPost("/api/suite/upstreams/preview", async (HttpRequest request, CancellationToken ct) =>
+        {
+            using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+            var value = body.RootElement;
+            if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 1 ||
+                !value.TryGetProperty("channel", out var channel) || channel.ValueKind != JsonValueKind.String ||
+                channel.GetString() is not ("stable" or "advanced"))
+                throw new ArgumentException("请选择稳定或高级模式，再生成更新预览。");
+            return Results.Json(await suite.PreviewUpdateAsync(channel.GetString()!, ct), Json);
+        });
         app.MapPost("/api/suite/upstreams/update", async (HttpRequest request, CancellationToken ct) =>
         {
-            await RequireEmptyMaintenanceRequest(request, ct);
-            return Results.Json(await suite.StartUpdateAsync(false, ct), Json);
+            using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+            var value = body.RootElement;
+            if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 3 ||
+                !value.TryGetProperty("previewId", out var id) || id.ValueKind != JsonValueKind.String ||
+                !value.TryGetProperty("previewDigest", out var digest) || digest.ValueKind != JsonValueKind.String ||
+                !value.TryGetProperty("confirmAdvanced", out var confirm) || confirm.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                id.GetString() is not { Length: 32 } previewId || digest.GetString() is not { Length: 64 } previewDigest ||
+                !previewId.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ||
+                !previewDigest.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+                throw new ArgumentException("请先查看更新预览，再确认这一版本；此接口不接受自定义源码或命令。");
+            return Results.Json(await suite.StartUpdateAsync(new(previewId, previewDigest, confirm.GetBoolean()), ct), Json);
         });
         app.MapPost("/api/suite/upstreams/rollback", async (HttpRequest request, CancellationToken ct) =>
         {
             await RequireEmptyMaintenanceRequest(request, ct);
-            return Results.Json(await suite.StartUpdateAsync(true, ct), Json);
+            return Results.Json(await suite.RollbackUpdateAsync(ct), Json);
         });
         app.MapGet("/api/cooperation",()=>Results.Json(new{
             runtime=service.Social.Cooperation.Snapshot,tasks=service.Social.Cooperation.RecentTasks,

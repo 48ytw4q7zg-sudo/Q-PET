@@ -16,6 +16,7 @@ from astrbot.core.astr_agent_context import AstrAgentContext
 import aiohttp
 
 from .delayed_delivery import DeliveryOutbox, normalize_chain, trusted_session
+from .native_events import NativeEventPoller
 from .safe_http import PublicReadError, read_public_document
 
 PET_ACTIONS = ["doze", "stretch", "coffee", "inspect", "snack", "blush", "cube", "surprise"]
@@ -44,6 +45,19 @@ def _connection() -> tuple[str, str, str]:
     if coop.get("dialogueAgent", "maibot") != "astrbot" and coop.get("toolAgent", "astrbot") != "astrbot":
         raise ValueError("AstrBot is not selected for Q-PET cooperation.")
     return f"http://127.0.0.1:{port}", token, key_id
+
+
+def _native_connection() -> tuple[str, str] | None:
+    config = _configuration()
+    cooperation = config.get("cooperation", {})
+    qq = config.get("qq", {})
+    if (cooperation.get("enabled") is not True or cooperation.get("astrbotNativeEvents") is not True
+            or qq.get("enabled") is not True):
+        return None
+    token, port = cooperation.get("bridgeToken"), config.get("ports", {}).get("qpetBridge")
+    if not isinstance(token, str) or len(token) < 32 or type(port) is not int or not 1 <= port <= 65535:
+        return None
+    return f"http://127.0.0.1:{port}", token
 
 
 class _QPetTool(FunctionTool[AstrAgentContext]):
@@ -126,6 +140,7 @@ class QPetToolsPlugin(Star):
             _QPetUrlTool(),
         )
         self._observer_task: asyncio.Task | None = None
+        self._native_task: asyncio.Task | None = None
         self._unregister: Any = None
         self._owner = ""
         self._outbox: DeliveryOutbox | None = None
@@ -139,6 +154,8 @@ class QPetToolsPlugin(Star):
         await self._outbox.start()
         await self._refresh_registration()
         self._observer_task = asyncio.create_task(self._watch_registration(), name="qpet-astrbot-session-observer")
+        self._native_task = asyncio.create_task(NativeEventPoller(self.context.get_event_queue(), _native_connection).run(),
+                                                name="qpet-astrbot-native-qq")
 
     async def _refresh_registration(self) -> None:
         from astrbot.core.platform.sources.webchat.webchat_adapter import register_session_delivery_observer
@@ -179,6 +196,10 @@ class QPetToolsPlugin(Star):
         await self._outbox.enqueue(session_id, key_id, delivery_id, segments)
 
     async def terminate(self) -> None:
+        if self._native_task:
+            self._native_task.cancel()
+            await asyncio.gather(self._native_task, return_exceptions=True)
+            self._native_task = None
         if self._unregister:
             self._unregister()
             self._unregister = None

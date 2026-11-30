@@ -19,7 +19,7 @@ if(Test-Path -LiteralPath $runningStamp){
         $candidate=Get-Process -Id $desktopPid -ErrorAction Stop
         $owned=Join-Path $desk 'node_modules\electron\dist\electron.exe'
         if($candidate.Path -ieq $owned){
-            foreach($part in @('main.cjs','preload.cjs','window-geometry.cjs')){
+            foreach($part in @('main.cjs','program-generation.cjs','preload.cjs','window-geometry.cjs')){
                 $old=Join-Path $desk $part;$new=Join-Path (Join-Path $repo 'desktop') $part
                 if(!(Test-Path -LiteralPath $old) -or (Get-FileHash -LiteralPath $old).Hash -ne (Get-FileHash -LiteralPath $new).Hash){$restartDesktop=$candidate;break}
             }

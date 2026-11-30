@@ -14,6 +14,9 @@ import shutil
 import sys
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from source_redactions import RECORD as REDACTION_RECORD, verify_repository as verify_source_redactions
+
 SOURCES = {
     "llbot": "llbot-core", "ntqq": "llbot-ntqq", "onebot11": "llbot-onebot11",
     "astrbot": "astrbot", "maibot": "maibot", "maiOneBot": "maibot-onebot",
@@ -58,6 +61,7 @@ def fingerprint(root: Path) -> dict:
 
 
 def plan(repo: Path) -> dict:
+    verify_source_redactions(repo)
     lock = json.loads((repo / "deploy/components.lock.json").read_text("utf-8-sig"))
     sources = {}
     for component, directory in SOURCES.items():
@@ -70,13 +74,14 @@ def plan(repo: Path) -> dict:
     build_inputs = {"sources": sources, "bootstrap": lock["bootstrap"],
                     "componentLock": hashlib.sha256((repo / "deploy/components.lock.json").read_bytes()).hexdigest()}
     for name in ["tools/Build-QPetSources.ps1", "tools/suite/QPetSourceBuild.psm1", "tools/suite/source_build.py",
-                 "tools/suite/check_llbot_modules.mjs"]:
+                 "tools/suite/check_llbot_modules.mjs", "tools/source_redactions.py", REDACTION_RECORD]:
         build_inputs[name] = hashlib.sha256((repo / name).read_bytes()).hexdigest()
     build_id = hashlib.sha256(json.dumps(build_inputs, sort_keys=True).encode()).hexdigest()
     return {"schemaVersion": 1, "sourceMode": "Vendor", "buildId": build_id, "sources": sources}
 
 
 def stage(repo: Path, destination: Path) -> None:
+    verify_source_redactions(repo)
     if destination.exists():
         raise ValueError("Refusing to overwrite an existing source staging directory")
     for directory in SOURCES.values():

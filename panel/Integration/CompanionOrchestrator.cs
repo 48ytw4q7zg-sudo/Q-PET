@@ -20,8 +20,10 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
     private sealed record ToolRecord(string Fingerprint, AstrBotToolResult? Result, DateTimeOffset At);
     private readonly Func<CooperationOptions> options;
     private readonly Func<CooperationScope, JsonArray, CancellationToken, Task<OutboxResult>> send;
+    private readonly Func<CooperationScope, JsonArray, CancellationToken, Func<bool>, Task<OutboxResult>>? guardedSend;
     private readonly Func<CooperationScope, object>? petState;
     private readonly Func<CooperationScope, string, bool>? petAction;
+    internal AstrBotNativeEvents NativeEvents { get; }
     private readonly ScopeRegistry scopes;
     private readonly QqOutbox outbox;
     private readonly HttpClient http;
@@ -63,11 +65,14 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
 
     internal CompanionOrchestrator(string stateDirectory, Func<CooperationOptions> options,
         Func<CooperationScope, JsonArray, CancellationToken, Task<OutboxResult>> send,
-        Func<CooperationScope, object>? petState = null, Func<CooperationScope, string, bool>? petAction = null)
+        Func<CooperationScope, object>? petState = null, Func<CooperationScope, string, bool>? petAction = null,
+        Func<CooperationScope, JsonArray, CancellationToken, Func<bool>, Task<OutboxResult>>? guardedSend = null)
     {
         Directory.CreateDirectory(stateDirectory);
         this.options = options;
+        NativeEvents = new(options);
         this.send = send;
+        this.guardedSend = guardedSend;
         this.petState = petState;
         this.petAction = petAction;
         scopes = new(stateDirectory);
@@ -215,7 +220,19 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
         return await DeliverAsync("mai-" + Required(body, "deliveryId", 128), scope, segments, cancellationToken);
     }
 
-    private async Task<OutboxResult> DeliverAsync(string id, CooperationScope scope, JsonArray segments, CancellationToken cancellationToken)
+    internal async Task<OutboxResult> ReplyToNativeEventAsync(string id, string text, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length > 2000 || text.Contains("[CQ:", StringComparison.OrdinalIgnoreCase) ||
+            text.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t')) ||
+            NativeEvents.ReplyScope(id) is not { } lease)
+            return new("failed", Error: "无效、过期或未授权的原生 QQ 回复。");
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, lease.Connection);
+        var segments = new JsonArray(new JsonObject { ["type"] = "text", ["data"] = new JsonObject { ["text"] = text } });
+        return await DeliverAsync("astr-native-" + id, lease.Scope, segments, lifetime.Token,
+            () => NativeEvents.ReplyScope(id) is not null);
+    }
+
+    private async Task<OutboxResult> DeliverAsync(string id, CooperationScope scope, JsonArray segments, CancellationToken cancellationToken, Func<bool>? stillAuthorized = null)
     {
         RequireAllowed(scope);
         if (!QqBridge.ValidSegments(segments, allowFiles: true))
@@ -268,13 +285,15 @@ internal sealed class CompanionOrchestrator : IDisposable, IAsyncDisposable
                     current = options();
                     // Recheck the complete batch's speech permission, including
                     // a revocation while an earlier file awaited its receipt.
-                    if (!current.Allows(scope) || !current.TtsEnabled && hasRecord || ct.IsCancellationRequested)
+                    if (!current.Allows(scope) || !current.TtsEnabled && hasRecord || ct.IsCancellationRequested || stillAuthorized?.Invoke() == false)
                     {
                         receipts.Add(new(action, "failed", Name: name));
                         return Progress(completed > 0 ? "uncertain" : "failed",
                             $"已确认 {completed}/{parts.Count} 个动作；其余未发送，授权已改变或发送已取消。不会自动重发。");
                     }
-                    var receipt = await send(scope, part, ct);
+                    var receipt = stillAuthorized is not null && guardedSend is not null
+                        ? await guardedSend(scope, part, ct, stillAuthorized)
+                        : await send(scope, part, ct);
                     var confirmed = receipt.Status == "sent" && ConfirmedDelivery(scope, part, receipt);
                     if (receipt.Receipts is { Count: > 0 }) receipts.AddRange(receipt.Receipts);
                     else if (confirmed)

@@ -18,6 +18,9 @@ from tools.upstream import workflow
 
 class GitFixture(unittest.TestCase):
     def setUp(self):
+        event_environment = patch.dict(os.environ, {"GITHUB_ACTIONS": "false", "GITHUB_EVENT_NAME": ""})
+        event_environment.start()
+        self.addCleanup(event_environment.stop)
         self.temporary = tempfile.TemporaryDirectory(prefix="qpet-cleanup-test-")
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
@@ -128,7 +131,7 @@ class GitFixture(unittest.TestCase):
             return self.prs + ([{"head": {"ref": "merged"}, "base": {"ref": "main"}}]
                                if self.late_pr and self.pr_reads > 1 else [])
         if method == "GET" and parsed.path.startswith("/git/ref/"):
-            name = "refs/" + parsed.path[len("/git/ref/"):]
+            name = "refs/" + unquote(parsed.path[len("/git/ref/"):])
             if name == "refs/heads/main":
                 self.main_reads += 1
                 if self.advance_main and self.main_reads > 1:
@@ -138,6 +141,14 @@ class GitFixture(unittest.TestCase):
             sha = parsed.path.removeprefix("/git/commits/")
             return {"sha": sha, "tree": {"sha": self.command("rev-parse", sha + "^{tree}", root=self.remote)},
                     "parents": [{"sha": parent} for parent in self.command("show", "-s", "--format=%P", sha, root=self.remote).split()]}
+        if method == "GET" and parsed.path.startswith("/git/trees/"):
+            sha = parsed.path.removeprefix("/git/trees/")
+            entries = []
+            for line in self.command("ls-tree", sha, root=self.remote).splitlines():
+                details, name = line.split("\t", 1)
+                mode, kind, blob = details.split()
+                entries.append({"path": name, "mode": mode, "type": kind, "sha": blob})
+            return {"sha": sha, "truncated": False, "tree": entries}
         if method == "GET" and parsed.path == "/contents/" + workflow.STATUS_PATH:
             ref = query["ref"][0]
             result = self.command("show", ref + ":" + workflow.STATUS_PATH, root=self.remote, check=False)
@@ -147,7 +158,9 @@ class GitFixture(unittest.TestCase):
                 raise workflow.WorkflowError("GitHub API returned HTTP 404 for report content.")
             return {"encoding": "base64", "content": base64.b64encode(result.stdout.encode()).decode()}
         if method == "POST" and path == "/git/blobs":
-            return {"sha": self.command("hash-object", "-w", "--stdin", data=body["content"], root=self.remote)}
+            value = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.remote,
+                                   input=body["content"].encode("utf-8"), stdout=subprocess.PIPE, check=True)
+            return {"sha": value.stdout.decode("ascii").strip()}
         if method == "POST" and path == "/git/trees":
             return {"sha": self.create_tree(body["tree"], body.get("base_tree"))}
         if method == "POST" and path == "/git/commits":
@@ -187,6 +200,20 @@ class GitFixture(unittest.TestCase):
         with patch.object(cleanup, "git", side_effect=isolated_git):
             return cleanup.cleanup(self.repo, self.api, self.policy, **kwargs)
 
+    def confirmation(self, names=("merged",), *, main=None, heads=None):
+        heads = heads or {}
+        return {"schemaVersion": 1, "repository": self.repository, "defaultBranch": "main",
+                "mainCommit": main or self.main, "archiveDate": "2026-11-30", "branches": [
+                    {"name": name, "sha": heads.get(name, self.branch(name)["commit"]["sha"]),
+                     "archiveTag": "archive/2026-11-30/" + name} for name in names]}
+
+    def confirmed_cleanup(self, *, plan=None, seed_archives=True, **kwargs):
+        plan = plan or self.confirmation()
+        if seed_archives:
+            for item in plan["branches"]:
+                self.command("update-ref", "refs/tags/" + item["archiveTag"], item["sha"], "0" * 40, root=self.remote)
+        return self.run_cleanup(confirmation=plan, confirmation_sha256=cleanup.plan_digest(plan), **kwargs)
+
     def create_legacy(self, extra_source=False):
         self.command("checkout", "-b", workflow.LEGACY_STATUS_BRANCH, "main")
         path = self.repo / workflow.STATUS_PATH
@@ -205,16 +232,176 @@ class GitFixture(unittest.TestCase):
 
 
 class BranchCleanupTests(GitFixture):
-    def test_repository_policy_does_not_delete_merged_branches_without_user_confirmation(self):
-        # The repository policy is part of the safety boundary: automatic events
-        # pass apply=True, but the current user requires archive + confirmation.
+    def test_repository_policy_never_writes_remote_refs_on_automatic_events(self):
+        # Retain PR #13's real-policy safety regression while enforcing #14's
+        # explicit confirmation protocol even when maintenance is enabled.
         policy_path = Path(__file__).resolve().parents[3] / "deploy/upstream-policy.json"
         self.policy = json.loads(policy_path.read_text(encoding="utf-8"))
-        result = self.run_cleanup(apply=True)
-        self.assertEqual(result["status"], "disabled")
+        plan = self.confirmation()
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_run"}):
+            for mode in ("apply", "archive"):
+                with self.subTest(mode=mode), self.assertRaisesRegex(workflow.WorkflowError, "Automatic events"):
+                    self.run_cleanup(**{mode: True}, confirmation=plan,
+                                     confirmation_sha256=cleanup.plan_digest(plan))
         self.assertEqual(self.branch("merged")["commit"]["sha"], self.merged)
-        self.assertFalse(self.calls, "Disabled cleanup must not make remote API requests")
-        self.assertFalse(self.pushes, "Disabled cleanup must not write remote refs")
+        self.assertFalse(self.calls, "Automatic cleanup must not make remote write/API requests")
+        self.assertFalse(self.pushes, "Automatic cleanup must not write remote refs")
+
+    def test_apply_without_reviewed_plan_must_not_delete_any_branch(self):
+        with self.assertRaisesRegex(workflow.WorkflowError, "confirmation"):
+            self.run_cleanup(apply=True)
+        self.assertIsNotNone(self.branch("merged"))
+        self.assertFalse(self.pushes)
+
+    def test_automatic_events_cannot_archive_or_delete_even_with_a_valid_confirmation(self):
+        plan = self.confirmation()
+        for event in ("push", "pull_request_target", "workflow_run", "schedule", ""):
+            for mode in ("apply", "archive"):
+                with self.subTest(event=event, mode=mode), patch.dict(os.environ, {
+                    "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": event
+                }), self.assertRaisesRegex(workflow.WorkflowError, "Automatic events"):
+                    self.run_cleanup(**{mode: True}, confirmation=plan, confirmation_sha256=cleanup.plan_digest(plan))
+        self.assertIsNotNone(self.branch("merged"))
+        self.assertFalse(self.pushes)
+        self.assertFalse(self.calls)
+
+    def test_read_only_plan_contains_exact_heads_archive_tags_and_stable_digest(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "push"}):
+            report = self.run_cleanup()
+        plan = report["confirmationPlan"]
+        self.assertEqual(plan["mainCommit"], self.main)
+        self.assertEqual(plan["branches"], [{"name": "merged", "sha": self.merged,
+            "archiveTag": "archive/" + plan["archiveDate"] + "/merged"}])
+        self.assertEqual(report["confirmationSha256"], cleanup.plan_digest(plan))
+        self.assertTrue(all(method == "GET" for method, _, _ in self.calls))
+        self.assertFalse(self.pushes)
+
+    def test_changed_confirmation_hash_is_rejected_before_any_remote_operation(self):
+        plan = self.confirmation()
+        digest = cleanup.plan_digest(plan)
+        plan["branches"][0]["sha"] = self.base
+        with self.assertRaisesRegex(workflow.WorkflowError, "SHA-256"):
+            self.run_cleanup(apply=True, confirmation=plan, confirmation_sha256=digest)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.pushes)
+
+    def test_apply_requires_preexisting_archives_for_the_whole_batch(self):
+        self.command("update-ref", "refs/heads/second", self.base, root=self.remote)
+        plan = self.confirmation(("merged", "second"))
+        item = plan["branches"][0]
+        self.command("update-ref", "refs/tags/" + item["archiveTag"], item["sha"], root=self.remote)
+        with self.assertRaisesRegex(workflow.WorkflowError, "first have its exact archive tag"):
+            self.confirmed_cleanup(apply=True, plan=plan, seed_archives=False)
+        self.assertIsNotNone(self.branch("merged"))
+        self.assertIsNotNone(self.branch("second"))
+        self.assertFalse(self.pushes)
+        self.assertTrue(all(method == "GET" for method, _, _ in self.calls))
+
+    def test_mismatched_existing_archive_is_never_overwritten(self):
+        plan = self.confirmation()
+        tag = "refs/tags/" + plan["branches"][0]["archiveTag"]
+        self.command("update-ref", tag, self.base, root=self.remote)
+        for mode in ("archive", "apply"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(workflow.WorkflowError, "differs"):
+                self.confirmed_cleanup(**{mode: True}, plan=plan, seed_archives=False)
+        self.assertEqual(self.reference(tag)["object"]["sha"], self.base)
+        self.assertIsNotNone(self.branch("merged"))
+        self.assertFalse(self.pushes)
+        self.assertTrue(all(method == "GET" for method, _, _ in self.calls))
+
+    def test_archive_creation_requires_readback_and_never_deletes(self):
+        request = self.request
+        def silently_not_created(method, path, body=None, **kwargs):
+            if method == "POST" and path == "/git/refs":
+                return {"ref": body["ref"], "object": {"sha": body["sha"], "type": "commit"}}
+            return request(method, path, body, **kwargs)
+        with patch.object(self, "request", side_effect=silently_not_created), self.assertRaisesRegex(workflow.WorkflowError, "read back"):
+            self.confirmed_cleanup(archive=True, seed_archives=False)
+        self.assertIsNotNone(self.branch("merged"))
+        self.assertFalse(self.pushes)
+
+    def test_concurrent_tag_creation_is_rejected_without_overwriting(self):
+        plan = self.confirmation()
+        tag = "refs/tags/" + plan["branches"][0]["archiveTag"]
+        self.before_notes_create = lambda body: self.command("update-ref", tag, self.base, root=self.remote)
+        with self.assertRaises(workflow.WorkflowError):
+            self.confirmed_cleanup(archive=True, plan=plan, seed_archives=False)
+        self.assertEqual(self.reference(tag)["object"]["sha"], self.base)
+        self.assertFalse(self.pushes)
+
+    def test_invalid_confirmation_cannot_select_main_release_tags_or_duplicate_branches(self):
+        changes = (
+            lambda plan: plan["branches"][0].update(name="main", archiveTag="archive/2026-11-30/main"),
+            lambda plan: plan["branches"][0].update(archiveTag="q-pet-suite-2026.11.30-release"),
+            lambda plan: plan["branches"].append(copy.deepcopy(plan["branches"][0])),
+            lambda plan: plan.update(archiveDate="2026-99-99"),
+            lambda plan: plan.update(repository="another/project"),
+        )
+        for change in changes:
+            plan = self.confirmation()
+            change(plan)
+            with self.subTest(plan=plan), self.assertRaises(workflow.WorkflowError):
+                self.confirmed_cleanup(apply=True, plan=plan, seed_archives=False)
+        self.assertFalse(self.pushes)
+        self.assertFalse(self.calls)
+
+    def test_confirmation_file_rejects_duplicate_keys_and_unbounded_input(self):
+        path = self.directory / "confirmation.json"
+        path.write_text('{"mainCommit":"one","mainCommit":"two"}')
+        with self.assertRaisesRegex(workflow.WorkflowError, "duplicate JSON keys"):
+            cleanup.read_plan(path)
+        path.write_bytes(b" " * (cleanup.MAX_PLAN_BYTES + 1))
+        with self.assertRaisesRegex(workflow.WorkflowError, "size limit"):
+            cleanup.read_plan(path)
+
+    def test_blocked_batch_never_deletes_an_earlier_eligible_branch(self):
+        plan = self.confirmation(("merged", "unmerged"))
+        result = self.confirmed_cleanup(apply=True, plan=plan, seed_archives=False)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["branches"][1]["status"], "kept_unmerged")
+        self.assertIsNotNone(self.branch("merged"))
+        self.assertFalse(self.pushes)
+
+    def test_matching_existing_archive_is_read_without_recreation(self):
+        plan = self.confirmation()
+        result = self.confirmed_cleanup(archive=True, plan=plan)
+        self.assertEqual(result["branches"][0]["status"], "archived")
+        self.assertTrue(all(method == "GET" for method, _, _ in self.calls))
+        self.assertFalse(self.pushes)
+
+    def test_archive_changed_after_preflight_stops_deletion(self):
+        plan = self.confirmation()
+        request = self.request
+        archive_reads = 0
+        def replace_archive(method, path, body=None, **kwargs):
+            nonlocal archive_reads
+            if method == "GET" and path.startswith("/git/ref/tags/"):
+                archive_reads += 1
+                if archive_reads == 2:
+                    self.command("update-ref", "refs/tags/" + plan["branches"][0]["archiveTag"], self.base, root=self.remote)
+            return request(method, path, body, **kwargs)
+        with patch.object(self, "request", side_effect=replace_archive), self.assertRaisesRegex(workflow.WorkflowError, "differs"):
+            self.confirmed_cleanup(apply=True, plan=plan)
+        self.assertIsNotNone(self.branch("merged"))
+        self.assertFalse(self.pushes)
+
+    def test_failed_lease_stops_remaining_batch_and_preserves_archive(self):
+        self.command("update-ref", "refs/heads/second", self.base, root=self.remote)
+        plan = self.confirmation(("merged", "second"))
+        self.advance_at_push = ("merged", self.unmerged)
+        result = self.confirmed_cleanup(apply=True, plan=plan)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["branches"][0]["status"], "kept_head_changed")
+        self.assertEqual(self.branch("second")["commit"]["sha"], self.base)
+        self.assertEqual(self.reference("refs/tags/" + plan["branches"][0]["archiveTag"])["object"]["sha"], self.merged)
+        self.assertEqual(len(self.pushes), 1)
+
+    def test_cli_apply_without_confirmation_exits_nonzero_without_api_calls(self):
+        with patch.object(cleanup, "policy_at", return_value=self.policy), patch.object(cleanup, "GitHub", return_value=self.api), \
+                patch("sys.argv", ["cleanup_branches.py", "--repo", str(self.repo), "--apply"]):
+            self.assertEqual(cleanup.main(), 1)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.pushes)
 
     def test_dry_run_and_apply_keep_main_unmerged_protected_and_open_pr_branches(self):
         plan = self.run_cleanup()
@@ -222,7 +409,12 @@ class BranchCleanupTests(GitFixture):
                          {"main": "kept_main", "merged": "eligible", "open-pr": "kept_open_pr",
                           "protected": "kept_protected", "unmerged": "kept_unmerged"})
         self.assertFalse(self.pushes)
-        result = self.run_cleanup(apply=True)
+        confirmation = plan["confirmationPlan"]
+        archived = self.confirmed_cleanup(plan=confirmation, archive=True, seed_archives=False)
+        self.assertEqual(archived["branches"][0]["status"], "archived")
+        item = confirmation["branches"][0]
+        self.assertEqual(self.reference("refs/tags/" + item["archiveTag"])["object"]["sha"], self.merged)
+        result = self.confirmed_cleanup(plan=confirmation, apply=True, seed_archives=False)
         self.assertEqual({row["name"]: row["status"] for row in result["branches"]}["merged"], "deleted")
         self.assertIsNone(self.branch("merged"))
         self.assertEqual(self.branch("main")["commit"]["sha"], self.main)
@@ -232,7 +424,7 @@ class BranchCleanupTests(GitFixture):
 
     def test_concurrent_push_is_preserved_by_a_real_git_deletion_lease(self):
         self.advance_at_push = ("merged", self.unmerged)
-        result = self.run_cleanup(apply=True)
+        result = self.confirmed_cleanup(apply=True)
         self.assertEqual({row["name"]: row["status"] for row in result["branches"]}["merged"], "kept_head_changed")
         self.assertEqual(self.branch("merged")["commit"]["sha"], self.unmerged)
         self.assertEqual(len(self.pushes), 1)
@@ -244,16 +436,16 @@ class BranchCleanupTests(GitFixture):
                 self.protected = {"protected"}
                 self.command("update-ref", "refs/heads/main", self.main, root=self.remote)
                 setattr(self, field, True)
-                result = self.run_cleanup(apply=True)
+                result = self.confirmed_cleanup(apply=True, seed_archives=field == "advance_main")
                 self.assertEqual({row["name"]: row["status"] for row in result["branches"]}["merged"], expected)
                 self.assertIsNotNone(self.branch("merged"))
                 self.assertFalse(self.pushes)
                 setattr(self, field, False)
 
     def test_selected_branch_requires_exact_main_and_head(self):
-        result = self.run_cleanup(apply=True, selected="merged", expected_head=self.base, expected_main=self.main)
+        result = self.confirmed_cleanup(apply=True, plan=self.confirmation(heads={"merged": self.base}))
         self.assertEqual(result["branches"][0]["status"], "kept_head_changed")
-        result = self.run_cleanup(apply=True, selected="merged", expected_head=self.merged, expected_main=self.base)
+        result = self.confirmed_cleanup(apply=True, plan=self.confirmation(main=self.base), seed_archives=False)
         self.assertEqual(result["branches"][0]["status"], "kept_main_changed")
         self.assertFalse(self.pushes)
 
@@ -302,15 +494,18 @@ class ReportNotesTests(GitFixture):
         self.assertEqual(self.branch("main")["commit"]["sha"], self.main)
         self.assertFalse(any(path.startswith("/git/refs/heads/") or (method == "PUT" and path.startswith("/contents/")) for method, path, _ in self.calls))
 
-    def test_legacy_migration_preserves_exact_report_history_then_leased_branch_deletion(self):
+    def test_legacy_migration_preserves_history_but_never_authorizes_unmerged_branch_deletion(self):
         old, report = self.create_legacy()
         self.advance_main_snapshot("Reviewed main before report migration")
         self.assertEqual(workflow.report_at(self.api, self.policy), report)
         plan = self.run_cleanup(selected=workflow.LEGACY_STATUS_BRANCH, expected_head=old, expected_main=self.main)
-        self.assertEqual(plan["branches"][0]["status"], "eligible_after_report_migration")
+        self.assertEqual(plan["branches"][0]["status"], "kept_unmerged")
         self.assertIsNone(self.reference(workflow.STATUS_REF))
-        result = self.run_cleanup(apply=True, selected=workflow.LEGACY_STATUS_BRANCH, expected_head=old, expected_main=self.main)
-        self.assertEqual(result["branches"][0]["status"], "deleted")
+        workflow.migrate_legacy_report(self.api, self.policy, old)
+        result = self.confirmed_cleanup(apply=True, plan=self.confirmation((workflow.LEGACY_STATUS_BRANCH,)), seed_archives=False)
+        self.assertEqual(result["branches"][0]["status"], "kept_unmerged")
+        self.assertIsNotNone(self.branch(workflow.LEGACY_STATUS_BRANCH))
+        self.assertFalse(self.pushes)
         notes = self.reference(workflow.STATUS_REF)["object"]["sha"]
         self.assertEqual(self.command("show", "-s", "--format=%P", notes, root=self.remote), old)
         original = self.non_report_entries(self.main)
@@ -368,8 +563,8 @@ class ReportNotesTests(GitFixture):
 
     def test_legacy_branch_with_unique_source_is_never_deleted_or_silently_archived(self):
         old, _ = self.create_legacy(extra_source=True)
-        result = self.run_cleanup(apply=True, selected=workflow.LEGACY_STATUS_BRANCH, expected_head=old, expected_main=self.main)
-        self.assertEqual(result["branches"][0]["status"], "kept_unique_source")
+        result = self.confirmed_cleanup(apply=True, plan=self.confirmation((workflow.LEGACY_STATUS_BRANCH,)), seed_archives=False)
+        self.assertEqual(result["branches"][0]["status"], "kept_unmerged")
         self.assertEqual(self.branch(workflow.LEGACY_STATUS_BRANCH)["commit"]["sha"], old)
         self.assertIsNone(self.reference(workflow.STATUS_REF))
         self.assertFalse(self.pushes)
@@ -377,8 +572,8 @@ class ReportNotesTests(GitFixture):
     def test_existing_notes_that_do_not_preserve_legacy_history_keep_legacy_branch(self):
         workflow.publish_report(self.api, self.policy, {"schemaVersion": 1, "lastAttempt": {"status": "ok"}})
         old, _ = self.create_legacy()
-        result = self.run_cleanup(apply=True, selected=workflow.LEGACY_STATUS_BRANCH, expected_head=old, expected_main=self.main)
-        self.assertEqual(result["branches"][0]["status"], "kept_report_not_archived")
+        result = self.confirmed_cleanup(apply=True, plan=self.confirmation((workflow.LEGACY_STATUS_BRANCH,)), seed_archives=False)
+        self.assertEqual(result["branches"][0]["status"], "kept_unmerged")
         self.assertIsNotNone(self.branch(workflow.LEGACY_STATUS_BRANCH))
 
     def test_concurrent_notes_writer_cannot_be_overwritten(self):

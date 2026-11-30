@@ -13,9 +13,9 @@ on:
         options: [check, update]
         default: update
       auto_merge:
-        description: Merge only after all source, install and runtime gates succeed
+        description: Request merge only when repository policy and branch reviews also allow it
         type: boolean
-        default: true
+        default: false
   push:
     branches: [main]
     paths:
@@ -47,6 +47,7 @@ jobs:
       candidate_tree: ${{ steps.publish.outputs.candidate_tree }}
       base_sha: ${{ steps.publish.outputs.base_sha }}
       pr_number: ${{ steps.publish.outputs.pr_number }}
+      report_commit: ${{ steps.publish.outputs.report_commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,6 +68,15 @@ jobs:
           --report "$RUNNER_TEMP/qpet-upstream-report.json"
           --worktree "$RUNNER_TEMP/qpet-upstream-candidate"
           --mode "$UPSTREAM_MODE"
+      - name: Build a bounded weekly rules report without a model key
+        id: weekly
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          python tools/upstream/weekly_report.py
+          --repo "$GITHUB_WORKSPACE"
+          --report "$RUNNER_TEMP/qpet-upstream-report.json"
       - name: Publish the report and source update PR
         id: publish
         if: ${{ !cancelled() }}
@@ -78,7 +88,7 @@ jobs:
           --report "$RUNNER_TEMP/qpet-upstream-report.json"
           --worktree "$RUNNER_TEMP/qpet-upstream-candidate"
       - name: Keep blocked or failed imports visible
-        if: ${{ !cancelled() && steps.import.outcome != 'success' }}
+        if: ${{ !cancelled() && (steps.import.outcome != 'success' || steps.weekly.outcome != 'success') }}
         run: |
           echo 'The upstream check/import did not complete. The report notes reference and job summary contain the outcome; existing main was not replaced.'
           exit 1
@@ -94,6 +104,29 @@ jobs:
       checkout_ref: ${{ needs.prepare.outputs.candidate_sha }}
     # No secrets are inherited. GITHUB_TOKEN-created PRs may require workflow
     # approval, so this explicit reusable run is the actual integration gate.
+
+  notify:
+    name: Publish only actionable weekly compatibility notices
+    needs: prepare
+    if: ${{ always() && !cancelled() && needs.prepare.outputs.report_commit != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.prepare.outputs.base_sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Notify from the exact published report, even when candidate publication failed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPORT_COMMIT: ${{ needs.prepare.outputs.report_commit }}
+        run: python tools/upstream/workflow.py notify --repo "$GITHUB_WORKSPACE" --report-sha "$REPORT_COMMIT"
 
   finalize:
     name: Merge a verified source update

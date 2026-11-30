@@ -77,6 +77,16 @@ internal sealed class CooperationHost(CompanionOrchestrator orchestrator) : IAsy
             receipts = result.Receipts ?? [], fileReceipts = result.FileReceipts,
             completedActions = result.CompletedActions, totalActions = result.TotalActions
         };
+        group.MapGet("/astrbot/native-event", () => orchestrator.NativeEvents.Claim() is { } value
+            ? Results.Json(value, Json) : Results.NoContent());
+        group.MapPost("/astrbot/native-event/reply", async (JsonObject body, CancellationToken ct) =>
+        {
+            if (body.Count != 3 || CompanionOrchestrator.Required(body, "protocol", 32) != AstrBotNativeEvents.Protocol)
+                throw new InvalidDataException("原生 QQ 事件回复格式无效。");
+            var id = CompanionOrchestrator.Required(body, "eventId", 64);
+            var text = CompanionOrchestrator.Required(body, "text", 2000);
+            return Results.Json(AstrReceipt(await orchestrator.ReplyToNativeEventAsync(id, text, ct)), Json);
+        });
         group.MapPost("/astrbot/deliveries", async (JsonObject body, CancellationToken ct) =>
         {
             CheckProtocol(body);

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "component": "maibot",
+  "redactions": [
+    {
+      "baselineCommit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
+      "providerId": "mai_replier",
+      "field": "defaultApiKey",
+      "path": "dashboard/src/routes/config/providerTemplates.ts",
+      "operation": "empty-string",
+      "beforeFileSha256": "5b382ebf19ccc39d4bb6709c687256bd9ec4fab5a0183e94db936dd9d30e0bc0",
+      "afterFileSha256": "f7dd435edf66c41f1ccf1c1d0925ffaf27f8d4c1445e6d806a7f5d00bd8c58e4"
+    }
+  ]
+}

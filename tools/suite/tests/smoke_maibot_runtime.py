@@ -2,6 +2,7 @@
 """Run the installed local MaiBot wheel, real SDK gateways and Planner against loopback fixtures."""
 from __future__ import annotations
 import argparse
+from contextlib import ExitStack
 import importlib.util
 import json
 import os
@@ -28,10 +29,15 @@ FINAL = 'MAIBOT_QPET_INTEGRATION_OK'
 TOOL_RESULT = 'ASTRBOT_TOOL_FIXTURE_OK'
 MESSAGE_ID = 'qpet-smoke-inbound-1'
 
-def free_port():
-    with socket.socket() as s:
+def reserve_ports(names, reservations):
+    ports = {}
+    for name in names:
+        # Keep every socket bound: closing one before asking for the next port
+        # lets the kernel return the same ephemeral port again.
+        s = reservations.enter_context(socket.socket())
         s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+        ports[name] = s.getsockname()[1]
+    return ports
 
 
 def diagnostic_excerpt(directory: Path, private: dict, model_key: str,
@@ -101,6 +107,7 @@ def run(python: Path, keep=False, load_only=False):
     ready = threading.Event()
     finished = threading.Event()
     process = log = server = None
+    port_reservations = ExitStack()
     opener = build_opener(ProxyHandler({}))
     class Fixture(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -191,7 +198,8 @@ def run(python: Path, keep=False, load_only=False):
         server=ThreadingHTTPServer(('127.0.0.1',0),Fixture)
         threading.Thread(target=server.serve_forever,daemon=True).start()
         fixture_port=server.server_address[1]
-        ports={name:free_port() for name in configure.DEFAULT_PORTS}; ports['qpetBridge']=fixture_port
+        ports=reserve_ports((name for name in configure.DEFAULT_PORTS if name != 'qpetBridge'),port_reservations)
+        ports['qpetBridge']=fixture_port
         if len(set(ports.values())) != len(ports): raise RuntimeError('Ephemeral ports collided, retry the smoke test.')
         env=os.environ.copy(); env.update({'Q_PET_SUITE_ROOT':str(root),'Q_PET_SUITE_CONFIG':str(root/'config/suite.json'),
             'DO_NOT_TRACK':'1','OTEL_SDK_DISABLED':'true','NO_PROXY':'127.0.0.1,localhost','PYTHONUNBUFFERED':'1',
@@ -212,6 +220,9 @@ def run(python: Path, keep=False, load_only=False):
             return {'ok':True,'runtime':f"MaiBot {versions['maibot']} local wheel",'actualHostPluginLoader':True,'realSdkComponents':True,
                     'hostRuntimeStarted':False,'qqStarted':False,'realProviderCalled':False,
                     **({'privateInstance':str(directory)} if keep else {})}
+        # Configuration and Host-loader probes cannot reuse these ports. Hand
+        # them to the actual Host only at its process-launch boundary.
+        port_reservations.close()
         log=(directory/'maibot.log').open('wb')
         process=subprocess.Popen([str(python),'-m','src.cli.tool','run','--directory',str(instance)],cwd=instance,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=os.name!='nt')
         deadline=time.monotonic()+90
@@ -255,6 +266,8 @@ def run(python: Path, keep=False, load_only=False):
         print('Runtime smoke failed; private diagnostics retained at '+str(directory),file=sys.stderr)
         raise
     finally:
+        # Also covers partial allocation, failed setup and --load-only returns.
+        port_reservations.close()
         if process and process.poll() is None:
             try:
                 # Use the actual Host control protocol first, allowing the worker

@@ -7,6 +7,9 @@ param([Parameter(Mandatory=$true)][ValidateSet('Inspect','Stop','Start','PanelSt
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath }
 Import-Module (Join-Path $Root 'control/tools/suite/QPetSuite.psm1') -Force -DisableNameChecking
+# The worker carries the generation resolver so an original installation can
+# still be stopped/recovered even when its retained controller predates it.
+Import-Module (Join-Path $PSScriptRoot '../suite/QPetProgram.psm1') -Force -DisableNameChecking
 Assert-QPetSuiteWindows
 $installation = Read-QPetSuiteJson (Join-Path $Root 'state/install.json')
 if (!$installation -or $installation.root -ine [IO.Path]::GetFullPath($Root) -or
@@ -14,10 +17,10 @@ if (!$installation -or $installation.root -ine [IO.Path]::GetFullPath($Root) -or
 Set-QPetSuiteEnvironment $Root $installation
 $env:Q_PET_HOME = $QPetHome
 $env:Q_PET_SUITE_ROOT = $AnchorRoot
-$desktopPath = Join-Path $QPetHome 'desktop'
-$electron = Join-Path $desktopPath 'node_modules/electron/dist/electron.exe'
+$runtime = if ($Action -ne 'Stop') { Get-QPetProgram -Root $Root -QPetHome $QPetHome -MetadataOnly:($Action -in @('Inspect','PanelStop')) } else { $null }
+$desktopPath = if ($runtime) { $runtime.desktop } else { $null }
+$electron = if ($runtime) { $runtime.electron } else { $null }
 $desktopState = Read-QPetSuiteJson (Join-Path $QPetHome 'desktop-status.json')
-$runtime = Read-QPetSuiteJson (Join-Path $desktopPath 'runtime.json')
 
 function Get-UpdateDesktop {
     if (!$desktopState -or !(Get-QPetSuiteProperty $desktopState 'pid')) { return $null }
@@ -34,10 +37,79 @@ function Get-UpdateDesktop {
 
 function Assert-UpdatePanel {
     if (!$runtime -or !$runtime.assembly -or !$runtime.dotnet -or
-        !([IO.Path]::GetFullPath($runtime.assembly).StartsWith((Join-Path $QPetHome 'builds') + '\', [StringComparison]::OrdinalIgnoreCase)) -or
         [IO.Path]::GetFileName($runtime.assembly) -cne 'QPet.Panel.dll' -or
         !(Test-Path -LiteralPath $runtime.assembly -PathType Leaf) -or
-        !(Test-Path -LiteralPath $runtime.dotnet -PathType Leaf)) { throw 'The bound Q-PET panel runtime is missing.' }
+        !(Test-Path -LiteralPath $runtime.dotnet -PathType Leaf)) { throw 'The verified Q-PET generation runtime is missing.' }
+}
+
+function Request-UpdateDesktopExit([int]$OwnedProcessId) {
+    # Ask only top-level Electron windows of the already verified process to
+    # close. Hidden-to-tray windows are included; their normal closed/quit path
+    # flushes state. No new candidate executable and no force kill is used.
+    if (!('QPetUpdateOwnedWindows' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class QPetUpdateOwnedWindows {
+    private delegate bool WindowVisitor(IntPtr window, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowVisitor visitor, IntPtr state);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("user32.dll", SetLastError=true)] private static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+    public static int RequestClose(int ownedProcess) {
+        int sent=0;
+        EnumWindows(delegate(IntPtr window, IntPtr state) {
+            uint process; GetWindowThreadProcessId(window, out process);
+            if (process != (uint)ownedProcess) return true;
+            var name = new StringBuilder(256); GetClassName(window, name, name.Capacity);
+            if (name.ToString().StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal) &&
+                PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero)) sent++;
+            return true;
+        }, IntPtr.Zero);
+        return sent;
+    }
+}
+'@
+    }
+    if ([QPetUpdateOwnedWindows]::RequestClose($OwnedProcessId) -lt 1) { throw 'No owned desktop window accepted a graceful close request.' }
+}
+
+function Stop-UpdatePanelPipe {
+    $pattern = '(?:^|[\s"])' + [regex]::Escape($runtime.assembly) + '(?:[\s"]|$)'
+    $owned = @()
+    try {
+        foreach ($native in @(Get-CimInstance Win32_Process -ErrorAction Stop)) {
+            if ($native.ExecutablePath -ine $runtime.dotnet -or !$native.CommandLine -or
+                $native.CommandLine -notmatch $pattern -or $native.CommandLine -notmatch '(?:^|\s)--serve(?:\s|$)') { continue }
+            $process = Get-Process -Id ([int]$native.ProcessId) -ErrorAction SilentlyContinue
+            if (!$process) { continue }
+            $handle = $process.Handle
+            if ($process.Path -ine $runtime.dotnet) { $process.Dispose(); continue }
+            $owned += $process
+        }
+        if (!$owned.Count) { return }
+        $data = if ($env:Q_PET_DATA_DIR) { ConvertTo-QPetProgramAbsolute $env:Q_PET_DATA_DIR } else { ConvertTo-QPetProgramAbsolute $QPetHome }
+        Assert-QPetProgramPlain $data
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $identity = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($data.ToUpperInvariant()))).Replace('-', '').Substring(0,20) }
+        finally { $sha.Dispose() }
+        $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', ('QPet.Codex.' + $identity), [IO.Pipes.PipeDirection]::InOut,
+            [IO.Pipes.PipeOptions]::Asynchronous, [Security.Principal.TokenImpersonationLevel]::Anonymous)
+        try {
+            $pipe.Connect(2500)
+            $command = [Text.Encoding]::ASCII.GetBytes("STOP`n")
+            $pipe.Write($command, 0, $command.Length); $pipe.Flush()
+            $reader = [IO.StreamReader]::new($pipe, [Text.Encoding]::UTF8)
+            try {
+                $reply = $reader.ReadLineAsync()
+                if (!$reply.Wait(3000) -or $reply.Result -cne 'STOPPED') { throw 'The owned panel did not accept its graceful stop request.' }
+            } finally { $reader.Dispose() }
+        } catch {
+            if (@($owned | Where-Object { !$_.HasExited }).Count) { throw }
+        } finally { $pipe.Dispose() }
+        foreach ($process in $owned) { if (!$process.WaitForExit(20000)) { throw 'The owned panel did not finish saving before exit.' } }
+    } finally { foreach ($process in $owned) { $process.Dispose() } }
 }
 
 function Test-UpdateComponentRuntime {
@@ -76,19 +148,13 @@ switch ($Action) {
         Assert-UpdatePanel
         $ownedDesktop = Get-UpdateDesktop
         if ($ownedDesktop) {
-            # A second same-installation Electron invocation asks app.quit to
-            # flush its state. Never force-kill a desktop that is still saving.
             $handle = $ownedDesktop.Handle
-            $started = $ownedDesktop.StartTime.ToUniversalTime().Ticks
-            $arguments = (ConvertTo-QPetSuiteArgument $desktopPath) + ' --qpet-update-exit'
-            $request = Start-Process -FilePath $electron -ArgumentList $arguments -WorkingDirectory $desktopPath -PassThru
             try {
+                Request-UpdateDesktopExit $ownedDesktop.Id
                 if (!$ownedDesktop.WaitForExit(20000)) { throw 'Desktop did not complete its graceful update exit.' }
-                if (!$request.WaitForExit(5000)) { throw 'Desktop exit request is still running.' }
-            } finally { $request.Dispose(); $ownedDesktop.Dispose() }
+            } finally { $ownedDesktop.Dispose() }
         }
-        & $runtime.dotnet $runtime.assembly --stop-panel | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'The bound panel did not stop.' }
+        Stop-UpdatePanelPipe
     }
     'Start' {
         $ids = @($Components -split ',' | Where-Object { $_ })

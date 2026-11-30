@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "lastAttempt": {
-    "at": "2026-11-30T18:56:21Z",
+    "at": "2026-11-30T18:57:29Z",
     "status": "ok"
   },
   "lastSuccess": {
-    "checkedAt": "2026-11-30T18:56:21Z",
-    "baseCommit": "140bfda9237813060a88ed0cccf76592b60557fc",
+    "checkedAt": "2026-11-30T18:57:29Z",
+    "baseCommit": "57b86ee043c84b563b6a69af089ecaa24baca4fc",
     "components": [
       {
         "id": "llbot",
@@ -89,10 +89,9 @@
   },
   "weekly": {
     "schemaVersion": 1,
-    "rulesVersion": 2,
     "week": "2026-W49",
-    "generatedAt": "2026-11-30T18:56:21.997889+00:00",
-    "baseCommit": "140bfda9237813060a88ed0cccf76592b60557fc",
+    "generatedAt": "2026-11-30T18:57:30.045289+00:00",
+    "baseCommit": "57b86ee043c84b563b6a69af089ecaa24baca4fc",
     "modelAssisted": false,
     "potentialImpact": true,
     "risk": "high",
@@ -199,42 +198,8 @@
           "returnedFiles": 3,
           "additions": 320,
           "deletions": 27,
-          "relevantCount": 3,
-          "files": [
-            {
-              "path": ".github/workflows/publish.yml",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 88,
-              "deletions": 6,
-              "categories": [
-                "source"
-              ],
-              "patch": "@@ -10,19 +10,20 @@ on:\n         description: Build, test and pack without publishing\n         type: boolean\n         default: true\n+      verify_run_id:\n+        description: Only recheck an accepted release from this workflow run ID (skips build and publish)\n+        type: string\n+        default: ''\n \n permissions:\n   contents: read\n \n-concurrency:\n-  group: publish-npm\n-  cancel-in-progress: f"
-            },
-            {
-              "path": "scripts/release.mjs",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 120,
-              "deletions": 21,
-              "categories": [
-                "source"
-              ],
-              "patch": "@@ -11,14 +11,15 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')\n const repository = 'LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol'\n const name = '@luckylillia-dev/plugin-nt-protocol'\n const registry = 'https://registry.npmjs.org'\n+const versionPattern = /^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*"
-            },
-            {
-              "path": "test/publication.test.ts",
-              "previousPath": "",
-              "status": "added",
-              "additions": 112,
-              "deletions": 0,
-              "categories": [
-                "source"
-              ],
-              "patch": "@@ -0,0 +1,112 @@\n+import { describe, expect, it, vi } from 'vitest'\n+import {\n+  compareReleaseVersions, publicationReport, publicationStatus,\n+  validateReleaseRecord, waitForPublication,\n+} from '../scripts/release.mjs'\n+\n+const release = {\n+  name: '@luckylillia-dev/plugin-nt-protocol', version: '1.0.4',\n+  filename: 'luckylillia-dev-plugin-nt-protocol-1.0.4.tgz', npmTag: 'latest',\n+  integrit"
-            }
-          ],
+          "relevantCount": 0,
+          "files": [],
           "truncated": false
         },
         "documents": [
@@ -245,15 +210,15 @@
             "excerpt": "# NTQQ 协议\n\nLuckyLillia 的 NTQQ 插件。支持扫码、快速登录、自动登录，以及桥接本机官方 QQ 客户端。\n\n登录后，插件通过宿主的 `ctx.bots` 注册 `ntqq:<QQ号>`，提供消息收发、事件转换和 `bot.internal`，供指令、聊天插件和 Satori 使用。这些实现都在本插件的 `src/universal/` 中，Bot 不再内置独立的“NTQQ 消息服务”。\n\n同一账号短暂断线时保留 Bot 并更新在线状态；退出登录、切换账号或停用插件时清理 Bot 和账号资源。OneBot 11、Milky 分别安装，Satori 仍由宿主提供。\n\n"
           }
         ],
-        "summary": "规则观察返回 3 个变更文件，关注 3 个；风险 medium，尚未执行兼容性测试。",
+        "summary": "本周无影响",
         "impactScope": [
-          "对应 vendor 源码、integrations/ 调用方及本地源码构建"
+          "相关组件的部署、协议和源码构建说明"
         ],
-        "risk": "medium",
-        "potentialImpact": true,
+        "risk": "low",
+        "potentialImpact": false,
         "uncertainty": [],
         "reasons": [
-          "其他源码变化尚未经 Q-PET 契约测试确认；需验证受管构建和调用方。"
+          "固定官方来源与关注路径在本次证据范围内未发现影响。"
         ],
         "validation": [
           "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
@@ -404,7 +369,7 @@
           "returnedFiles": 300,
           "additions": 14157,
           "deletions": 2675,
-          "relevantCount": 300,
+          "relevantCount": 173,
           "files": [
             {
               "path": "astrbot/core/agent/config.py",
@@ -529,7 +494,7 @@
             "excerpt": "# 脚本部署\n\nAstrBot 提供 Linux、macOS、WSL 和 Windows 安装脚本。脚本会安装 `uv`、AstrBot 及 Python 3.12。\n\n## Linux / macOS / WSL\n\n交互式安装：\n\n```bash\ncurl -fsSL https://docs.astrbot.app/install.sh | bash\n```\n\n无人值守安装：\n\n```bash\ncurl -fsSL https://docs.astrbot.app/install.sh -o install.sh\nbash install.sh --language zh-CN --download-source china --non-interactive\n```\n\n`--download-source` 可选 `china`、`official` 或 `custom`。省略语言参数时默认使用 English；未指定下载源时，中文使用中国大陆加速下载镜像源，英文和日文使用官方源。\n\n## Windows\n\n在 PowerShell 5.1 或 PowerShell 7+ 中运行：\n\n交互式安装：\n\n```powershell\nirm https://docs.astrbot.app/install.ps1 | iex\n```\n\n无人值守安装：\n\n```powershell\nInvoke-WebRequest https://docs.astrbot.app/install.ps1 -OutFile install.ps1 -UseBasicParsing\n.\\insta"
           }
         ],
-        "summary": "规则观察返回 300 个变更文件，关注 300 个；风险 high，尚未执行兼容性测试。",
+        "summary": "规则观察返回 300 个变更文件，关注 173 个；风险 high，尚未执行兼容性测试。",
         "impactScope": [
           "tools/suite/configure.py、deploy/components.lock.json、用户设置迁移",
           "panel/Integration/CooperationHost.cs、各组件协作插件"
@@ -538,7 +503,6 @@
         "potentialImpact": true,
         "uncertainty": [
           "发布列表只观察最近返回的 30 条；不能排除更早记录。",
-          "文档差异缺少完整的有界补丁；不能只按文件后缀排除接口、配置或构建变化。",
           "GitHub compare 返回 300 个文件，达到文件截断上限；缺失部分可能包含关键变化。",
           "关注文件超过八个，仅展示按风险优先排序的八个补丁摘要。"
         ],

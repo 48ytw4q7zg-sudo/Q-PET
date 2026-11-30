@@ -59,3 +59,4 @@
 .suite-wide textarea { min-height: 130px; }
 [data-theme="light"] .suite-card { background: #f3f7fc; }
 @media (max-width: 540px) { .suite-fields { grid-template-columns: 1fr; } .suite-cards { grid-template-columns: 1fr; } }
+#suite-update-files { white-space: pre-wrap; max-height: 20rem; overflow: auto; overflow-wrap: anywhere; }
