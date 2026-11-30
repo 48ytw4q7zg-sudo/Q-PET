@@ -28,6 +28,8 @@ LLBot Auth Token、QQ 登录状态、LLBot WebUI 密码与模型 API Key、OneBo
 
 安装目录移动后，安装器比较当前路径与 `state/install.json` 的归属，保留实例目录和配置，只重建受管 Python 环境与启动器。`state/relocation-pending.json` 在修复完成后移除；它存在时不能启动组件。源码缓存校验使用当前目录的文件，所有产物路径从固定布局重新解析，不使用旧记录中的绝对路径。受管 Python 不向全局命令目录或 Python 注册表创建入口。
 
+uv 会为 Python 小版本创建指向具体补丁版本的目录链接，Windows 使用 junction，见 [uv 的版本目录说明](https://docs.astral.sh/uv/concepts/python-versions/#minor-version-directories)。迁移修复单独识别私有 Python 根目录中受管的 3.12／3.13 版本别名，核对原位置或当前位置的目标和已经移动的真实解释器目录，再解除旧链接并让 uv 重新生成。移除链接不递归删除它的目标；未知链接、目录外目标和嵌套链接仍会被拒绝。
+
 若统一面板中的桌宠 QQ 与 LLBot 以前成功登录的自动登录账号不同，保存时会清空旧的 `autoLoginUin`。请在 LLBot 界面登录新账号，避免重启后仍使用以前的 QQ；相同账号的自动登录设置会保留。
 
 ## 输入格式

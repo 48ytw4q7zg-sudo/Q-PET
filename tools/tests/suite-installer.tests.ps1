@@ -144,6 +144,16 @@ if (Test-Path -LiteralPath $Root) { throw 'Preparing the environment must not cr
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $fixture))
         [IO.File]::WriteAllText($fixture, 'preserve or regenerate fixture')
     }
+    $linkType = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'Junction' } else { 'SymbolicLink' }
+    foreach ($minor in @('3.12', '3.13')) {
+        $pythonDistribution = Join-Path $beforeMove ('runtime/python/cpython-' + $minor + '.11-windows-x86_64-none')
+        [void][IO.Directory]::CreateDirectory($pythonDistribution)
+        [IO.File]::WriteAllText((Join-Path $pythonDistribution 'python.exe'), 'preserve copied private interpreter')
+        New-Item -ItemType $linkType -Path (Join-Path $beforeMove ('runtime/python/cpython-' + $minor + '-windows-x86_64-none')) -Target $pythonDistribution | Out-Null
+    }
+    $hardLinkTarget = Join-Path $testRoot 'hardlink target.txt'
+    [IO.File]::WriteAllText($hardLinkTarget, 'retain hardlinked file outside generated environment')
+    New-Item -ItemType HardLink -Path (Join-Path $beforeMove 'runtime/uv-tools/astrbot/shared-file.txt') -Target $hardLinkTarget | Out-Null
     Write-QPetSuiteJson (Join-Path $beforeMove 'state/install.json') @{
         schemaVersion = 1; root = $beforeMove; paths = @{ astrbot = (Join-Path $beforeMove 'runtime/bin/astrbot.exe') }
     }
@@ -167,6 +177,13 @@ if (Test-Path -LiteralPath $Root) { throw 'Preparing the environment must not cr
     Assert-That (Get-QPetSuiteStatus $afterMove).relocationRequired 'Read-only status must report the required relocation repair.'
     Assert-Throws { Assert-QPetSuiteGeneratedPath $afterMove '../outside' } 'Generated runtime replacement cannot escape the chosen root.'
     Reset-QPetSuiteRelocatedPython $afterMove $relocation
+    foreach ($minor in @('3.12', '3.13')) {
+        $alias = Get-Item -LiteralPath (Join-Path $afterMove ('runtime/python/cpython-' + $minor + '-windows-x86_64-none')) -Force -ErrorAction SilentlyContinue
+        Assert-That (!$alias) 'A moved uv minor alias must be unlinked without following its absent old target.'
+        $interpreter = Join-Path $afterMove ('runtime/python/cpython-' + $minor + '.11-windows-x86_64-none/python.exe')
+        Assert-That ([IO.File]::ReadAllText($interpreter) -ceq 'preserve copied private interpreter') 'Unlinking an alias must retain the copied real Python distribution.'
+    }
+    Assert-That ([IO.File]::ReadAllText($hardLinkTarget) -ceq 'retain hardlinked file outside generated environment') 'Removing a generated hardlink must retain its other directory entry.'
     foreach ($relative in $privateFiles) {
         Assert-That ([IO.File]::ReadAllText((Join-Path $afterMove $relative)) -ceq 'preserve or regenerate fixture') 'Relocation must retain credentials, database bytes and custom plugin settings.'
     }
@@ -188,6 +205,50 @@ if (Test-Path -LiteralPath $Root) { throw 'Preparing the environment must not cr
         Assert-That ($property.Value.StartsWith($buildRootAfter) -and (Test-Path -LiteralPath $property.Value)) 'Every cached wheel/core/adapter path must be rebound without using the removed original folder.'
     }
     Assert-Throws { Resolve-QPetSuiteCachedBuild $buildRootAfter $cachedBuild $manifest '../escape' } 'Wheel paths may not be derived from traversal-like versions.'
+
+    # Copying (rather than moving) retains an alias pointing at a live old root.
+    # Only the copied alias may be removed; no target is traversed or modified.
+    $copyOriginal = Join-Path $testRoot 'python alias original'
+    $copyRoot = Join-Path $testRoot 'python alias copy'
+    $patchRelative = 'runtime/python/cpython-3.13.11-windows-x86_64-none'
+    $aliasRelative = 'runtime/python/cpython-3.13-windows-x86_64-none'
+    foreach ($directory in @($copyOriginal, $copyRoot)) {
+        $distribution = Join-Path $directory $patchRelative
+        [void][IO.Directory]::CreateDirectory($distribution)
+        [IO.File]::WriteAllText((Join-Path $distribution 'python.exe'), 'retain actual patch directory')
+        New-Item -ItemType $linkType -Path (Join-Path $directory $aliasRelative) -Target (Join-Path $copyOriginal $patchRelative) | Out-Null
+    }
+    $copyRelocation = [pscustomobject]@{ schemaVersion = 1; previousRoot = $copyOriginal }
+    $nestedLink = Join-Path $copyRoot ($patchRelative + '/external-directory')
+    New-Item -ItemType $linkType -Path $nestedLink -Target (Join-Path $copyOriginal $patchRelative) | Out-Null
+    try {
+        $failure = ''
+        try { Reset-QPetSuiteRelocatedPython $copyRoot $copyRelocation } catch { $failure = $_.Exception.Message }
+        Assert-That ($failure.Contains($patchRelative + '/external-directory') -and !$failure.Contains($testRoot)) 'Rejected nested links must name only their generated relative path.'
+        Assert-That ([bool](Get-Item -LiteralPath (Join-Path $copyRoot $aliasRelative) -Force)) 'All paths must be validated before unlinking an allowed alias.'
+        Assert-That (!(Test-Path -LiteralPath (Join-Path $copyRoot 'state/relocation-pending.json'))) 'A rejected nested link must not start a partial repair.'
+    } finally { [IO.Directory]::Delete($nestedLink, $false) }
+    try {
+        Reset-QPetSuiteRelocatedPython $copyRoot $copyRelocation
+        Assert-That (!(Get-Item -LiteralPath (Join-Path $copyRoot $aliasRelative) -Force -ErrorAction SilentlyContinue)) 'The copied alias must be removed.'
+        Assert-That ([bool](Get-Item -LiteralPath (Join-Path $copyOriginal $aliasRelative) -Force)) 'The original installation alias must be retained.'
+        foreach ($directory in @($copyOriginal, $copyRoot)) {
+            Assert-That ([IO.File]::ReadAllText((Join-Path $directory ($patchRelative + '/python.exe'))) -ceq 'retain actual patch directory') 'Neither actual Python distribution may be deleted through its alias.'
+        }
+        # A retry can encounter aliases uv already recreated at the new root.
+        New-Item -ItemType $linkType -Path (Join-Path $copyRoot $aliasRelative) -Target (Join-Path $copyRoot $patchRelative) | Out-Null
+        Reset-QPetSuiteRelocatedPython $copyRoot $copyRelocation
+        Assert-That (!(Get-Item -LiteralPath (Join-Path $copyRoot $aliasRelative) -Force -ErrorAction SilentlyContinue)) 'A pending repair may safely unlink a newly recreated internal alias.'
+        # A correctly named alias is insufficient: an external target remains forbidden.
+        $externalDistribution = Join-Path $testRoot 'external/cpython-3.13.11-windows-x86_64-none'
+        [void][IO.Directory]::CreateDirectory($externalDistribution)
+        [IO.File]::WriteAllText((Join-Path $externalDistribution 'python.exe'), 'external interpreter')
+        New-Item -ItemType $linkType -Path (Join-Path $copyRoot $aliasRelative) -Target $externalDistribution | Out-Null
+        try {
+            Assert-Throws { Reset-QPetSuiteRelocatedPython $copyRoot $copyRelocation } 'Even a uv-shaped alias must reject a target outside current and previous private Python roots.'
+            Assert-That ([IO.File]::ReadAllText((Join-Path $externalDistribution 'python.exe')) -ceq 'external interpreter') 'An external alias target must remain untouched.'
+        } finally { [IO.Directory]::Delete((Join-Path $copyRoot $aliasRelative), $false) }
+    } finally { [IO.Directory]::Delete((Join-Path $copyOriginal $aliasRelative), $false) }
 
     $linkedRoot = Join-Path $testRoot 'linked generated environment'
     $outside = Join-Path $testRoot 'external retained data'

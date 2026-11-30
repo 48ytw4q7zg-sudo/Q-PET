@@ -34,7 +34,7 @@ function Assert-QPetSuiteInstallationLocation {
 }
 
 function Assert-QPetSuiteGeneratedPath {
-    param([string]$Root, [string]$Relative)
+    param([string]$Root, [string]$Relative, [string[]]$AllowedDirectoryLinks = @(), [switch]$SkipChildren)
     $base = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
     $path = [IO.Path]::GetFullPath((Join-Path $base $Relative))
     if (!$path.StartsWith($base + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
@@ -46,19 +46,23 @@ function Assert-QPetSuiteGeneratedPath {
     while ($cursor -and $cursor.Length -ge $base.Length) {
         $item = Get-Item -LiteralPath $cursor -Force -ErrorAction SilentlyContinue
         if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'Cannot repair a generated runtime through a file link. Use a normal project directory.'
+            throw ('Cannot repair a generated runtime through a file link: ' + $Relative + '. Use a normal project directory.')
         }
         if ($cursor -ieq $base) { break }
         $cursor = Split-Path -Parent $cursor
     }
-    if (Test-Path -LiteralPath $path -PathType Container) {
+    if (!$SkipChildren -and (Test-Path -LiteralPath $path -PathType Container)) {
         $directories = [Collections.Generic.Stack[string]]::new()
         $directories.Push($path)
         while ($directories.Count -gt 0) {
             foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($directories.Pop())) {
                 $attributes = [IO.File]::GetAttributes($entry)
                 if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
-                    throw 'Cannot repair a generated runtime containing file links. Its external target was not touched.'
+                    # Only uv's individually validated top-level minor-version
+                    # aliases are allowed. Never enter their linked target.
+                    if ($entry -in $AllowedDirectoryLinks) { continue }
+                    $relativeEntry = $entry.Substring($base.Length + 1).Replace('\', '/')
+                    throw ('Cannot repair a generated runtime containing a file link: ' + $relativeEntry + '. Its target was not touched.')
                 }
                 if ($attributes -band [IO.FileAttributes]::Directory) { $directories.Push($entry) }
             }
@@ -67,12 +71,56 @@ function Assert-QPetSuiteGeneratedPath {
     return $path
 }
 
+function Get-QPetSuiteRelocatedPythonAliases {
+    param([string]$Root, $Relocation)
+    $pythonRoot = Assert-QPetSuiteGeneratedPath $Root 'runtime/python' -SkipChildren
+    if (!(Test-Path -LiteralPath $pythonRoot -PathType Container)) { return }
+    foreach ($item in @(Get-ChildItem -LiteralPath $pythonRoot -Force)) {
+        if (!($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $relative = 'runtime/python/' + $item.Name
+        # uv uses Windows junctions for minor aliases, for example
+        # cpython-3.13-windows-x86_64-none -> cpython-3.13.11-windows-x86_64-none.
+        # These absolute links still point at the former root after a folder move.
+        if ($item.Name -notmatch '^(cpython-3\.(?:12|13))-windows-x86_64-none$' -or
+            (Get-QPetSuiteProperty $item 'LinkType') -notin @('Junction', 'SymbolicLink')) {
+            throw ('Unsupported generated Python directory link: ' + $relative + '. Its target was not touched.')
+        }
+        $minor = $Matches[1]
+        $targets = @(Get-QPetSuiteProperty $item 'Target')
+        if ($targets.Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$targets[0])) {
+            throw ('Cannot identify the private Python alias target: ' + $relative)
+        }
+        $targetText = [string]$targets[0]
+        # Windows providers can return junction targets with an NT path prefix.
+        if ($targetText.StartsWith('\\?\') -or $targetText.StartsWith('\??\')) { $targetText = $targetText.Substring(4) }
+        if (![IO.Path]::IsPathRooted($targetText)) { $targetText = Join-Path $pythonRoot $targetText }
+        $target = [IO.Path]::GetFullPath($targetText).TrimEnd('\', '/')
+        $patchName = Split-Path -Leaf $target
+        if ($patchName -notmatch ('^' + [regex]::Escape($minor) + '\.[0-9]+-windows-x86_64-none$')) {
+            throw ('Unexpected private Python alias target: ' + $relative + '. Its target was not touched.')
+        }
+        $currentTarget = Join-Path $pythonRoot $patchName
+        $previousTarget = [IO.Path]::GetFullPath((Join-Path $Relocation.previousRoot ('runtime/python/' + $patchName)))
+        if ($target -ine $currentTarget -and $target -ine $previousTarget) {
+            throw ('External Python alias target rejected: ' + $relative + '. Its target was not touched.')
+        }
+        $distribution = Get-Item -LiteralPath $currentTarget -Force -ErrorAction SilentlyContinue
+        if (!$distribution -or !$distribution.PSIsContainer -or
+            ($distribution.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            !(Test-Path -LiteralPath (Join-Path $currentTarget 'python.exe') -PathType Leaf)) {
+            throw ('The copied private Python distribution is missing or linked: runtime/python/' + $patchName)
+        }
+        $item.FullName
+    }
+}
+
 function Reset-QPetSuiteRelocatedPython {
     param([string]$Root, $Relocation)
     if (!$Relocation) { return }
     # uv --reinstall also replaces the private base interpreters. Validate that
     # location before allowing uv to perform any filesystem replacement.
-    [void](Assert-QPetSuiteGeneratedPath $Root 'runtime/python')
+    $aliases = @(Get-QPetSuiteRelocatedPythonAliases $Root $Relocation)
+    [void](Assert-QPetSuiteGeneratedPath $Root 'runtime/python' -AllowedDirectoryLinks $aliases)
     $paths = @()
     foreach ($relative in @('runtime/uv-tools/astrbot', 'runtime/uv-tools/maibot',
         'runtime/bin/astrbot.exe', 'runtime/bin/maibot.exe',
@@ -82,6 +130,14 @@ function Reset-QPetSuiteRelocatedPython {
     # Keep the repair marker until the entire installation succeeds. Instance
     # settings, credentials, databases and the old root are never removed here.
     Write-QPetSuiteJson (Join-Path $Root 'state/relocation-pending.json') $Relocation
+    foreach ($alias in $aliases) {
+        # Windows Directory.Delete without recursion removes the junction entry.
+        # POSIX represents even a dangling directory symlink as a file entry and
+        # must use unlink (File.Delete). Neither operation visits the target.
+        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { [IO.Directory]::Delete($alias, $false) }
+        else { [IO.File]::Delete($alias) }
+        # uv --reinstall recreates the alias against the new private base path.
+    }
     foreach ($path in $paths) {
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
     }
