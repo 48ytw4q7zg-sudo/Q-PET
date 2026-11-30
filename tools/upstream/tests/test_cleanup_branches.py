@@ -205,6 +205,17 @@ class GitFixture(unittest.TestCase):
 
 
 class BranchCleanupTests(GitFixture):
+    def test_repository_policy_does_not_delete_merged_branches_without_user_confirmation(self):
+        # The repository policy is part of the safety boundary: automatic events
+        # pass apply=True, but the current user requires archive + confirmation.
+        policy_path = Path(__file__).resolve().parents[3] / "deploy/upstream-policy.json"
+        self.policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        result = self.run_cleanup(apply=True)
+        self.assertEqual(result["status"], "disabled")
+        self.assertEqual(self.branch("merged")["commit"]["sha"], self.merged)
+        self.assertFalse(self.calls, "Disabled cleanup must not make remote API requests")
+        self.assertFalse(self.pushes, "Disabled cleanup must not write remote refs")
+
     def test_dry_run_and_apply_keep_main_unmerged_protected_and_open_pr_branches(self):
         plan = self.run_cleanup()
         self.assertEqual({row["name"]: row["status"] for row in plan["branches"]},
