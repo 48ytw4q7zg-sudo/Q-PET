@@ -468,7 +468,9 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
         runtime = SimpleNamespace(chat_stream=SimpleNamespace(scope="qpet-cooperation"),
             _message_turn_scheduler=SimpleNamespace(consume_silence_trigger=lambda: True, allows_timed_wakeup=True),
             _has_pending_messages=lambda: False, _is_reply_frequency_silent=lambda: False)
-        engine = SimpleNamespace(_runtime=runtime, _drain_ready_turn_triggers=lambda _: (False, True, False))
+        # The fourth trigger is an optional desktop screen message. This idle
+        # timer fixture has no screen event, so it must remain None, not False.
+        engine = SimpleNamespace(_runtime=runtime, _drain_ready_turn_triggers=lambda _: (False, True, False, None))
         result = await values["_prepare_turn_start_context"](engine, "timeout")
         self.assertEqual(result, ([], None, False, False, False))
 

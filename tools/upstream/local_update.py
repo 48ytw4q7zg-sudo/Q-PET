@@ -190,7 +190,9 @@ def source_modes(source: Path, names: set[str]) -> dict[str, str]:
     modes = {}
     if (source / ".git").exists():
         top = git(source, "rev-parse", "--show-toplevel", isolated=True).stdout.decode().strip()
-        if plain(Path(top)) != source:
+        # Git expands Windows 8.3 names such as RUNNER~1 while Python may
+        # retain them. Reject links first, then compare directory identity.
+        if not plain(Path(top)).samefile(source):
             raise LocalFailure("source_invalid")
         raw = git(source, "-c", "core.fsmonitor=false", "ls-files", "--stage", "-z", isolated=True).stdout
         for entry in raw.split(b"\0"):

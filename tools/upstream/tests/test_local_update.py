@@ -324,6 +324,40 @@ class SourceSnapshotTests(unittest.TestCase):
         local.source_snapshot(self.source, destination)
         self.assertTrue(git(destination, "ls-files", "--stage", "tools/Install-QPetSuite.ps1").stdout.startswith(b"100755 "))
 
+    @unittest.skipUnless(os.name == "nt", "Windows short directory aliases require Win32")
+    def test_windows_short_path_alias_keeps_the_same_git_repository_identity(self):
+        import ctypes
+        from ctypes import wintypes
+        get_short = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+        get_short.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+        get_short.restype = wintypes.DWORD
+        size = get_short(str(self.source), None, 0)
+        if not size:
+            self.skipTest("The fixture filesystem does not provide Windows short names")
+        buffer = ctypes.create_unicode_buffer(size)
+        length = get_short(str(self.source), buffer, size)
+        self.assertGreater(length, 0)
+        self.assertLess(length, size)
+        alias = Path(buffer.value)
+        if alias == self.source:
+            self.skipTest("The fixture filesystem does not create a distinct short alias")
+        self.assertTrue(alias.samefile(self.source))
+        git(self.source, "init", "--quiet", isolated=True)
+        git(self.source, "add", "--", "tools", "vendor", "deploy/components.lock.json", "deploy/upstream-policy.json", "SHA256SUMS.txt", isolated=True)
+        git(self.source, "update-index", "--chmod=+x", "tools/Install-QPetSuite.ps1", isolated=True)
+        destination = self.base / "isolated"
+        local.source_snapshot(alias, destination)
+        self.assertTrue(git(destination, "ls-files", "--stage", "tools/Install-QPetSuite.ps1").stdout.startswith(b"100755 "))
+
+    def test_git_reported_top_must_be_the_same_real_directory(self):
+        git(self.source, "init", "--quiet", isolated=True)
+        outside = self.base / "another-repository"
+        outside.mkdir()
+        result = local.subprocess.CompletedProcess([], 0, (str(outside) + "\n").encode(), b"")
+        with patch.object(local, "git", return_value=result), self.assertRaisesRegex(local.LocalFailure, "source_invalid"):
+            local.source_snapshot(self.source, self.base / "isolated")
+        self.assertFalse((self.base / "isolated").exists())
+
     def test_copy_verifies_byte_identity_even_if_source_changes_during_copy(self):
         source, target = self.base / "source", self.base / "target"
         source.write_bytes(b"before")

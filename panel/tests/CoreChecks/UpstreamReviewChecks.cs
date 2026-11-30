@@ -25,6 +25,8 @@ internal static class UpstreamReviewChecks
         var beforeSha = new string('b', 40);
         var releaseSha = new string('c', 40);
         var tipSha = new string('a', 40);
+        string[] cooperationPaths = ["src/maisaka/reasoning_engine.py", "src/Planner/turn.py",
+            "src/reasoning/executor.py", "src/chat_loop/loop.py", "src/desktop_pet/bridge.py"];
         var clock = DateTimeOffset.Parse("2026-11-30T12:00:00Z");
         var ready = true;
         var available = true;
@@ -103,7 +105,8 @@ internal static class UpstreamReviewChecks
                 {
                     new { filename = "src/platform/host_gateway_ws.py", status = "modified", patch = "+ Critical forward WebSocket receipt contract." },
                     new { filename = "build/requirements.txt", status = "modified", patch = "+ Changed runtime dependency." },
-                }).ToArray() : new[]
+                }).Concat(cooperationPaths.Select(filename => new
+                { filename, status = "modified", patch = "+ Cooperative trigger and dialogue contract changed." })).ToArray() : new[]
                 {
                     new { filename = "docs/onebot-v11.md", status = "modified", patch = "+ Forward WebSocket compatibility and receipt shape changed." },
                     new { filename = "src/plugin_gateway.py", status = "modified", patch = "+ Recheck authenticated session before file dispatch." },
@@ -264,6 +267,11 @@ internal static class UpstreamReviewChecks
                         item.Excerpt.IndexOf("docs/onebot-0.md", StringComparison.Ordinal) &&
                         item.Excerpt.Contains("build/requirements.txt") && !item.Excerpt.Contains("docs/onebot-8.md")),
                     "bounded review evidence prioritizes real forward-WebSocket and Host contracts over alphabetically earlier documentation");
+                check(changes.All(item => cooperationPaths.All(path => item.Excerpt.Contains(path) &&
+                        item.Excerpt.IndexOf(path, StringComparison.Ordinal) < item.Excerpt.IndexOf("docs/onebot-0.md", StringComparison.Ordinal)) &&
+                        item.Excerpt.Split('\n').Count(line => line.EndsWith(" (modified)", StringComparison.Ordinal)) == 8 &&
+                        item.Excerpt.Length <= 2400 && !item.Excerpt.Contains("docs/onebot-1.md")),
+                    "Maisaka reasoning, Planner, chat loops and desktop-pet contracts precede documentation within the unchanged eight-file evidence limit");
             }
             phase = "normal";
             var validState = File.ReadAllText(stateFile);

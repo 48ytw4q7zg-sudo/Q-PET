@@ -435,7 +435,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         // documentation before showing a changed gateway or Host API contract.
         if (Regex.IsMatch(path, "(^|/)(docs?|documentation)(/|$)|(^|/)readme([.]|$)", RegexOptions.IgnoreCase)) return 3;
         if (Regex.IsMatch(path, "onebot|websocket|(^|[/_.-])ws([/_.-]|$)|protocol|gateway|platform|host|sdk|api|cooperat|receipt|(^|/)(files?|media)(/|[.])", RegexOptions.IgnoreCase)) return 0;
-        if (Regex.IsMatch(path, "plugin|session|agent", RegexOptions.IgnoreCase)) return 1;
+        if (Regex.IsMatch(path, "plugin|session|agent|maisaka|planner|reasoning|chat_loop|desktop_pet", RegexOptions.IgnoreCase)) return 1;
         return Regex.IsMatch(path, "build|package|lock|requirements|pyproject", RegexOptions.IgnoreCase) ? 2 : 4;
     }
 
