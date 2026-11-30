@@ -36,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
+from runtime_versions import pinned_versions
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 MODEL = "cn/qpet-runtime-fixture"
@@ -107,6 +108,7 @@ def free_port() -> int:
 
 
 def run(python: Path, keep: bool = False, source: bool = False) -> dict:
+    expected_version = pinned_versions()["astrbot"]
     if not python.is_file():
         raise RuntimeError("The supplied Python executable does not exist.")
     if not source:
@@ -115,7 +117,7 @@ def run(python: Path, keep: bool = False, source: bool = False) -> dict:
         if inspected.returncode:
             raise RuntimeError("The selected environment does not have AstrBot installed.")
         installation = json.loads(inspected.stdout)
-        if installation != {"version": "4.29.4", "localWheel": True, "bundledDashboard": True}:
+        if installation != {"version": expected_version, "localWheel": True, "bundledDashboard": True}:
             raise RuntimeError("This smoke test requires the pinned local AstrBot wheel with its bundled Dashboard.")
     spec = importlib.util.spec_from_file_location("suite_configure_smoke", REPOSITORY / "tools/suite/configure.py")
     configure = importlib.util.module_from_spec(spec)
@@ -358,7 +360,7 @@ def run(python: Path, keep: bool = False, source: bool = False) -> dict:
                     raise RuntimeError("Actual AstrBot output attachment download returned different media bytes.")
         if fixture_errors:
             raise RuntimeError("; ".join(sorted(set(fixture_errors))))
-        return {"ok": True, "runtime": "AstrBot 4.29.4 vendored source" if source else "AstrBot 4.29.4 local wheel", "apiKeyAuth": True, "invalidKeyRejected": True,
+        return {"ok": True, "runtime": f"AstrBot {expected_version} " + ("vendored source" if source else "local wheel"), "apiKeyAuth": True, "invalidKeyRejected": True,
                 "sharedPersona": True, "fullModelId": MODEL, "modelRequests": len(calls), "scopedToolCallbacks": len(callbacks),
                 "sseFinalReply": True, "multipartUpload": True, "inputImageReachedModel": True,
                 "outputAttachmentTypes": sorted(saved.values()), "outputAttachmentBytes": True,

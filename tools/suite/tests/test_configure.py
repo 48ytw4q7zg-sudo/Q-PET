@@ -79,7 +79,24 @@ class SuiteConfigTests(unittest.TestCase):
         }
 
     def llbot_plugins(self):
-        return self.read_json("apps/llbot/9.0.6/bin/llbot/data/instances/qpet-suite/plugins.json")
+        return self.read_json(f"apps/llbot/{suite.llbot_version()}/bin/llbot/data/instances/qpet-suite/plugins.json")
+
+    def test_version_updates_stay_within_explicit_configuration_families(self):
+        lock = json.loads((MODULE_PATH.parents[2] / "deploy/components.lock.json").read_text("utf-8-sig"))
+        current = suite.configuration_versions(lock)
+        patch = json.loads(json.dumps(lock))
+        parts = current["maibot"].split(".")
+        patch["components"]["maibot"]["version"] = ".".join(parts[:2] + [str(int(parts[2]) + 1)])
+        self.assertEqual(suite.configuration_versions(patch)["maibot"], patch["components"]["maibot"]["version"])
+        for invalid in ("2.0.0", "1.4.7", "1.5.0-beta.1", "latest"):
+            with self.subTest(version=invalid):
+                patch["components"]["maibot"]["version"] = invalid
+                with self.assertRaises(suite.ConfigError):
+                    suite.configuration_versions(patch)
+        patch = json.loads(json.dumps(lock))
+        patch["components"]["llbot"]["sourceCommit"] = "main"
+        with self.assertRaises(suite.ConfigError):
+            suite.configuration_versions(patch)
 
     def test_init_denies_all_qq_and_only_binds_loopback(self):
         state = self.initialize()
@@ -184,11 +201,11 @@ class SuiteConfigTests(unittest.TestCase):
         astr["provider_sources"].append({"id": "custom-provider", "key": ["other-key"]})
         astr["agent_runner"]["config"]["custom_setting"] = {"enabled": True}
         self.write_json(astr_path, astr)
-        plugin_path = "apps/llbot/9.0.6/bin/llbot/data/instances/qpet-suite/plugins.json"
+        plugin_path = f"apps/llbot/{suite.llbot_version()}/bin/llbot/data/instances/qpet-suite/plugins.json"
         plugins = self.llbot_plugins()
         plugins["entries"].append({"id": "my-plugin", "name": "custom", "config": {"hello": "world"}})
         self.write_json(plugin_path, plugins)
-        auth = self.root / "apps/llbot/9.0.6/bin/llbot/data/webui_token.txt"
+        auth = self.root / f"apps/llbot/{suite.llbot_version()}/bin/llbot/data/webui_token.txt"
         auth.write_text("unchanged-ui-password", encoding="utf-8")
         suite.run(self.root, "apply", self.full_patch())
         astr = self.read_json(astr_path)
@@ -231,7 +248,7 @@ class SuiteConfigTests(unittest.TestCase):
         plugins = self.llbot_plugins()
         nt = next(x for x in plugins["entries"] if x["name"] == suite.NTQQ)
         nt["config"]["autoLoginUin"] = "123456001"
-        self.write_json("apps/llbot/9.0.6/bin/llbot/data/instances/qpet-suite/plugins.json", plugins)
+        self.write_json(f"apps/llbot/{suite.llbot_version()}/bin/llbot/data/instances/qpet-suite/plugins.json", plugins)
         suite.run(self.root, "apply", {})
         nt = next(x for x in self.llbot_plugins()["entries"] if x["name"] == suite.NTQQ)
         self.assertEqual(nt["config"]["autoLoginUin"], "123456001")
@@ -242,7 +259,7 @@ class SuiteConfigTests(unittest.TestCase):
     def test_malformed_late_config_does_not_partially_write_early_files(self):
         self.initialize()
         private = (self.root / "config/suite.json").read_bytes()
-        manager_path = self.root / "apps/llbot/9.0.6/bin/llbot/data/manager.json"
+        manager_path = self.root / f"apps/llbot/{suite.llbot_version()}/bin/llbot/data/manager.json"
         manager = manager_path.read_bytes()
         path = self.root / "instances/maibot/config/adapter_policy.toml"
         path.write_text("invalid = [", encoding="utf-8")
@@ -396,7 +413,7 @@ class SuiteConfigTests(unittest.TestCase):
         self.write_json("state/install.json", {"sourceMode": "Vendor", "paths": {"llbotWorkingDirectory": str(self.root / "instances/llbot")}})
         self.initialize()
         self.assertTrue((self.root / "instances/llbot/data/manager.json").is_file())
-        self.assertFalse((self.root / "apps/llbot/9.0.6/bin/llbot/data").exists())
+        self.assertFalse((self.root / f"apps/llbot/{suite.llbot_version()}/bin/llbot/data").exists())
         self.write_json("state/install.json", {"sourceMode": "Vendor", "paths": {"llbotWorkingDirectory": str(self.root.parent / "outside")}})
         with self.assertRaises(suite.ConfigError):
             suite.run(self.root, "validate", self.full_patch())

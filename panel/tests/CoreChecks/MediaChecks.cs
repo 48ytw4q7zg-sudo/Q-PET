@@ -257,10 +257,14 @@ internal static class MediaChecks
             check(receipt?["status"]?.ToString() == "failed", "rejected private media retains its final failure for delayed status queries");
         }
         using (var response = await http.PostAsJsonAsync("bridge/v1/astrbot/deliveries", Body(scope.AstrSessionId, "qq-file", new JsonArray(Media("file", Encoding.UTF8.GetBytes("file"), "report.txt")))))
-            check(response.StatusCode == HttpStatusCode.BadRequest && sent.Count == 2, "generic file output is rejected for QQ rather than sending an internal filename as a message");
+        {
+            var receipt = await response.Content.ReadFromJsonAsync<JsonObject>();
+            check(receipt?["status"]?.ToString() == "uncertain" && sent.Count == 3,
+                "a generic QQ file requires an actual file receipt, never a fabricated text-message acknowledgement");
+        }
         options = options with { Groups = [] };
         using (var response = await http.PostAsJsonAsync("bridge/v1/astrbot/deliveries", delivery))
-            check(response.StatusCode == HttpStatusCode.BadRequest && sent.Count == 2, "revoked scope permission is rechecked even for a previously completed delayed delivery");
+            check(response.StatusCode == HttpStatusCode.BadRequest && sent.Count == 3, "revoked scope permission is rechecked even for a previously completed delayed delivery");
     }
 
     private sealed class NonSeekable(byte[] bytes) : MemoryStream(bytes)

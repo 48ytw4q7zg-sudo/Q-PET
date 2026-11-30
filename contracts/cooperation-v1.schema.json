@@ -62,17 +62,125 @@
     "astrDeliveryReceipt": {
       "type": "object", "required": ["ok", "status"], "additionalProperties": false,
       "properties": {"ok": {"type": "boolean"}, "status": {"enum": ["sent", "failed", "uncertain", "not_found", "pending"]},
-        "receipt": {"type": ["integer", "null"]}, "error": {"type": ["string", "null"]}}
+        "receipt": {"type": ["integer", "null"]}, "error": {"type": ["string", "null"]},
+        "receipts": {"type": ["array", "null"], "maxItems": 64, "items": {"$ref": "#/$defs/qqActionReceipt"}},
+        "fileReceipts": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/qqActionReceipt"}},
+        "completedActions": {"type": "integer", "minimum": 0, "maximum": 64},
+        "totalActions": {"type": "integer", "minimum": 0, "maximum": 64}}
     },
     "action": {
       "type": "object", "required": ["protocol", "sessionId", "action"], "additionalProperties": false,
       "properties": {"protocol": {"$ref": "#/$defs/protocol"}, "sessionId": {"$ref": "#/$defs/id"},
         "action": {"enum": ["doze", "stretch", "coffee", "inspect", "snack", "blush", "cube", "surprise"]}}
     },
+    "qqActionReceipt": {
+      "type": "object",
+      "required": [
+        "kind",
+        "action",
+        "accountId",
+        "targetId",
+        "direct",
+        "part"
+      ],
+      "additionalProperties": false,
+      "description": "A receipt returned by the actual OneBot action. A file_id acknowledges a file upload and never becomes a message_id.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "message",
+            "file"
+          ]
+        },
+        "action": {
+          "enum": [
+            "send_private_msg",
+            "send_group_msg",
+            "upload_private_file",
+            "upload_group_file"
+          ]
+        },
+        "accountId": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        },
+        "direct": {
+          "type": "boolean"
+        },
+        "part": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 63
+        },
+        "messageId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fileId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "file"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fileId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "messageId": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "fileId"
+            ]
+          },
+          "else": {
+            "properties": {
+              "messageId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "fileId": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "messageId"
+            ]
+          }
+        }
+      ]
+    },
     "deliveryReceipt": {
       "type": "object", "required": ["status"], "additionalProperties": false,
       "properties": {"status": {"enum": ["sent", "failed", "uncertain", "unknown", "sending"]},
-        "qqMessageId": {"type": ["integer", "null"]}, "error": {"type": ["string", "null"]}}
+        "qqMessageId": {"type": ["integer", "null"]}, "error": {"type": ["string", "null"]},
+        "receipts": {"type": ["array", "null"], "maxItems": 64, "items": {"$ref": "#/$defs/qqActionReceipt"}},
+        "fileReceipts": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/qqActionReceipt"}},
+        "completedActions": {"type": "integer", "minimum": 0, "maximum": 64},
+        "totalActions": {"type": "integer", "minimum": 0, "maximum": 64}}
     }
   }
 }

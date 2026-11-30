@@ -232,7 +232,9 @@ class DeliveryOutbox:
             self.entries.pop(entry["deliveryId"], None)
 
     async def _request(self, method: str, url: str, token: str, **kwargs: Any) -> tuple[int, dict]:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15), trust_env=False) as client:
+        # Q-PET gives the complete mixed file/message batch at most 60 seconds.
+        # Status reads stay short; submitting must not cancel a valid file upload.
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=75 if method == "POST" else 15), trust_env=False) as client:
             async with client.request(method, url, headers={"Authorization": "Bearer " + token}, allow_redirects=False, **kwargs) as response:
                 data = bytearray()
                 async for chunk in response.content.iter_chunked(8192):

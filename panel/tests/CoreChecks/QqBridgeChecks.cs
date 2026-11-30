@@ -173,7 +173,7 @@ internal static class QqBridgeChecks
     private static ValueTask SendAsync(WebSocket socket,object value)=>
         socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(value).AsMemory(),WebSocketMessageType.Text,true,CancellationToken.None);
 
-    private sealed class Gateway : IAsyncDisposable
+    internal sealed class Gateway : IAsyncDisposable
     {
         private readonly WebApplication app;
         private int requests,badCredentials,textFrames;
@@ -220,11 +220,17 @@ internal static class QqBridgeChecks
             try{
                 var buffer=new byte[4096];
                 while(socket.State is WebSocketState.Open or WebSocketState.CloseSent){
-                    var frame=await socket.ReceiveAsync(buffer.AsMemory(),context.RequestAborted);
-                    if(frame.MessageType==WebSocketMessageType.Close)break;
+                    using var message=new MemoryStream();
+                    ValueWebSocketReceiveResult frame;
+                    do{
+                        frame=await socket.ReceiveAsync(buffer.AsMemory(),context.RequestAborted);
+                        if(frame.MessageType==WebSocketMessageType.Close)return;
+                        message.Write(buffer,0,frame.Count);
+                        if(message.Length>8*1024*1024)throw new IOException("Fixture action exceeds its bounded upload size.");
+                    }while(!frame.EndOfMessage);
                     if(frame.MessageType==WebSocketMessageType.Text){
                         Interlocked.Increment(ref textFrames);
-                        using var value=JsonDocument.Parse(buffer.AsMemory(0,frame.Count));
+                        using var value=JsonDocument.Parse(message.ToArray());
                         Frames.Writer.TryWrite(value.RootElement.Clone());
                     }
                 }

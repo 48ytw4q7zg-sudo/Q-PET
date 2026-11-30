@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 
 from aiohttp import web
@@ -30,6 +31,7 @@ QQ_GATEWAY = "qpet_cooperation_gateway"
 DESKTOP_GATEWAY = "qpet_desktop_gateway"
 ROUTE_SCOPE = "qpet-cooperation"
 MAX_MEDIA = 5 * 1024 * 1024
+MAX_FILE = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,7 @@ class BridgeSettings:
     bot_qq: str
     owner_qq: str
     groups: frozenset[str]
+    mai_web_port: int = 8001
 
     @property
     def home(self) -> str:
@@ -78,13 +81,14 @@ def load_settings() -> BridgeSettings:
     if len(token) < 32:
         raise ValueError("Q-PET bridge token has not been generated.")
     qpet_port, mai_port = int(ports.get("qpetBridge", 17670)), int(ports.get("maiBridge", 17671))
-    if not 1 <= qpet_port <= 65535 or not 1 <= mai_port <= 65535:
+    mai_web_port = int(ports.get("maibotWeb", 8001))
+    if not all(1 <= port <= 65535 for port in (qpet_port, mai_port, mai_web_port)):
         raise ValueError("Invalid Q-PET bridge port.")
     return BridgeSettings(bool(coop["enabled"]), str(coop.get("dialogueAgent", "maibot")),
                           str(coop.get("toolAgent", "astrbot")), token, qpet_port, mai_port,
                           bool(qq["enabled"]), str(coop.get("botQQ") or qq.get("botQQ") or ""),
                           str(coop.get("ownerQQ") or qq.get("ownerQQ") or ""),
-                          frozenset(str(x) for x in coop.get("groups", [])))
+                          frozenset(str(x) for x in coop.get("groups", [])), mai_web_port)
 
 
 def outgoing_segments(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -118,6 +122,21 @@ def outgoing_segments(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if uri.scheme not in {"http", "https"} or not uri.hostname or uri.username or uri.password:
                 raise ValueError("Media must be an HTTP(S) URL.")
             result.append({"type": {"imageurl": "image", "voiceurl": "record", "videourl": "video"}[kind], "data": {"file": str(data)}})
+        elif kind == "file" and isinstance(data, dict):
+            encoded = str(data.get("base64") or "")
+            if encoded:
+                if len(encoded) > (MAX_FILE + 2) // 3 * 4:
+                    raise ValueError("File exceeds 4 MiB.")
+                binary = base64.b64decode(encoded, validate=True)
+                if not binary or len(binary) > MAX_FILE:
+                    raise ValueError("File is empty or exceeds 4 MiB.")
+                source = "base64://" + encoded
+            else:
+                source = str(data.get("url") or "")
+                uri = urlparse(source)
+                if uri.scheme not in {"http", "https"} or not uri.hostname or uri.username or uri.password:
+                    raise ValueError("File needs bytes or a public download URL; disk paths are not accepted.")
+            result.append({"type": "file", "data": {"file": source, "name": str(data.get("name") or "file-attachment.bin")}})
         elif kind == "face":
             face_id = str(data.get("id", "")) if isinstance(data, dict) else str(data or "")
             if not face_id.isdecimal():
@@ -403,7 +422,44 @@ class QPetBridgePlugin(MaiBotPlugin):
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, RuntimeError) as exc:
             return {"success": False, "error": "AstrBot 协作调用失败：" + type(exc).__name__}
 
-    async def _send(self, message: dict[str, Any], route: dict[str, Any] | None) -> dict[str, Any]:
+    async def _outgoing(self, raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # The Host plugin driver validates file_ref ownership against the actual
+        # stream and supplies a short-lived transfer URL. Only that exact local
+        # API is allowed here; paths and arbitrary localhost downloads are not.
+        settings = await self._reload()
+        prepared = []
+        total = 0
+        async with asyncio.timeout(8):
+            for original in raw:
+                item = dict(original)
+                data = item.get("data")
+                if item.get("type") == "file" and isinstance(data, dict) and data.get("file_ref"):
+                    source = str(data.get("url") or "")
+                    uri = urlparse(source)
+                    if (not re.fullmatch(r"[a-f0-9]{32}", str(data["file_ref"])) or
+                            uri.scheme != "http" or uri.hostname != "127.0.0.1" or uri.port != settings.mai_web_port or
+                            uri.username or uri.password or uri.query or uri.fragment or
+                            not re.fullmatch(r"/api/files/bots/[A-Za-z0-9_-]{1,64}/transfers/[A-Za-z0-9_-]{40,128}", uri.path)):
+                        raise ValueError("File reference has no valid Host-issued transfer URL.")
+                    if self.session is None:
+                        raise RuntimeError("Q-PET bridge session is not open.")
+                    async with self.session.get(source, allow_redirects=False) as response:
+                        if response.status != 200 or (response.content_length or 0) > MAX_FILE:
+                            raise ValueError("Host file transfer was rejected or exceeds 4 MiB.")
+                        binary = bytearray()
+                        async for chunk in response.content.iter_chunked(16384):
+                            binary.extend(chunk)
+                            if len(binary) > MAX_FILE or total + len(binary) > MAX_MEDIA:
+                                raise ValueError("Host file transfer exceeds the delivery limit.")
+                    if not binary:
+                        raise ValueError("Host file transfer is empty.")
+                    total += len(binary)
+                    item["data"] = {"name": str(data.get("name") or "file-attachment.bin"),
+                                    "base64": base64.b64encode(binary).decode("ascii")}
+                prepared.append(item)
+        return outgoing_segments(prepared)
+
+    async def _send(self, message: dict[str, Any], route: dict[str, Any] | None, *, desktop: bool = False) -> dict[str, Any]:
         stream_id = str(message.get("session_id") or "")
         message_id = str(message.get("message_id") or "")
         if not stream_id or not message_id:
@@ -415,27 +471,35 @@ class QPetBridgePlugin(MaiBotPlugin):
         delivery_id = hashlib.sha256((stream_id + "\n" + message_id).encode()).hexdigest()
         try:
             result = await self._call("/bridge/v1/deliveries", {"deliveryId": delivery_id, "streamId": stream_id,
-                "segments": outgoing_segments(message.get("raw_message") or [])})
+                "segments": await self._outgoing(message.get("raw_message") or [])}, timeout=65)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, RuntimeError) as exc:
             return {"success": False, "error": "Q-PET send acknowledgement unavailable: " + type(exc).__name__}
+        files = result.get("fileReceipts") or []
+        metadata = {"qpet_receipts": result.get("receipts") or [], "qq_file_receipts": files,
+                    "completed_actions": result.get("completedActions", 0), "total_actions": result.get("totalActions", 0)}
         if result.get("status") != "sent":
-            return {"success": False, "error": str(result.get("error") or result.get("status") or "Send not acknowledged.")}
-        external_id = str(result.get("qqMessageId") or message_id)
-        callbacks = [] if external_id == message_id else [{"name": "message_id_echo", "payload": {
+            return {"success": False, "error": str(result.get("error") or result.get("status") or "Send not acknowledged."),
+                    "metadata": metadata}
+        if not isinstance(files, list) or any(not isinstance(item, dict) or not item.get("fileId") for item in files):
+            return {"success": False, "error": "Invalid Q-PET file receipt."}
+        if not desktop and result.get("qqMessageId") is None and not files:
+            return {"success": False, "error": "QQ delivery has neither a message receipt nor a file receipt."}
+        external_id = str(result.get("qqMessageId") or (message_id if desktop else ""))
+        callbacks = [] if not external_id or external_id == message_id else [{"name": "message_id_echo", "payload": {
             "content": {"type": "echo", "echo": message_id, "actual_id": external_id}}}]
-        return {"success": True, "external_message_id": external_id, "metadata": {"adapter_callbacks": callbacks}}
+        return {"success": True, "external_message_id": external_id, "metadata": {**metadata, "adapter_callbacks": callbacks}}
 
     @MessageGateway(name=QQ_GATEWAY, route_type="duplex", platform="qq", scope=ROUTE_SCOPE,
-                    description="Q-PET 统一 QQ 收发网关", timeout_ms=35000)
+                    description="Q-PET 统一 QQ 收发网关", timeout_ms=75000)
     async def send_qq(self, message: dict[str, Any], route: dict[str, Any] | None = None,
                       metadata: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
         return await self._send(message, route)
 
     @MessageGateway(name=DESKTOP_GATEWAY, route_type="duplex", platform="qpet_desktop", account_id="qpet", scope=ROUTE_SCOPE,
-                    description="Q-PET 桌面对话网关", timeout_ms=35000)
+                    description="Q-PET 桌面对话网关", timeout_ms=75000)
     async def send_desktop(self, message: dict[str, Any], route: dict[str, Any] | None = None,
                            metadata: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
-        return await self._send(message, route)
+        return await self._send(message, route, desktop=True)
 
 
 def create_plugin() -> QPetBridgePlugin:

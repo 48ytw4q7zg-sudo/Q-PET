@@ -68,6 +68,61 @@ export function capabilityDescription(role, observed, processes = {}) {
   return `${ownership} · ${parts.join('；')}。配置与进程状态不代表模型能力已经测试通过。`;
 }
 
+export function upstreamDescription(value) {
+  if (!value?.available) return value?.error || '当前安装尚未包含上游维护记录，请更新项目后重新运行安装入口。';
+  if (value.lastAttemptStatus === 'failed') return `最近检查失败：${value.error || '未取得完整的新信息'}。之前的版本信息仅作参考，当前安装没有改变。`;
+  if (value.lastAttemptStatus !== 'ok') return '尚未查询 GitHub。点击“立即检查版本”读取上游版本、更新 PR 与 Q-PET 测试状态。';
+  const freshness = value.stale ? '上次查询结果已过期，等待重新检查。' : value.fromCache ? '显示 15 分钟内的缓存结果。' : 'GitHub 元数据查询完成。';
+  return `${freshness} 查询不会安装更新，也不消耗模型 API。`;
+}
+
+export function upstreamMainDescription(value) {
+  if (!/^[a-f0-9]{40}$/i.test(value?.mainCommit || '')) return 'Q-PET main：尚未取得版本。';
+  const sha = value.mainCommit.slice(0, 8);
+  const label = value.stale ? '上次读取的 Q-PET main' : 'Q-PET main';
+  const run = value.mainCheck;
+  if (!run || run.commit !== value.mainCommit) return `${label} ${sha}：尚未找到此提交的完整 CI 结果。`;
+  if (run.status !== 'completed') return `${label} ${sha}：此提交的 CI 尚未完成。`;
+  if (run.conclusion === 'success') return `${label} ${sha}：此提交的${value.mainValidationSource === 'upstream-integration' ? '上游整套验证' : '完整 CI'}已通过；仍需重新安装才能更新本机。`;
+  return `${label} ${sha}：此提交的 CI 未通过（${run.conclusion || '结果未知'}）。`;
+}
+
+export function cooperationReceiptDescription(task) {
+  const parts = task.messageId ? [`消息回执 ${task.messageId}`] : [];
+  const files = (Array.isArray(task.receipts) ? task.receipts : []).filter(receipt => receipt.kind === 'file' && receipt.fileId);
+  if (files.length) parts.push(`${files.length} 个文件已有实际回执`);
+  if (Number.isInteger(task.completedActions) && Number.isInteger(task.totalActions) && task.totalActions > 0 &&
+      task.completedActions >= 0 && task.completedActions <= task.totalActions) parts.push(`交付进度 ${task.completedActions}/${task.totalActions}`);
+  return parts.length ? ' · ' + parts.join(' · ') : '';
+}
+
+export function upstreamStageDescription(report) {
+  return ({
+    prepared: '源码候选已准备，尚未开始完整验证。',
+    ready: '源码候选已准备，尚未开始完整验证。',
+    testing: '候选正在执行完整验证；尚未合并或安装。',
+    merged: '候选已合并到 main；本机更新仍需重新安装。',
+    awaiting_review: '候选完整验证已通过，等待审核合并。',
+    validation_failed: '候选完整验证未通过；未自动合并，现有安装不变。',
+    merge_blocked: '候选合并被阻止，请查看 GitHub 规则与工作流详情；未自动覆盖 main。',
+    identity_changed: '候选或 main 提交已改变，原验证不能用于当前内容。',
+    main_updated_pending_pr: '经过验证的源码已写入 main；PR 合并状态等待 GitHub 确认，本机尚未更新。',
+    needs_revalidation: '合并内容需要重新验证，尚无可信的整套验证成功证明。',
+    blocked: '候选被兼容性或验证检查阻止，等待审核。',
+    failed: '候选准备或发布失败，请查看工作流详情。',
+    unchanged: '本次未产生源码更新。',
+    updated: '候选源码已更新；是否合并请查看 PR 与实际 main 提交。',
+  })[report?.stage] || '尚无候选发布或验证阶段记录。';
+}
+
+export function safeUpstreamLink(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname === 'github.com' && !url.username && !url.password &&
+      (!url.port || url.port === '443') && /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\//.test(url.pathname) ? url.href : '';
+  } catch { return ''; }
+}
+
 export function suitePatch(fields) {
   const groups = Object.fromEntries(['qpetGroups', 'astrbotGroups', 'maibotGroups'].map(name => [name, parseGroups(fields[name] || '')]));
   validateGroupOwnership(groups);
@@ -130,6 +185,19 @@ export function initSuite() {
       <p id="suite-cooperation-status" role="status">正在读取内部连接…</p>
       <ul id="suite-cooperation-tasks" class="suite-task-list"></ul>
     </section>
+    <details class="suite-upstreams">
+      <summary>上游维护与版本</summary>
+      <p id="suite-upstream-policy" class="suite-private-note"></p>
+      <div class="suite-toolbar"><button type="button" data-suite-action="upstreams-check">立即检查版本</button><span id="suite-upstream-links" class="suite-upstream-links"></span></div>
+      <p id="suite-upstream-status" class="suite-status" role="status" aria-live="polite">正在读取维护记录…</p>
+      <p id="suite-upstream-installed" class="suite-private-note"></p>
+      <p id="suite-upstream-main"></p>
+      <p id="suite-upstream-automation" class="suite-private-note"></p>
+      <p id="suite-upstream-report" class="suite-private-note"></p>
+      <div class="suite-version-scroll"><table class="suite-version-table"><thead><tr><th>组件</th><th>本机已安装</th><th>安装锁版本</th><th>上游最新稳定版</th><th>仓库检查候选</th></tr></thead><tbody id="suite-upstream-components"></tbody></table></div>
+      <p id="suite-upstream-prs" class="suite-private-note"></p>
+      <p class="suite-private-note">上游新版本、仓库已验证版本和本机已安装版本分别显示。更新 PR 合并后，更新项目源码并运行 Install-QPetSuite.cmd 才会更新本机。此处只读取公开 GitHub 信息，不会停止组件或更改配置。</p>
+    </details>
     <form id="suite-form" class="suite-form" autocomplete="off">
       <fieldset>
         <legend>1 · 模型接口</legend>
@@ -229,7 +297,7 @@ export function initSuite() {
   const modelResult = mount.querySelector('#suite-model-result');
   const agentResult = mount.querySelector('#suite-agent-test-result');
   const elements = form.elements;
-  let snapshot = null, busy = false, dirty = false, refreshing = false;
+  let snapshot = null, maintenance = null, busy = false, dirty = false, refreshing = false;
   const note = (message, error = false) => { status.textContent = message; status.dataset.error = String(error); };
   const fields = () => Object.fromEntries([...elements].filter(e => e.name).map(e => [e.name, e.type === 'checkbox' ? e.checked : e.value]));
 
@@ -249,11 +317,60 @@ export function initSuite() {
       list.replaceChildren(...(Array.isArray(value.tasks) ? value.tasks.slice(0, 8) : []).map(task => {
         const item = document.createElement('li');
         const time = task.at ? new Date(task.at).toLocaleTimeString() : '';
-        const receipt = task.messageId ? ` · 消息回执 ${task.messageId}` : '';
+        const receipt = cooperationReceiptDescription(task);
         item.textContent = `${time} ${task.kind || task.type || '协作任务'}：${states[task.status] || task.status || '等待结果'}${receipt}${task.error ? ` · ${task.error}` : ''}`;
         return item;
       }));
     } catch (error) { label.textContent = `协作状态暂不可用：${error.message}`; list.replaceChildren(); }
+  }
+
+  function renderUpstreams(value) {
+    maintenance = value;
+    const timestamp = at => at && Number.isFinite(Date.parse(at)) ? new Date(at).toLocaleString() : '未记录';
+    const link = (label, url) => {
+      const anchor = document.createElement('a'); anchor.textContent = label;
+      const safe = safeUpstreamLink(url);
+      if (safe) { anchor.href = safe; anchor.target = '_blank'; anchor.rel = 'noopener noreferrer'; }
+      return anchor;
+    };
+    mount.querySelector('#suite-upstream-policy').textContent = !value.available ? ''
+      : `仓库每周检查${value.enabled ? '已配置' : '未启用'} · ${value.schedule === '17 3 * * 1' && value.timezone === 'UTC' ? '每周一 03:17 UTC（北京时间 11:17）' : `${value.schedule} · ${value.timezone}`}。${value.autoMerge ? '兼容更新通过完整 CI 后自动合并；被阻止的更新保留供审核。' : '更新通过 CI 后等待审核合并。'}电脑关机时仓库任务仍可执行；实际启用状态见下方。`;
+    const status = mount.querySelector('#suite-upstream-status');
+    status.textContent = `${upstreamDescription(value)}${value.lastAttemptAt ? ` 最近查询：${timestamp(value.lastAttemptAt)}。` : ''}${value.lastSuccessAt && value.lastAttemptStatus === 'failed' ? ` 上次成功：${timestamp(value.lastSuccessAt)}。` : ''}`;
+    status.dataset.error = String(value.lastAttemptStatus === 'failed' || !value.available);
+    mount.querySelector('#suite-upstream-installed').textContent = `本机 Q-PET 来源：${value.installedCommit ? value.installedCommit.slice(0, 8) + (value.installedDirty === true ? '（安装时源码含本地修改）' : value.installedDirty === false ? '（安装时工作区干净）' : '') : '未记录 Git 提交；ZIP 或旧安装不能据此判定版本'}${value.installedAt ? ` · 安装时间 ${timestamp(value.installedAt)}` : ''}`;
+    mount.querySelector('#suite-upstream-main').textContent = upstreamMainDescription(value);
+    const state = { active: '已启用', disabled_manually: '已被手动停用', disabled_inactivity: '因仓库长期无活动已停用', disabled_fork: 'Fork 工作流尚未启用', deleted: '工作流已删除' }[value.automationState] || '尚未确认';
+    const run = value.automationRun;
+    mount.querySelector('#suite-upstream-automation').textContent = `GitHub 周检工作流：${state}${run ? ` · 最近运行${run.status === 'completed' ? run.conclusion === 'success' ? '成功' : `未成功（${run.conclusion || '结果未知'}）` : '尚未完成'} · ${timestamp(run.at)}` : ' · 尚无运行记录'}${value.stale ? '。当前为旧记录或检查未完成。' : '。'}`;
+    const report = value.report;
+    mount.querySelector('#suite-upstream-report').textContent = !report ? '尚无仓库检查报告。'
+      : report.source !== 'automation-status-branch' ? '当前报告来自安装或 main 基线；尚未读取到自动维护分支的运行报告，不能据此认定周检已成功。'
+      : `仓库最新检查：${({ ok: '成功', failed: '失败', blocked: '被兼容性检查阻止', disabled: '策略已停用' })[report.attemptStatus] || '状态未知'} · ${timestamp(report.attemptAt)}${report.successAt ? `。最近成功检查：${timestamp(report.successAt)}` : ''}。${upstreamStageDescription(report)} 候选版本来自报告；它们不代表本机已安装。`;
+    mount.querySelector('#suite-upstream-links').replaceChildren(link('周检工作流', value.workflowUrl), link('检查报告', value.reportUrl),
+      ...(value.mainCheck?.url ? [link(value.mainValidationSource === 'upstream-integration' ? '当前 main 的上游整套验证' : '当前 main 的 CI', value.mainCheck.url)] : []),
+      ...(value.latestTestedUrl && value.latestTestedCommit !== value.mainCommit ? [link(`最近通过 CI 的 ${value.latestTestedCommit.slice(0, 8)}`, value.latestTestedUrl)] : []));
+    mount.querySelector('#suite-upstream-components').replaceChildren(...(value.components || []).map(row => {
+      const tr = document.createElement('tr');
+      const values = [row.name, row.installedVersion || '未记录', row.bundledVersion || '未记录'];
+      for (const text of values) { const td = document.createElement('td'); td.textContent = text; tr.append(td); }
+      const latest = document.createElement('td');
+      if (row.latestVersion) latest.append(link(row.latestVersion, row.latestUrl)); else latest.textContent = '尚未检查';
+      const label = row.status === 'failed' ? '本次查询失败，旧信息仅供参考' : row.candidateSource === 'github-tag-reference' ? 'GitHub 标签参考，实际发布以报告为准' : ({ available: '比本机新；未经本项目验证', current: '版本号与本机一致', 'installed-newer': '本机版本较新', unverified: '尚未核对本机版本' })[row.status] || '';
+      const note = document.createElement('small'); note.textContent = label; latest.append(note); tr.append(latest);
+      const candidate = document.createElement('td'); candidate.textContent = row.reportCandidateVersion || '暂无';
+      if (row.reportCandidateCommit) { const sha = document.createElement('small'); sha.textContent = row.reportCandidateCommit.slice(0, 8); candidate.append(sha); }
+      tr.append(candidate); return tr;
+    }));
+    const prs = mount.querySelector('#suite-upstream-prs');
+    prs.replaceChildren(document.createTextNode(value.updatePullRequests?.length ? '待处理更新 PR：' : '尚未发现打开的自动更新 PR。'));
+    for (const pr of value.updatePullRequests || []) prs.append(link(`#${pr.number}`, pr.url), document.createTextNode(' '));
+    disable();
+  }
+
+  async function refreshUpstreams() {
+    try { renderUpstreams(await request('/api/suite/upstreams')); }
+    catch (error) { mount.querySelector('#suite-upstream-status').textContent = `维护记录读取失败：${error.message}`; }
   }
 
   function roles() {
@@ -286,7 +403,8 @@ export function initSuite() {
     const repair = snapshot?.status?.relocationRequired === true;
     for (const button of mount.querySelectorAll('button')) {
       const refresh = button.dataset.suiteAction === 'refresh';
-      button.disabled = busy || (!refresh && (snapshot?.installed !== true || repair));
+      const maintenanceCheck = button.dataset.suiteAction === 'upstreams-check';
+      button.disabled = busy || (maintenanceCheck ? maintenance?.available !== true : !refresh && (snapshot?.installed !== true || repair));
     }
     for (const field of form.querySelectorAll('input, textarea, select')) field.disabled = busy || repair;
     roles();
@@ -386,7 +504,7 @@ export function initSuite() {
     if (busy || refreshing) return;
     refreshing = true;
     try {
-      const [value] = await Promise.all([request('/api/suite'), refreshCooperation()]);
+      const [value] = await Promise.all([request('/api/suite'), refreshCooperation(), refreshUpstreams()]);
       render(value); if (announce) note(value.message || '状态已刷新。');
     }
     catch (error) { note(error.message, true); }
@@ -401,7 +519,10 @@ export function initSuite() {
     const model = modelPatch(fields());
     busy = true; disable(); note('正在处理，请稍候…');
     try {
-      if (command === 'models') {
+      if (command === 'upstreams-check') {
+        const value = await request('/api/suite/upstreams/check', {});
+        renderUpstreams(value); note(upstreamDescription(value), value.lastAttemptStatus === 'failed' || !value.available);
+      } else if (command === 'models') {
         const value = await request('/api/suite/models', model);
         elements.modelChoice.replaceChildren(new Option('请选择模型；也可手动填写完整 ID', ''), ...value.models.map(id => new Option(id, id)));
         elements.modelChoice.value = elements.modelId.value;

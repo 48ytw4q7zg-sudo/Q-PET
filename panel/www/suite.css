@@ -29,6 +29,15 @@
 .suite-cooperation p, .suite-task-list { line-height: 1.65; overflow-wrap: anywhere; }
 .suite-task-list { padding-left: 20px; font-size: 13px; }
 .suite-task-list:empty { display: none; }
+.suite-upstreams { margin: 18px 0; border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+.suite-upstreams summary { font-weight: 650; cursor: pointer; }
+.suite-upstreams p { line-height: 1.65; overflow-wrap: anywhere; }
+.suite-upstream-links { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.suite-upstreams a { color: var(--accent, #80b5ef); overflow-wrap: anywhere; }
+.suite-version-scroll { max-width: 100%; overflow-x: auto; }
+.suite-version-table { border-collapse: collapse; width: 100%; min-width: 620px; text-align: left; font-size: 13px; }
+.suite-version-table th, .suite-version-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.suite-version-table small { display: block; margin-top: 5px; color: var(--text-dim); max-width: 210px; line-height: 1.5; }
 .suite-source-details { margin: 12px 0; font-size: 12px; line-height: 1.6; }
 .suite-source-details p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .suite-private-note, .suite-path { font-size: 12px; line-height: 1.6; color: var(--text-dim); overflow-wrap: anywhere; }

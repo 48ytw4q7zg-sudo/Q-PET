@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
+from runtime_versions import pinned_versions
 
 REPOSITORY = next(p for p in Path(__file__).resolve().parents if (p / 'vendor/maibot').is_dir())
 MODEL = 'cn/qpet-maibot-fixture'
@@ -77,12 +78,14 @@ def diagnostic_excerpt(directory: Path, private: dict, model_key: str,
     return result[-30:]
 
 def run(python: Path, keep=False, load_only=False):
+    versions = pinned_versions()
     inspected = subprocess.run([str(python), '-c', "import importlib.metadata,json,pathlib; d=importlib.metadata.distribution('maibot'); u=json.loads(d.read_text('direct_url.json') or '{}'); dashboard=importlib.metadata.distribution('maibot-dashboard'); print(json.dumps({'version':d.version,'localWheel':u.get('url','').startswith('file:') and u.get('url','').endswith('.whl'),'sdk':importlib.metadata.version('maibot-plugin-sdk'),'dashboard':dashboard.version}))"], capture_output=True, timeout=20)
     if inspected.returncode:
         raise RuntimeError('MaiBot, its local Dashboard and SDK must be installed in the supplied environment.')
     installation = json.loads(inspected.stdout)
-    if installation != {'version': '1.4.8', 'localWheel': True, 'sdk': '2.23.0', 'dashboard': '1.10.8'}:
-        raise RuntimeError('Requires the pinned local MaiBot + Dashboard wheels and SDK 2.23.0.')
+    if installation != {'version': versions['maibot'], 'localWheel': True,
+                        'sdk': versions['maiPluginSdk'], 'dashboard': versions['maiDashboard']}:
+        raise RuntimeError('Requires the exact pinned local MaiBot + Dashboard wheels and plugin SDK.')
     spec = importlib.util.spec_from_file_location('qpet_configure_mai_smoke', REPOSITORY / 'tools/suite/configure.py')
     configure = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(configure)
@@ -206,7 +209,7 @@ def run(python: Path, keep=False, load_only=False):
         (directory/'host-loader.log').write_bytes(probe.stdout+probe.stderr)
         if probe.returncode: raise RuntimeError('Actual MaiBot Host registration/schema/Runner validation failed; inspect private host-loader.log.')
         if load_only:
-            return {'ok':True,'runtime':'MaiBot 1.4.8 local wheel','actualHostPluginLoader':True,'realSdkComponents':True,
+            return {'ok':True,'runtime':f"MaiBot {versions['maibot']} local wheel",'actualHostPluginLoader':True,'realSdkComponents':True,
                     'hostRuntimeStarted':False,'qqStarted':False,'realProviderCalled':False,
                     **({'privateInstance':str(directory)} if keep else {})}
         log=(directory/'maibot.log').open('wb')
@@ -239,7 +242,7 @@ def run(python: Path, keep=False, load_only=False):
         if errors: raise RuntimeError('; '.join(sorted(set(errors))))
         if not tool_requests or not any(c['toolResult'] for c in calls): raise RuntimeError('Real MaiBot did not resume its Planner after the Q-PET/AstrBot tool result.')
         if not any(c['persona'] for c in calls): raise RuntimeError('Shared Q-PET persona did not reach the actual MaiBot prompt.')
-        return {'ok':True,'runtime':'MaiBot 1.4.8 local wheel','sdk':'2.23.0','realHostGatewayAccepted':True,'scopedToolCallbacks':len(tool_requests),
+        return {'ok':True,'runtime':f"MaiBot {versions['maibot']} local wheel",'sdk':versions['maiPluginSdk'],'realHostGatewayAccepted':True,'scopedToolCallbacks':len(tool_requests),
             'deferredToolDiscovery':any(c['lookupLoaded'] and 'qpet_lookup' not in c['tools'] for c in calls),
             'modelRequests':len(calls),'fullModelId':MODEL,'sharedPersona':True,'actualDuplexGatewayReply':True,'qqStarted':False,'realProviderCalled':False,
             **({'privateInstance':str(directory)} if keep else {})}

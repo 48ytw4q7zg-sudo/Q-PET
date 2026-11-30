@@ -43,6 +43,8 @@
 
 ## 构建与分发
 
+- 对固定原始 Git 树的完整性复核发现，早期导入遗漏了 LLBot `packages/plugin-sdk/bin/luckylillia-plugin.mjs`、AstrBot `AGENTS.md` 和 `dashboard/src/assets/mdi-subset` 的 CSS、WOFF、WOFF2。现已按锁定提交恢复原始字节；这些是原始源码/资源，不是新写的替代实现。维护器对已经逐文件验证的 vendor 快照显式纳入 Git，避免根目录的 `bin/` 等忽略规则再次漏掉上游文件。
+- `third_party/upstream-snapshots.json` 记录所标明提交的原始来源、逐树指纹和当时的本地差异。自动维护每次以实际当前 Q-PET 提交作为三方合并的本地一侧，并刷新差异记录；它不会把旧快照中的删除直接套用到当前源码。
 - `vendor/maibot/src/A_memorix/.gitattributes` 为自动识别的文本指定 `eol=lf`。该子目录的上游属性覆盖根目录规则，Windows 的 `core.autocrlf=true` 原本会改写 155 个检出文件，导致同一源码的校验不一致。保留逐字节校验，并用真实 Git 检出回归测试确认 LF 与发布 ZIP 一致。
 - NTQQ 快照不包含 `native/production`；按固定官方发布包哈希恢复到 `.runtime/build` 的副本，在原生检查通过后构建。不会以空模块替代。
 - OneBot11 构建通过上游 `scripts/use-ntqq.mjs` 指向本次本地 NTQQ 构建，不使用另一份宿主 SDK 单例。

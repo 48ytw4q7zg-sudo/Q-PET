@@ -307,8 +307,10 @@ try {
         if ($versionOutput.Count -eq 0) { throw ('The private ' + $id + ' executable did not report its version.') }
         $runtimeVersions[$id] = [string]$versionOutput[0]
     }
+    $provenance = Get-QPetSuiteSourceProvenance $sourceRoot $git
     $installation = [ordered]@{ schemaVersion = 1; root = $Root; qpetHome = $qpetData; sourceMode = $SourceMode
         repository = $sourceRoot; installedAt = [DateTime]::UtcNow.ToString('o'); sourceBuild = $sourceBuild
+        repositoryCommit = $provenance.commit; repositoryDirty = $provenance.dirty
         paths = $paths; versions = $versions; runtimeVersions = $runtimeVersions }
     # The generator uses the verified installed paths, including the persistent
     # LLBot working directory instead of guessing a release Desktop layout.

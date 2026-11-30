@@ -5,12 +5,19 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      checkout_ref:
+        description: Exact source commit to validate for upstream maintenance
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: qpet-suite-${{ github.event.pull_request.number || github.ref }}
+  group: qpet-suite-${{ github.event.pull_request.number || inputs.checkout_ref || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -34,6 +41,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.checkout_ref || github.sha }}
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
@@ -57,6 +65,8 @@ jobs:
         run: |
           python -m unittest discover -s tools/suite/tests -p 'test_*.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/upstream/tests -p 'test_*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tools/tests -p 'test_suite_*.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test panel/tests/suite.mjs panel/tests/hit-test.mjs panel/tests/media-view.mjs desktop/window-geometry.test.cjs desktop/main.test.cjs
@@ -64,7 +74,8 @@ jobs:
       - name: Actual MaiBot SDK and HTTP plugin contracts
         shell: pwsh
         run: |
-          python -m pip install --disable-pip-version-check maibot-plugin-sdk==2.23.0 aiohttp
+          $sdk = (Get-Content deploy/components.lock.json -Raw | ConvertFrom-Json).bootstrap.maiPluginSdk.requirement
+          python -m pip install --disable-pip-version-check $sdk aiohttp
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s integrations/tests -p 'test_*.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -94,6 +105,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.checkout_ref || github.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -101,10 +113,7 @@ jobs:
         shell: bash
         run: |
           python -m pip install --disable-pip-version-check uv==0.13.10
-          python -c "import shutil; shutil.copytree('vendor/maibot', '.runtime/maibot-backend-ci/source', ignore=shutil.ignore_patterns('.git', 'node_modules', '.venv', '__pycache__', '*.pyc'))"
-          uv build --no-config --python 3.13 --wheel --out-dir "$PWD/.runtime/maibot-backend-ci/wheels" "$PWD/.runtime/maibot-backend-ci/source"
-          uv venv --python 3.13 .runtime/maibot-backend-ci/venv
-          uv pip install --python .runtime/maibot-backend-ci/venv/bin/python .runtime/maibot-backend-ci/wheels/maibot-1.4.8-py3-none-any.whl 'maibot-dashboard==1.10.8' 'maibot-plugin-sdk==2.23.0' 'silk-python>=0.2.8'
+          python tools/suite/tests/install_maibot_ci.py
       - name: Exercise real Host, Planner, tool discovery and gateway callbacks
         run: python tools/suite/tests/smoke_maibot_runtime.py --python .runtime/maibot-backend-ci/venv/bin/python
         # This fast backend check uses the pinned published Dashboard. The full
@@ -117,6 +126,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.checkout_ref || github.sha }}
       - name: Build vendored frontends and backends, install into one folder
         shell: powershell
         run: |

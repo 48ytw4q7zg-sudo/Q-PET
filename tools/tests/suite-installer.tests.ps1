@@ -65,7 +65,8 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
     $copySource = Join-Path $testRoot 'controller source'
     foreach ($relative in @('tools/Install-QPetSuite.ps1', 'tools/Start-QPetSuite.ps1', 'tools/Stop-QPetSuite.ps1',
         'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'tools/suite/configure.py',
-        'deploy/components.lock.json', 'deploy/suite.example.json', 'deploy/local/secret.txt', 'deploy/suite.json',
+        'deploy/components.lock.json', 'deploy/suite.example.json', 'deploy/upstream-policy.json',
+        'third_party/upstream-status.json', 'deploy/local/secret.txt', 'deploy/suite.json',
         'tools/suite/__pycache__/private.pyc', 'integrations/bridge/plugin.py', 'integrations/bridge/__pycache__/private.pyc')) {
         $fixture = Join-Path $copySource $relative
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $fixture))
@@ -74,9 +75,28 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
     $copyTarget = Join-Path $testRoot 'controller target'
     Copy-QPetSuiteController $copyTarget $copySource
     Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/integrations/bridge/plugin.py')) 'The bridge source must be deployed.'
+    Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/deploy/upstream-policy.json')) 'The read-only panel must receive the locked upstream policy.'
+    Assert-That (Test-Path -LiteralPath (Join-Path $copyTarget 'control/third_party/upstream-status.json')) 'The installation baseline report must remain available offline.'
     foreach ($relative in @('deploy/local', 'deploy/suite.json', 'tools/suite/__pycache__', 'integrations/bridge/__pycache__')) {
         Assert-That (!(Test-Path -LiteralPath (Join-Path $copyTarget ('control/' + $relative)))) 'Private/ignored data must never be copied into the controller.'
     }
+    $gitPath = (Get-Command git -ErrorAction Stop).Source
+    $provenanceRoot = Join-Path $testRoot 'source provenance'
+    [void][IO.Directory]::CreateDirectory($provenanceRoot)
+    $zipProvenance = Get-QPetSuiteSourceProvenance $provenanceRoot $gitPath
+    Assert-That ($zipProvenance.commit -ceq '' -and $null -eq $zipProvenance.dirty) 'A ZIP without Git metadata must report an unknown commit.'
+    Invoke-QPetSuiteNative $gitPath @('-C', $provenanceRoot, 'init', '-q') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $provenanceRoot 'source.txt'), 'source')
+    Invoke-QPetSuiteNative $gitPath @('-C', $provenanceRoot, 'add', '--', 'source.txt') | Out-Null
+    Invoke-QPetSuiteNative $gitPath @('-C', $provenanceRoot, '-c', 'user.name=Q-PET fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture') | Out-Null
+    $cleanProvenance = Get-QPetSuiteSourceProvenance $provenanceRoot $gitPath
+    Assert-That ($cleanProvenance.commit -cmatch '^[a-f0-9]{40}$' -and $cleanProvenance.dirty -eq $false) 'Source installation must report its real clean Git commit.'
+    [IO.File]::AppendAllText((Join-Path $provenanceRoot 'source.txt'), ' changed')
+    $dirtyProvenance = Get-QPetSuiteSourceProvenance $provenanceRoot $gitPath
+    Assert-That ($dirtyProvenance.commit -ceq $cleanProvenance.commit -and $dirtyProvenance.dirty -eq $true) 'Modified source must not masquerade as a pristine commit.'
+    $nestedZip = Join-Path $provenanceRoot 'unpacked-zip'
+    [void][IO.Directory]::CreateDirectory($nestedZip)
+    Assert-That ((Get-QPetSuiteSourceProvenance $nestedZip $gitPath).commit -ceq '') 'A ZIP nested under another checkout must not inherit the parent HEAD.'
     # Both bridges must be physically present where the upstream plugin loaders
     # scan, and reinstalling must retain their instance-owned data.
     $bridgeRoot = Join-Path $testRoot 'bridge deployment'

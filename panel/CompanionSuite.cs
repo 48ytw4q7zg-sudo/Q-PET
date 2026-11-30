@@ -19,6 +19,21 @@ internal sealed class CompanionSuite(string dataDirectory)
     private readonly SemaphoreSlim operation = new(1, 1);
     private static readonly string[] Components = ["All", "llbot", "astrbot", "maibot"];
     private readonly string dataRoot = Path.GetFullPath(dataDirectory);
+    private readonly Dictionary<string, UpstreamMaintenance> upstreamControllers = new(StringComparer.OrdinalIgnoreCase);
+
+    private UpstreamMaintenance Upstreams()
+    {
+        lock (upstreamControllers)
+        {
+            var root = Root;
+            if (!upstreamControllers.TryGetValue(root, out var controller))
+                upstreamControllers[root] = controller = new UpstreamMaintenance(root);
+            return controller;
+        }
+    }
+
+    internal UpstreamMaintenance.Snapshot UpstreamState() => Upstreams().Get();
+    internal Task<UpstreamMaintenance.Snapshot> CheckUpstreamsAsync(CancellationToken ct) => Upstreams().CheckAsync(ct);
 
     internal string Root
     {

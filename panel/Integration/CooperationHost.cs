@@ -73,7 +73,9 @@ internal sealed class CooperationHost(CompanionOrchestrator orchestrator) : IAsy
         {
             ok = result.Status == "sent",
             status = result.Status switch { "unknown" => "not_found", "sending" => "pending", _ => result.Status },
-            receipt = result.QqMessageId, error = result.Error
+            receipt = result.QqMessageId, error = result.Error,
+            receipts = result.Receipts ?? [], fileReceipts = result.FileReceipts,
+            completedActions = result.CompletedActions, totalActions = result.TotalActions
         };
         group.MapPost("/astrbot/deliveries", async (JsonObject body, CancellationToken ct) =>
         {

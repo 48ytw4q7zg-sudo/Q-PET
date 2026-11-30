@@ -206,6 +206,8 @@ internal static class Program
         app.MapGet("/api/state", async (CancellationToken ct) => Results.Json(await service.ReadAsync(ct), Json));
         app.MapGet("/api/suite", async (CancellationToken ct) => Results.Json(await suite.StateAsync(ct), Json));
         app.MapGet("/api/suite/astrbot-configs", async (CancellationToken ct) => Results.Json(await suite.AstrBotConfigurationsAsync(ct), Json));
+        app.MapGet("/api/suite/upstreams", () => Results.Json(suite.UpstreamState(), Json));
+        app.MapPost("/api/suite/upstreams/check", async (CancellationToken ct) => Results.Json(await suite.CheckUpstreamsAsync(ct), Json));
         app.MapGet("/api/cooperation",()=>Results.Json(new{
             runtime=service.Social.Cooperation.Snapshot,tasks=service.Social.Cooperation.RecentTasks,
             host=new{running=bridgeHost is not null,port=bridgeHost?.Port,error=bridgeError}},Json));

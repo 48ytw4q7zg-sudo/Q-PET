@@ -284,10 +284,13 @@ internal sealed class SocialEngine : IAsyncDisposable
         if(result.Sent&&result.MessageId is {Length:>0} sentId){
             var text=string.Concat(segments.Select(s=>s?["type"]?.GetValue<string>()=="text"?s?["data"]?["text"]?.ToString():"["+s?["type"]?.GetValue<string>()+"]"));
             cooperationMemory.Record(scope.Key,"sent:"+sentId,"Q-PET",text,true,DateTimeOffset.UtcNow,true);
+        }else if(result.Sent&&result.Receipt is {FileId:{Length:>0}} file){
+            cooperationMemory.Record(scope.Key,"sent-file:"+file.FileId,"Q-PET","[文件] "+file.Name,true,DateTimeOffset.UtcNow,true);
         }
         return new(result.Status=="unknown"?"uncertain":result.Status,
             long.TryParse(result.MessageId,out var messageId)?messageId:null,
-            result.Sent?null:result.Status=="unknown"?"未取得 QQ 消息回执；不会自动重发。":"QQ 未连接或此消息未获授权。");
+            result.Sent?null:result.Status=="unknown"?"未取得 QQ 发送回执；不会自动重发。":"QQ 未连接、此消息未获授权或网关执行失败。",
+            result.Receipt is {} receipt?[receipt]:null,result.Sent?1:0,1);
     }
     private void RememberSent(string scope,string id,string text)
     {

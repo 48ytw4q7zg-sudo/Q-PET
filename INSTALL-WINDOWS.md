@@ -2,13 +2,15 @@
 
 本指南对应 **Vendor 源码融合版**：仓库已有六份上游源码，安装器实际构建这些源码；统一界面配置模型；Q-PET、MaiBot、AstrBot 通过内部协议协作；LLBot 负责 QQ。无需再次克隆六个上游仓库。
 
+实际组件版本与来源见 [版本锁](deploy/components.lock.json) 和 [UPSTREAMS](third_party/UPSTREAMS.md)；每周上游维护及已安装电脑的更新步骤见 [UPSTREAM-UPDATES.md](UPSTREAM-UPDATES.md)。安装目录中的状态与 GitHub 源码版本分别记录，不以文档中的固定版本号代替实际检查。
+
 ## 1. 明确你需要准备什么
 
 | 项目 | 怎样获得 |
 | --- | --- |
 | Windows x64 | 当前支持的桌面安装目标；普通当前用户运行即可 |
 | 完整 Q-PET 项目目录 | GitHub 下载 ZIP 并全部解压，或 Git 克隆 |
-| .NET、Node、uv、Python、Yarn、pnpm、Bun | 安装器自动安装在项目 `.runtime`；无需先全局安装 |
+| .NET、Node、uv、Python、Yarn、pnpm、Bun、Git、FFmpeg/ffprobe | 安装器自动安装在项目 `.runtime`；无需先全局安装 |
 | 模型 | 一个可用的 OpenAI 兼容服务根地址、API Key 和模型 ID；本机 HTTP 或远端 HTTPS |
 | QQ（可选） | 使用 QQ 时准备官方客户端、机器人账号、上游要求的 LLBot Auth Token，并自己完成登录 |
 | 扩展能力（可选） | 视觉、STT、TTS、embedding 与共用人设可在统一页选择；插件服务、知识库资料及原生 Agent 配置仍按对应功能提供 |
@@ -29,7 +31,7 @@
 
 ### 2.2 使用已有 Git 工作区
 
-若已经克隆并合并了本次修正，在当前仓库根目录运行：
+若使用 Git 克隆的工作区，在当前仓库根目录运行：
 
 ```powershell
 git status --short
@@ -208,10 +210,20 @@ Key 保存后输入框清空/不回显属于正常行为，页面会显示是否
 
 1. 用主人账号私聊机器人：“你好”。
 2. 看 Q-PET 统一页的入站、投递、工具和出站记录。
-3. 成功发送应出现 `sent` 与真正的 QQ 消息 ID；只出现 `accepted` 表示 MaiBot 接纳了消息。
+3. 普通消息成功发送应出现 `sent` 与真正的 QQ 消息 ID；普通文件则显示实际文件回执。只出现 `accepted` 表示 MaiBot 接纳了消息。
 4. 用测试群发 `@机器人` 和一句问题；未列入协作群的其他群应不进入协作。
 5. 如需查询类功能，先在 AstrBot 启用真实查询工具，再让 MaiBot执行相关任务。没有查询插件时，不能把模型文本当成联网查询结果。
 6. 测试期间保持一个 QQ 登录链路和一个受管套件，不要同时启动旧 OpenQQ/另一份同账号网关。
+
+### 6.5 验证普通文件和混合回复
+
+1. 先按上一节确认授权私聊及测试群文字收发正常。
+2. 使用 AstrBot 已启用的文件生成插件，或 MaiBot 原生文件能力，产生一个小文本文件。仅让模型声称“已生成”不算完成，插件必须实际返回文件内容。
+3. 在 QQ 检查实际文件能否打开／下载；统一组件的协作任务应显示文件回执数量。群与主人私聊各验证一次。
+4. 文件接口返回 `file_id`，不是普通 `message_id`。纯文件 `sent` 没有普通消息 ID 属于正常结果。
+5. 再验证“文字 + 文件 + 文字”。统一出口按原顺序执行并保存每步回执，全部动作确认后才显示 `sent`。如果中途失败，查看已完成／总动作数量；先检查 QQ 实际收到的部分，再决定后续操作。
+
+文件单个不超过 4 MiB，一批媒体合计不超过 5 MiB；含文件的投递等待总计最多 60 秒。`uncertain` 表示某一步可能已发生但回执丢失，系统不会自动重发整批。传入本机任意磁盘路径会被拒绝，插件需使用受支持的附件／原生文件接口。
 
 ## 7. 更活泼、日常启动和更新
 
@@ -243,23 +255,35 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Set-QPetSuiteSta
 
 1. 在统一页停止三个组件，退出桌宠。
 2. 修改 `vendor/`、`integrations/` 或 Q-PET 自身代码；保留上游许可和修改说明。
-3. 重新运行 `Install-QPetSuite.cmd`。本地源码指纹改变会产生新构建；状态页显示实际加载路径和来源。
-4. 运行测试和资源校验，再提交源文件。所有运行凭据留在 `.runtime`。
+3. 完成对应测试，按下方命令将需要提交的源文件加入 Git，并重新生成、验证资源清单。安装器会核对该清单，不能修改源码后直接跳过这一步。
+4. 重新运行 `Install-QPetSuite.cmd`。本地源码指纹改变会产生新构建；状态页显示实际加载路径和来源。验证后提交并推送源码，所有运行凭据留在 `.runtime`。
 
 ```powershell
 git status --short
 git ls-files .runtime deploy/local
 # 上一条应无输出。不要对这些目录使用 git add -f。
-git add -- panel desktop vendor integrations contracts personas tools deploy third_party README.md INSTALL-WINDOWS.md SOCIAL.md COOPERATION.md CREDITS.md .github
+git add -- panel desktop vendor integrations contracts personas tools deploy third_party README.md INSTALL-WINDOWS.md SOCIAL.md COOPERATION.md CAPABILITIES.md UPSTREAM-UPDATES.md CREDITS.md .github
 python .\tools\file-checksums.py --write
 git add -- SHA256SUMS.txt
 git diff --cached --check
 python .\tools\file-checksums.py
+# 在继续提交前重新运行 Install-QPetSuite.cmd，并完成本轮改动的验收。
 git commit -m "Update integrated Q-PET suite"
 git push
 ```
 
 如果改了新文件却尚未 `git add`，校验清单不会包含它；因此先添加实际要提交的源码，再写清单。ZIP 用户不需要 Git 即可安装，但要同步自己的源码改动需使用 Git 工作区。
+
+### 上游周检与已安装电脑更新
+
+1. 打开 **统一组件 → 上游维护与版本**，点 **立即检查版本**。它只查询公开 GitHub 元数据，不请求模型、不停止组件，也不安装更新。
+2. 分开查看 **本机已安装**、**安装锁版本**、**上游最新稳定版** 和 **仓库检查候选**。新的上游版本号不表示已经通过 Q-PET 的集成验证。
+3. 查看 **当前 main 的 CI／上游整套验证** 和候选阶段。只有与该提交精确对应的验证结果，才可用于判断这份源码。未检查、缓存过期、检查失败、候选正在测试和合并受阻都会单独显示。
+4. 默认周检在 GitHub 每周一 **03:17 UTC（新加坡／北京时间 11:17）** 执行；电脑关机不影响仓库任务。实际是否启用仍以 Actions 工作流与页面读取结果为准。
+5. 确认要安装的源码版本后，停止组件并退出桌宠。Git 工作区先检查个人修改，再快进更新；ZIP 用户取得完整的新源码，不覆盖个人修改，按维护指南保留并迁移 `.runtime`。
+6. 在更新后的目录重新运行 **`Install-QPetSuite.cmd`**，成功后再运行 **`Start-QPetSuite.cmd`**，检查原 API／Agent 设置和 QQ 登录状态。
+
+每周任务维护 GitHub 源码，不会热更新已经运行的电脑。`tools/upstream/set_schedule.py` 可以修改星期、时区、时分及启用／自动合并策略；修改要提交并推送到默认分支才生效。详细命令与状态对照见 [UPSTREAM-UPDATES.md](UPSTREAM-UPDATES.md)。
 
 ## 8. 逐项验收
 
@@ -272,11 +296,14 @@ git push
 | 无 QQ 桌面 | 关闭 QQ 仍可使用 MaiBot/AstrBot 对话 |
 | MaiBot 桥 | 心跳就绪，HTTP 投递 accepted；回复异步到达 |
 | 工具调用 | Recent tasks 出现 tool_completed；失败有对应错误 |
-| QQ 成功 | 出站 sent，含 OneBot 实际 message_id |
+| QQ 普通消息成功 | 出站 sent，含 OneBot 实际 message_id |
+| QQ 文件成功 | 出站 sent，含实际 file_id；纯文件不伪造 message_id |
+| QQ 混合投递中断 | 已确认回执及已完成／总动作数量保留，不重复发送 |
 | 去重 | 相同投递 ID 回调返回既有结果，不发第二次 |
 | 会话隔离 | 群 A、群 B、主人私聊、桌面有独立桥会话 |
 | 动作 | AstrBot 工具请求的是实际八种桌宠动作之一 |
 | 自启动 | 本机登录重启后入口指向当前 .runtime，账号状态需本人检查 |
+| 上游维护页面 | 安装版本、上游候选、精确 main 验证和最近维护阶段分别显示 |
 
 ### 只读状态与端口
 

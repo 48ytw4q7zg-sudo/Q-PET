@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "lastAttempt": {
+    "at": "2026-11-30T04:18:37Z",
+    "status": "ok"
+  },
+  "lastSuccess": {
+    "checkedAt": "2026-11-30T04:18:37Z",
+    "baseCommit": "f02e73dd658be1742ce0c26216dea0f6f8247dd2",
+    "components": [
+      {
+        "id": "llbot",
+        "repository": "LuckyLilliaDev/LuckyLilliaBot",
+        "directory": "vendor/llbot-core",
+        "currentVersion": "9.0.6",
+        "currentCommit": "e10ba3e728693fbe8bbfacb1044c425fbd90f07f",
+        "candidateVersion": "9.0.8",
+        "candidateCommit": "42edd25a4cd06efcc2f51af020be81f038ea4ece",
+        "tag": "v9.0.8",
+        "releaseUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.8",
+        "status": "available",
+        "releaseId": 462423283
+      },
+      {
+        "id": "ntqq",
+        "repository": "LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol",
+        "directory": "vendor/llbot-ntqq",
+        "currentVersion": "1.0.5",
+        "currentCommit": "8a06b90e81357214e31d8b77f91431b51cde3b85",
+        "candidateVersion": "1.0.6",
+        "candidateCommit": "ac7b1d6f12028f99a850c202c60adeded76d9a5d",
+        "tag": "v1.0.6",
+        "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/tag/v1.0.6",
+        "status": "available",
+        "releaseId": 462375828
+      },
+      {
+        "id": "onebot11",
+        "repository": "LuckyLilliaDev/lucky-lillia-plugin-onebot11",
+        "directory": "vendor/llbot-onebot11",
+        "currentVersion": "1.0.4",
+        "currentCommit": "e2b5d593071ab93a6e0a9494306f63b1ace5202d",
+        "candidateVersion": "1.0.4",
+        "candidateCommit": "e2b5d593071ab93a6e0a9494306f63b1ace5202d",
+        "tag": "v1.0.4",
+        "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/tree/v1.0.4",
+        "status": "current"
+      },
+      {
+        "id": "astrbot",
+        "repository": "AstrBotDevs/AstrBot",
+        "directory": "vendor/astrbot",
+        "currentVersion": "4.29.4",
+        "currentCommit": "61335414433db721b3f7ecc93f90deafe0a59d78",
+        "candidateVersion": "4.29.4",
+        "candidateCommit": "61335414433db721b3f7ecc93f90deafe0a59d78",
+        "tag": "v4.29.4",
+        "releaseUrl": "https://github.com/AstrBotDevs/AstrBot/releases/tag/v4.29.4",
+        "status": "current",
+        "releaseId": 429908317
+      },
+      {
+        "id": "maibot",
+        "repository": "Mai-with-u/MaiBot",
+        "directory": "vendor/maibot",
+        "currentVersion": "1.4.8",
+        "currentCommit": "edf42446f123149c57fc79765dd5a8b004b8524c",
+        "candidateVersion": "1.4.9",
+        "candidateCommit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
+        "tag": "v1.4.9",
+        "releaseUrl": "https://github.com/Mai-with-u/MaiBot/releases/tag/v1.4.9",
+        "status": "available",
+        "releaseId": 462198063
+      },
+      {
+        "id": "maiOneBot",
+        "repository": "Mai-with-u/MaiBot-SnowLuma-Adapter",
+        "directory": "vendor/maibot-onebot",
+        "currentVersion": "1.3.3",
+        "currentCommit": "bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
+        "candidateVersion": "1.3.3",
+        "candidateCommit": "bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
+        "tag": "v1.3.3",
+        "releaseUrl": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/releases/tag/v1.3.3",
+        "status": "current",
+        "releaseId": 453814915
+      }
+    ]
+  }
+}

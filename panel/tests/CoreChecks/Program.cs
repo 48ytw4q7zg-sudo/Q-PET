@@ -23,7 +23,9 @@ try
     QqCredentialChecks.Run(root,Check);
     await LocalModelChecks.RunAsync(root,Check);
     await SuiteChecks.RunAsync(root,Check);
+    await UpstreamChecks.RunAsync(root,Check);
     await QqBridgeChecks.RunAsync(Check);
+    await QqFileChecks.RunAsync(root,Check);
     await CooperationChecks.RunAsync(root,Check);
     await MediaChecks.RunAsync(root,Check);
     await CooperationMemoryChecks.RunAsync(root,Check);

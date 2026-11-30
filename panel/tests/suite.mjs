@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capabilityPatch, personaPatch, capabilityDescription } from '../www/suite.mjs';
+import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capabilityPatch, personaPatch, capabilityDescription,
+  upstreamDescription, upstreamMainDescription, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription } from '../www/suite.mjs';
 import { socialSettingsPatch } from '../www/social.mjs';
 
 test('group input accepts Chinese separators, preserves IDs as strings and removes exact duplicates', () => {
@@ -128,4 +129,48 @@ test('capability feedback distinguishes actual configuration, processes and test
   assert.match(configured, /AstrBot 未发现有效任务配置，进程未运行/);
   assert.match(configured, /不代表模型能力已经测试通过/);
   assert.match(capabilityDescription({ mode: 'disabled' }, {}), /已停用.*尚未执行/);
+});
+
+test('upstream status never presents a stale success as the result of a failed check', () => {
+  assert.match(upstreamDescription({ available: true, lastAttemptStatus: 'failed', lastSuccessAt: '2026-11-29', error: 'GitHub 限流' }), /最近检查失败.*旧|最近检查失败.*之前的版本/);
+  assert.match(upstreamDescription({ available: true, lastAttemptStatus: 'ok', stale: true }), /已过期/);
+  assert.match(upstreamDescription({ available: true, lastAttemptStatus: 'ok', fromCache: true }), /15 分钟.*不会安装.*不消耗/);
+  assert.match(upstreamDescription({ available: true, lastAttemptStatus: 'never' }), /尚未查询/);
+});
+
+test('current main requires the exact successful CI head; an older passed head is insufficient', () => {
+  const main = 'a'.repeat(40), older = 'b'.repeat(40);
+  assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: older, status: 'completed', conclusion: 'success' } }), /尚未找到此提交/);
+  assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: main, status: 'in_progress' } }), /尚未完成/);
+  assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: main, status: 'completed', conclusion: 'failure' } }), /未通过/);
+  assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: main, status: 'completed', conclusion: 'success' } }), /已通过.*重新安装/);
+  const attested = upstreamMainDescription({ mainCommit: main, mainValidationSource: 'upstream-integration', mainCheck: { commit: main, status: 'completed', conclusion: 'success' } });
+  assert.match(attested, /上游整套验证已通过/);
+  assert.doesNotMatch(attested, /完整 CI 已通过/);
+});
+
+test('maintenance links only open actual credential-free GitHub HTTPS pages', () => {
+  const valid = 'https://github.com/48ytw4q7zg-sudo/Q-PET/actions/workflows/upstream.yml';
+  assert.equal(safeUpstreamLink(valid), valid);
+  for (const value of ['javascript:alert(1)', 'http://github.com/a/b/c', 'https://github.com.evil.test/a/b/c',
+    'https://private@github.com/a/b/c', 'https://github.com:444/a/b/c', undefined]) assert.equal(safeUpstreamLink(value), '');
+});
+
+test('file deliveries display actual file receipts and partial progress without inventing message IDs', () => {
+  assert.equal(cooperationReceiptDescription({ status: 'sent', messageId: null, receipts: [{ kind: 'file', fileId: 'actual-file-id' }], completedActions: 1, totalActions: 1 }),
+    ' · 1 个文件已有实际回执 · 交付进度 1/1');
+  assert.equal(cooperationReceiptDescription({ status: 'uncertain', messageId: 19, receipts: [{ kind: 'file', fileId: '' }], completedActions: 1, totalActions: 2 }),
+    ' · 消息回执 19 · 交付进度 1/2');
+  assert.equal(cooperationReceiptDescription({ status: 'accepted', receipts: [] }), '');
+});
+
+test('maintenance distinguishes discovery, validation, protected merge and local installation stages', () => {
+  assert.match(upstreamStageDescription({ stage: 'testing' }), /正在执行完整验证.*尚未合并或安装/);
+  assert.match(upstreamStageDescription({ stage: 'validation_failed' }), /未通过.*未自动合并/);
+  assert.match(upstreamStageDescription({ stage: 'awaiting_review' }), /已通过.*等待审核/);
+  assert.match(upstreamStageDescription({ stage: 'merge_blocked' }), /被阻止.*未自动覆盖/);
+  assert.match(upstreamStageDescription({ stage: 'identity_changed' }), /提交已改变/);
+  assert.match(upstreamStageDescription({ stage: 'main_updated_pending_pr' }), /已写入 main.*等待.*本机尚未更新/);
+  assert.match(upstreamStageDescription({ stage: 'merged' }), /已合并到 main.*重新安装/);
+  assert.match(upstreamStageDescription({ stage: 'untrusted arbitrary stage' }), /尚无/);
 });
