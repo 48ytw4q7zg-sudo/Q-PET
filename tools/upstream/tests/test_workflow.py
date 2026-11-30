@@ -258,6 +258,9 @@ class FakeGitHub:
             return self.reference()
         if method == "GET" and path.startswith("/git/commits/"):
             return self.commits[path.removeprefix("/git/commits/")]
+        if method == "GET" and path.startswith("/git/trees/"):
+            tree = path.removeprefix("/git/trees/").split("?", 1)[0]
+            return {"sha": tree, "truncated": False, "tree": self.trees[tree]}
         if method == "POST" and path == "/git/blobs":
             sha = hashlib.sha1(body["content"].encode()).hexdigest()
             self.blobs[sha] = body["content"]
@@ -300,6 +303,66 @@ class FakeGitHub:
 
 
 class ReportTreeIdentityTests(unittest.TestCase):
+    def test_weekly_markdown_survives_later_notes_without_republishing_old_source(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "tools/upstream"))
+        import weekly_report
+        from test_weekly_report import OfficialFixture
+        lock = {"components": {key: {"sourceCommit": "a" * 40, "version": "1.0.0", "repository": "https://github.com/" + repo}
+                 for key, (repo, _directory) in weekly_report.KNOWN.items()}}
+        api = FakeGitHub("b" * 40)
+        report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"},
+                  "weekly": weekly_report.collect(OfficialFixture(False), lock, at="2026-11-30T03:17:00Z")}
+        first = workflow.publish_report(api, {}, report)
+        first_entries = {entry["path"]: entry for entry in api.trees[api.commits[first]["tree"]["sha"]]}
+        self.assertIn("docs/upstream-reports/2026-W49.md", first_entries)
+        # Only explicit report archives may carry from previous notes. Source
+        # files and workflows must continue to come from current verified main.
+        api.base = "e" * 40
+        api.commits[api.base] = {"sha": api.base, "tree": {"sha": api.main_tree}, "parents": []}
+        report["weekly"]["checkedAt"] = "2026-12-07T03:17:00Z"
+        second = workflow.publish_report(api, {}, report)
+        entries = {entry["path"]: entry for entry in api.trees[api.commits[second]["tree"]["sha"]]}
+        self.assertEqual(entries["docs/upstream-reports/2026-W49.md"], first_entries["docs/upstream-reports/2026-W49.md"])
+        self.assertIn("docs/upstream-reports/2026-W50.md", entries)
+        self.assertEqual(api.commits[second]["parents"], [{"sha": first}])
+        current_main = {entry["path"]: entry for entry in api.trees[api.main_tree]}
+        for path in current_main:
+            self.assertEqual(entries[path], current_main[path])
+        third = workflow.publish_report(api, {}, {"schemaVersion": 1, "lastAttempt": {"status": "disabled"}})
+        disabled_entries = {entry["path"]: entry for entry in api.trees[api.commits[third]["tree"]["sha"]]}
+        self.assertEqual(disabled_entries["docs/upstream-reports/2026-W49.md"], entries["docs/upstream-reports/2026-W49.md"])
+        self.assertEqual(disabled_entries["docs/upstream-reports/2026-W50.md"], entries["docs/upstream-reports/2026-W50.md"])
+
+    def test_prepare_update_retains_weekly_evidence_after_manage_rewrites_report(self):
+        from test_weekly_report import OfficialFixture
+        lock = {"components": {key: {"sourceCommit": "a" * 40, "version": "1.0.0", "repository": "https://github.com/" + repo}
+                 for key, (repo, _directory) in workflow.weekly_report.KNOWN.items()}}
+        evidence = workflow.weekly_report.collect(OfficialFixture(), lock, at="2026-11-30T03:17:00Z")
+        for failure in (False, True):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "deploy").mkdir()
+                (root / "deploy/components.lock.json").write_text(json.dumps(lock))
+                path = root / "report.json"
+                def manage_run(command, **kwargs):
+                    report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"},
+                              "lastSuccess": {"components": [{"status": "available"}]}}
+                    code = 0
+                    if "apply" in command:
+                        report["stage"] = {"status": "blocked" if failure else "ready"}
+                        code = 2 if failure else 0
+                    path.write_text(json.dumps(report))
+                    return SimpleNamespace(returncode=code)
+                with patch.object(workflow, "policy_at", return_value={"enabled": True}), \
+                     patch.object(workflow, "git", return_value="a" * 40), \
+                     patch.object(workflow.subprocess, "run", side_effect=manage_run), \
+                     patch.object(workflow.weekly_report, "collect", return_value=evidence), \
+                     patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_OUTPUT": "", "GITHUB_STEP_SUMMARY": ""}):
+                    code = workflow.prepare(root, path, root / "worktree", "update")
+                self.assertEqual(code, 2 if failure else 0)
+                self.assertEqual(json.loads(path.read_text())["weekly"], evidence)
+
     def test_report_cannot_select_a_different_source_branch(self):
         api = FakeGitHub("b" * 40)
         with self.assertRaisesRegex(workflow.WorkflowError, "fixed main branch"):
@@ -451,6 +514,7 @@ class PublicationTests(unittest.TestCase):
         for mismatch in ("wrong-tree", "wrong-branch", "ambiguous", "base-moved", None):
             with self.subTest(mismatch=mismatch):
                 # Rebuild the real local candidate for each scenario.
+                (self.directory / "outputs").unlink(missing_ok=True)
                 workflow.git(self.worktree, "reset", "--soft", self.base)
                 workflow.save_report(self.report_path, copy.deepcopy(self.report))
                 self.api.base = self.base
@@ -489,7 +553,10 @@ class PublicationTests(unittest.TestCase):
                             self.publish()
                         self.assertIs(caught.exception, uncertain)
                         self.assertEqual(self.api.report["stage"]["status"], "failed")
-                        self.assertFalse((self.directory / "outputs").exists())
+                        # A failed candidate may notify its successfully saved
+                        # report, but must not output any validation/merge input.
+                        self.assertEqual((self.directory / "outputs").read_text(),
+                                         "report_commit=" + self.api.ref + "\n")
                     else:
                         self.publish()
                         self.assertEqual(self.api.report["stage"]["status"], "testing")
@@ -523,7 +590,8 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("Last attempt: **failed**", text)
         self.assertIn(str(denied), text)
         self.assertIn(saved["stage"]["candidateCommit"], text)
-        self.assertFalse((self.directory / "outputs").exists())
+        self.assertEqual((self.directory / "outputs").read_text(),
+                         "report_commit=" + self.api.ref + "\n")
         self.assertEqual(len(self.pushes), 1)
         self.assertEqual(len([call for call in self.api.calls if call[:2] == ("POST", "/pulls")]), 1)
         self.assertEqual(self.run_git("rev-parse", "main"), self.base)
@@ -736,22 +804,21 @@ class AtomicFinalizationTests(unittest.TestCase):
         self.assertIsNone(self.merged_sha)
         self.assertEqual(self.run_git("rev-parse", "main", directory=self.remote), self.base)
 
-    def test_cleanup_uses_exact_confirmed_candidate_and_merge_without_hiding_merge_result(self):
+    def test_confirmed_merge_retains_candidate_until_manual_archive_and_confirmation(self):
         self.policy["cleanupMergedBranches"] = True
-        invoked = []
         actual_run = subprocess.run
+
         def worker(command, *args, **kwargs):
-            if len(command) > 1 and str(command[1]).endswith("cleanup_branches.py"):
-                invoked.append(command)
-                return SimpleNamespace(returncode=0, stdout=json.dumps({"branches": [
-                    {"name": self.branch, "sha": self.head, "status": "kept_open_pr"}]}))
+            self.assertFalse(len(command) > 1 and str(command[1]).endswith("cleanup_branches.py"))
             return actual_run(command, *args, **kwargs)
+
         with patch.object(workflow.subprocess, "run", side_effect=worker):
             self.finalize()
-        self.assertEqual(len(invoked), 1)
-        self.assertEqual(invoked[0][-6:], ["--branch", self.branch, "--expected-head", self.head, "--expected-main", self.merged_sha])
         self.assertEqual(self.stages[-1]["status"], "merged")
-        self.assertEqual(self.stages[-1]["branchCleanup"]["status"], "kept_open_pr")
+        self.assertEqual(self.stages[-1]["branchCleanup"], {
+            "status": "awaiting_manual_archive_and_confirmation",
+            "name": self.branch, "sha": self.head, "mainCommit": self.merged_sha,
+        })
 
     def test_pending_pr_confirmation_never_launches_branch_cleanup(self):
         self.policy["cleanupMergedBranches"] = True

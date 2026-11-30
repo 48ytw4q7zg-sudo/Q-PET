@@ -141,6 +141,14 @@ class GitFixture(unittest.TestCase):
             sha = parsed.path.removeprefix("/git/commits/")
             return {"sha": sha, "tree": {"sha": self.command("rev-parse", sha + "^{tree}", root=self.remote)},
                     "parents": [{"sha": parent} for parent in self.command("show", "-s", "--format=%P", sha, root=self.remote).split()]}
+        if method == "GET" and parsed.path.startswith("/git/trees/"):
+            sha = parsed.path.removeprefix("/git/trees/")
+            entries = []
+            for line in self.command("ls-tree", "-r", sha, root=self.remote).splitlines():
+                details, name = line.split("\t", 1)
+                mode, kind, blob = details.split()
+                entries.append({"path": name, "mode": mode, "type": kind, "sha": blob})
+            return {"sha": sha, "truncated": False, "tree": entries}
         if method == "GET" and parsed.path == "/contents/" + workflow.STATUS_PATH:
             ref = query["ref"][0]
             result = self.command("show", ref + ":" + workflow.STATUS_PATH, root=self.remote, check=False)
@@ -222,6 +230,21 @@ class GitFixture(unittest.TestCase):
 
 
 class BranchCleanupTests(GitFixture):
+    def test_repository_policy_never_writes_remote_refs_on_automatic_events(self):
+        # Retain PR #13's real-policy safety regression while enforcing #14's
+        # explicit confirmation protocol even when maintenance is enabled.
+        policy_path = Path(__file__).resolve().parents[3] / "deploy/upstream-policy.json"
+        self.policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        plan = self.confirmation()
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_run"}):
+            for mode in ("apply", "archive"):
+                with self.subTest(mode=mode), self.assertRaisesRegex(workflow.WorkflowError, "Automatic events"):
+                    self.run_cleanup(**{mode: True}, confirmation=plan,
+                                     confirmation_sha256=cleanup.plan_digest(plan))
+        self.assertEqual(self.branch("merged")["commit"]["sha"], self.merged)
+        self.assertFalse(self.calls, "Automatic cleanup must not make remote write/API requests")
+        self.assertFalse(self.pushes, "Automatic cleanup must not write remote refs")
+
     def test_apply_without_reviewed_plan_must_not_delete_any_branch(self):
         with self.assertRaisesRegex(workflow.WorkflowError, "confirmation"):
             self.run_cleanup(apply=True)

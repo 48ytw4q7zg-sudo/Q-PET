@@ -78,3 +78,10 @@ Authoritative pinned license links and original copies: [`third_party/UPSTREAMS.
 - Add main protection after observed check names exist: require full suite gates or an equivalent complete-suite gate, no deletion or force push. Preserve a settings description here so a future authorized adjustment is reviewable.
 - Actions create/approve setting is already enabled; no change required. Workflows must not submit their own approving review.
 - Branch deletion: **none authorized by this audit**. First persist `archive/<date>/<branch>` tags and a proposed exact-SHA deletion plan, present it to Q, then execute only the confirmed plan. Never delete release tags or rename main.
+
+
+## Complementary audit retained from PR #13
+
+The concurrent audit at the same baseline contributes the detailed [personal-data inventory](data-storage-audit.md), [license matrix](license-audit.md), [weekly/controller audit](weekly-and-policy-audit.md), and [operation/rollback plan](change-plan.md). Its exact commit `cc518eca9f33a216ab5f3133681769a701ab4ecd` is retained as a merge parent. These documents describe the original baseline; current repairs and CI evidence are tracked in [STATE](../agent/STATE.md).
+
+Its policy-only cleanup pause is superseded by the stricter #14 automatic-read-only / manual-plan / archive / confirmation protocol. The original real-policy regression is retained with assertions that neither remote refs nor API writes can occur on an automatic event. No archive is treated as deletion consent.
