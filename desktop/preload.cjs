@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('qPetDesktop',Object.freeze({
   setExpanded: (value,kind)=>ipcRenderer.send('qpet:expanded',value===true,kind==='tasks'?'tasks':'chat'),
   setPinned: value=>ipcRenderer.send('qpet:pinned',value===true),
   openSettings: ()=>ipcRenderer.send('qpet:settings'),
+  openMaintenance: ()=>ipcRenderer.send('qpet:maintenance'),
   hide: ()=>ipcRenderer.send('qpet:hide'),
   reconnect: ()=>ipcRenderer.send('qpet:reconnect'),
   quit: ()=>ipcRenderer.send('qpet:quit')

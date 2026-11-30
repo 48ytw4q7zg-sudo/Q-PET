@@ -41,6 +41,11 @@ foreach($path in @($archive,$manifestPath,$checksumPath,$notesPath)){if(Test-Pat
 if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $archive -PathType Leaf)){throw 'git archive failed.'}
 $manifest=[ordered]@{schemaVersion=1;product='Q-PET Suite';version=$Version;target='Windows x64';packageType='Integrated source installer';sourceMode='Vendor';commit=$commit;branch=$branch;createdUtc=[DateTime]::UtcNow.ToString('o');components=@('Q-PET','LLBot','AstrBot','MaiBot');vendoredSources=@('llbot-core','llbot-ntqq','llbot-onebot11','astrbot','maibot','maibot-onebot');firstRun='Extract the ZIP and run Install-QPetSuite.cmd. The installer builds the vendored sources and prepares private runtimes.';credentials='No API keys, QQ login state, databases, logs, or local runtime state are included.'}
 $manifestJson=$manifest|ConvertTo-Json -Depth 8
+$indexTemporary = Join-Path $out ([guid]::NewGuid().ToString('N') + '.git-index.tmp')
+try {
+ Invoke-ReleasePython -Arguments @((Join-Path $root 'tools/suite/release_package.py'), '--write-index', $indexTemporary, '--repository', $root, '--commit', $commit)
+ $indexJson = [IO.File]::ReadAllText($indexTemporary, [Text.Encoding]::UTF8)
+} finally { if(Test-Path -LiteralPath $indexTemporary){Remove-Item -LiteralPath $indexTemporary -Force} }
 $startHere=@'
 Q-PET Suite - Windows x64
 
@@ -73,7 +78,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip=[IO.Compression.ZipFile]::Open($archive,[IO.Compression.ZipArchiveMode]::Update)
 try{
  $utf8=New-Object System.Text.UTF8Encoding($false)
- foreach($pair in @(@{Name='Q-PET-Suite/RELEASE-MANIFEST.json';Content=$manifestJson},@{Name='Q-PET-Suite/START-HERE.txt';Content=$startHere})){
+ foreach($pair in @(@{Name='Q-PET-Suite/RELEASE-MANIFEST.json';Content=$manifestJson},@{Name='Q-PET-Suite/RELEASE-GIT-INDEX.json';Content=$indexJson},@{Name='Q-PET-Suite/START-HERE.txt';Content=$startHere})){
   $entry=$zip.CreateEntry($pair.Name,[IO.Compression.CompressionLevel]::Optimal);$stream=$entry.Open()
   try{$writer=[IO.StreamWriter]::new($stream,$utf8);try{$writer.Write($pair.Content)}finally{$writer.Dispose()}}finally{$stream.Dispose()}
  }

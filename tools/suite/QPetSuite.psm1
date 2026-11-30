@@ -176,8 +176,31 @@ function Complete-QPetSuiteRelocation {
     if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
 }
 
-function Resolve-QPetSuiteRoot {
+function Get-QPetSuiteAnchorRoot {
     param([string]$Root)
+    $full = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
+    $installed = Read-QPetSuiteJson (Join-Path $full 'state/install.json')
+    $anchor = Get-QPetSuiteProperty $installed 'localUpdateRoot'
+    if (!$anchor) { return $full }
+    $anchor = [IO.Path]::GetFullPath($anchor).TrimEnd('\', '/')
+    $generation = Split-Path -Leaf (Split-Path -Parent $full)
+    if ($generation -cnotmatch '^[0-9a-f]{32}$' -or
+        $full -ine [IO.Path]::GetFullPath((Join-Path $anchor ('updates/' + $generation + '/suite'))) -or
+        (Get-QPetSuiteProperty $installed 'root') -ine $full) { throw 'Invalid local update generation binding.' }
+    [void](Assert-QPetSuiteGeneratedPath $anchor ('updates/' + $generation + '/suite') -SkipChildren)
+    $original = Read-QPetSuiteJson (Join-Path $anchor 'state/install.json')
+    $owner = Read-QPetSuiteJson (Join-Path $full 'state/local-upstream-owner.json')
+    if (!$original -or $original.root -ine $anchor -or $original.qpetHome -ine $installed.qpetHome) {
+        throw 'Local update anchor does not match this installation.'
+    }
+    if (!$owner -or $owner.schemaVersion -ne 1 -or $owner.anchorRoot -ine $anchor -or $owner.generation -cne $generation) {
+        throw 'Local update generation ownership is missing.'
+    }
+    return $anchor
+}
+
+function Resolve-QPetSuiteRoot {
+    param([string]$Root, [switch]$IgnoreActivation)
     if ([string]::IsNullOrWhiteSpace($Root)) { $Root = $env:Q_PET_SUITE_ROOT }
     if ([string]::IsNullOrWhiteSpace($Root)) {
         $base = [Environment]::GetFolderPath('LocalApplicationData')
@@ -190,7 +213,21 @@ function Resolve-QPetSuiteRoot {
     foreach ($item in $forbidden) {
         if ($item -and $full -eq $item.TrimEnd('\', '/')) { throw 'Choose a dedicated Q-PET suite directory, not a system or profile root.' }
     }
-    return $full
+    if ($IgnoreActivation) { return $full }
+    $anchor = Get-QPetSuiteAnchorRoot $full
+    $pointer = Read-QPetSuiteJson (Join-Path $anchor 'state/local-upstream-active.json')
+    if (!$pointer) { return $anchor }
+    $generation = Get-QPetSuiteProperty $pointer 'generation'
+    if ((Get-QPetSuiteProperty $pointer 'schemaVersion') -ne 1 -or $generation -cnotmatch '^[0-9a-f]{32}$' -or
+        (Get-QPetSuiteProperty $pointer 'anchorRoot') -ine $anchor) { throw 'Invalid local update activation record.' }
+    $original = Read-QPetSuiteJson (Join-Path $anchor 'state/install.json')
+    if ((Get-QPetSuiteProperty $pointer 'qpetHome') -ine $original.qpetHome -or
+        (Get-QPetSuiteProperty $pointer 'sourceCommit') -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid local update activation provenance.' }
+    $active = [IO.Path]::GetFullPath((Join-Path $anchor ('updates/' + $generation + '/suite')))
+    if ((Get-QPetSuiteProperty $pointer 'activeRoot') -ine $active -or (Get-QPetSuiteAnchorRoot $active) -ine $anchor) {
+        throw 'Local update activation escaped the managed generation directory.'
+    }
+    return $active
 }
 
 function Assert-QPetSuiteWindows {
@@ -372,11 +409,14 @@ function Copy-QPetSuiteController {
     $controller = Join-Path $Root 'control'
     $files = @('tools/Install-QPetSuite.ps1', 'tools/Start-QPetSuite.ps1', 'tools/Stop-QPetSuite.ps1',
         'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'deploy/components.lock.json', 'deploy/suite.example.json',
-        'deploy/upstream-policy.json')
+        'deploy/upstream-policy.json', 'tools/Update-QPetSuite.ps1')
     # Keep deploy/local, deploy/suite.json, caches and runtime data out of the
     # installed controller even when they exist in the developer checkout.
     foreach ($path in @(Get-ChildItem -LiteralPath (Join-Path $Repository 'tools/suite') -File -Force)) {
         if ($path.Extension -in @('.ps1', '.psm1', '.py', '.md')) { $files += 'tools/suite/' + $path.Name }
+    }
+    foreach ($path in @(Get-ChildItem -LiteralPath (Join-Path $Repository 'tools/upstream') -File -Force)) {
+        if ($path.Extension -in @('.ps1', '.py')) { $files += 'tools/upstream/' + $path.Name }
     }
     foreach ($directory in @('third_party', 'integrations', 'contracts', 'personas')) {
         $base = Join-Path $Repository $directory
@@ -391,6 +431,7 @@ function Copy-QPetSuiteController {
     }
     foreach ($relative in $files) {
         $source = Join-Path $Repository $relative
+        if ((Get-Item -LiteralPath $source -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Controller source must not contain file links.' }
         $destination = Join-Path $controller $relative
         if ([IO.Path]::GetFullPath($source) -ieq [IO.Path]::GetFullPath($destination)) { continue }
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
@@ -849,6 +890,7 @@ function Get-QPetSuiteStatus {
 
 function Get-QPetSuiteStartup {
     param([string]$Root)
+    $Root = Get-QPetSuiteAnchorRoot $Root
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
         return [pscustomobject]@{ available = $false; enabled = $false; status = 'Login startup requires Windows.' }
     }

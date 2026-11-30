@@ -1,0 +1,353 @@
+"""Exercise real Git deletion leases and report migration with isolated remotes."""
+from __future__ import annotations
+
+import base64
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from urllib.parse import parse_qs, unquote, urlsplit
+from unittest.mock import patch
+
+from tools.upstream import cleanup_branches as cleanup
+from tools.upstream import workflow
+
+
+class GitFixture(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="qpet-cleanup-test-")
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+        self.repo, self.remote = self.directory / "source", self.directory / "remote.git"
+        self.repo.mkdir()
+        self.command("init", "-b", "main")
+        self.command("config", "core.autocrlf", "false")
+        (self.repo / "source.txt").write_text("base\n")
+        workflow_path = self.repo / ".github/workflows/suite.yml"
+        workflow_path.parent.mkdir(parents=True)
+        workflow_path.write_text("name: Fixture\non: push\njobs: {}\n")
+        self.command("add", ".")
+        self.command("commit", "-m", "base")
+        self.base = self.command("rev-parse", "HEAD")
+        for name in ("protected", "open-pr"):
+            self.command("branch", name)
+        self.command("checkout", "-b", "merged")
+        (self.repo / "source.txt").write_text("integrated\n")
+        self.command("commit", "-am", "feature")
+        self.merged = self.command("rev-parse", "HEAD")
+        self.command("checkout", "main")
+        self.command("merge", "--no-ff", "merged", "-m", "integrate")
+        self.main = self.command("rev-parse", "HEAD")
+        self.command("checkout", "-b", "unmerged")
+        (self.repo / "private-work.txt").write_text("unmerged work\n")
+        self.command("add", ".")
+        self.command("commit", "-m", "unmerged")
+        self.unmerged = self.command("rev-parse", "HEAD")
+        self.command("checkout", "main")
+        self.command("clone", "--bare", str(self.repo), str(self.remote))
+        self.api = self
+        self.repository = cleanup.REPOSITORY
+        self.token = "isolated-test-token"
+        self.policy = {"schemaVersion": 1, "repository": self.repository, "defaultBranch": "main",
+                       "statusRef": workflow.STATUS_REF, "reportPath": workflow.STATUS_PATH,
+                       "cleanupMergedBranches": True}
+        self.protected = {"protected"}
+        self.prs = [{"head": {"ref": "open-pr"}, "base": {"ref": "main"}}]
+        self.calls, self.pushes = [], []
+        self.advance_at_push = None
+        self.advance_main = False
+        self.late_pr = False
+        self.late_protection = False
+        self.main_reads = self.pr_reads = 0
+        self.branch_pages = self.pr_pages = None
+        self.before_notes_update = None
+        self.before_notes_create = None
+
+    def command(self, *args, root=None, data=None, extra_env=None, check=True):
+        env = os.environ.copy()
+        env.update(GIT_AUTHOR_NAME="Q-PET test", GIT_AUTHOR_EMAIL="test@example.invalid",
+                   GIT_COMMITTER_NAME="Q-PET test", GIT_COMMITTER_EMAIL="test@example.invalid")
+        env.update(extra_env or {})
+        value = subprocess.run(["git", "-C", str(root or self.repo), *args], input=data,
+                               capture_output=True, text=True, env=env)
+        if check and value.returncode:
+            raise AssertionError(value.stderr)
+        return value.stdout.strip() if check else value
+
+    def reference(self, name):
+        result = self.command("rev-parse", "--verify", name, root=self.remote, check=False)
+        if result.returncode:
+            return None
+        sha = result.stdout.strip()
+        return {"ref": name, "object": {"sha": sha, "type": self.command("cat-file", "-t", sha, root=self.remote)}}
+
+    def branch(self, name):
+        reference = self.reference("refs/heads/" + name)
+        return {"name": name, "commit": {"sha": reference["object"]["sha"]}, "protected": name in self.protected} if reference else None
+
+    def create_tree(self, entries, base_tree=None):
+        with tempfile.TemporaryDirectory() as directory:
+            env = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
+            self.command("read-tree", base_tree or "--empty", root=self.remote, extra_env=env)
+            for entry in entries:
+                self.command("update-index", "--add", "--cacheinfo", entry["mode"], entry["sha"], entry["path"],
+                             root=self.remote, extra_env=env)
+            return self.command("write-tree", root=self.remote, extra_env=env)
+
+    def create_commit(self, tree, parents, message="report"):
+        args = ["commit-tree", tree]
+        for parent in parents:
+            args += ["-p", parent]
+        sha = self.command(*args, data=message, root=self.remote)
+        return {"sha": sha, "tree": {"sha": tree}, "parents": [{"sha": value} for value in parents]}
+
+    def request(self, method, path, body=None, **kwargs):
+        self.calls.append((method, path, copy.deepcopy(body)))
+        parsed = urlsplit(path)
+        query = parse_qs(parsed.query)
+        if method == "GET" and parsed.path == "/branches":
+            page = int(query["page"][0])
+            if self.branch_pages is not None:
+                return self.branch_pages[page - 1] if page <= len(self.branch_pages) else []
+            names = self.command("for-each-ref", "--format=%(refname:short)", "refs/heads", root=self.remote).splitlines()
+            return [self.branch(name) for name in names][100 * (page - 1):100 * page]
+        if method == "GET" and parsed.path.startswith("/branches/"):
+            name = unquote(parsed.path[len("/branches/"):])
+            if self.late_protection and name == "merged":
+                self.protected.add(name)
+            return self.branch(name)
+        if method == "GET" and parsed.path == "/pulls":
+            self.pr_reads += 1
+            page = int(query["page"][0])
+            if self.pr_pages is not None:
+                return self.pr_pages[page - 1] if page <= len(self.pr_pages) else []
+            return self.prs + ([{"head": {"ref": "merged"}, "base": {"ref": "main"}}]
+                               if self.late_pr and self.pr_reads > 1 else [])
+        if method == "GET" and parsed.path.startswith("/git/ref/"):
+            name = "refs/" + parsed.path[len("/git/ref/"):]
+            if name == "refs/heads/main":
+                self.main_reads += 1
+                if self.advance_main and self.main_reads > 1:
+                    self.command("update-ref", name, self.unmerged, root=self.remote)
+            return self.reference(name)
+        if method == "GET" and parsed.path.startswith("/git/commits/"):
+            sha = parsed.path.removeprefix("/git/commits/")
+            return {"sha": sha, "tree": {"sha": self.command("rev-parse", sha + "^{tree}", root=self.remote)},
+                    "parents": [{"sha": parent} for parent in self.command("show", "-s", "--format=%P", sha, root=self.remote).split()]}
+        if method == "GET" and parsed.path == "/contents/" + workflow.STATUS_PATH:
+            ref = query["ref"][0]
+            result = self.command("show", ref + ":" + workflow.STATUS_PATH, root=self.remote, check=False)
+            if result.returncode:
+                if kwargs.get("missing"):
+                    return None
+                raise workflow.WorkflowError("GitHub API returned HTTP 404 for report content.")
+            return {"encoding": "base64", "content": base64.b64encode(result.stdout.encode()).decode()}
+        if method == "POST" and path == "/git/blobs":
+            return {"sha": self.command("hash-object", "-w", "--stdin", data=body["content"], root=self.remote)}
+        if method == "POST" and path == "/git/trees":
+            return {"sha": self.create_tree(body["tree"], body.get("base_tree"))}
+        if method == "POST" and path == "/git/commits":
+            return self.create_commit(body["tree"], body["parents"], body["message"])
+        if method == "POST" and path == "/git/refs":
+            if self.before_notes_create:
+                callback, self.before_notes_create = self.before_notes_create, None
+                callback(body)
+            result = self.command("update-ref", body["ref"], body["sha"], "0" * 40, root=self.remote, check=False)
+            if result.returncode:
+                raise workflow.WorkflowError("GitHub API returned HTTP 422 for an existing notes ref.")
+            return self.reference(body["ref"])
+        if method == "PATCH" and path == "/git/refs/notes/qpet-upstream-status":
+            self.assertFalse(body["force"])
+            if self.before_notes_update:
+                callback, self.before_notes_update = self.before_notes_update, None
+                callback(body)
+            old = self.reference(workflow.STATUS_REF)["object"]["sha"]
+            if self.command("merge-base", "--is-ancestor", old, body["sha"], root=self.remote, check=False).returncode:
+                raise workflow.WorkflowError("GitHub refused a non-fast-forward notes update.")
+            self.command("update-ref", workflow.STATUS_REF, body["sha"], old, root=self.remote)
+            return self.reference(workflow.STATUS_REF)
+        raise AssertionError((method, path, body))
+
+    def run_cleanup(self, **kwargs):
+        actual_git = cleanup.git
+        def isolated_git(root, *args, token=""):
+            args = list(args)
+            if args[0] == "push":
+                self.pushes.append(args[:])
+                if self.advance_at_push:
+                    name, sha = self.advance_at_push
+                    self.command("update-ref", "refs/heads/" + name, sha, root=self.remote)
+                    self.advance_at_push = None
+            args = [str(self.remote) if value == "https://github.com/" + self.repository + ".git" else value for value in args]
+            return actual_git(root, *args, token=token)
+        with patch.object(cleanup, "git", side_effect=isolated_git):
+            return cleanup.cleanup(self.repo, self.api, self.policy, **kwargs)
+
+    def create_legacy(self, extra_source=False):
+        self.command("checkout", "-b", workflow.LEGACY_STATUS_BRANCH, "main")
+        path = self.repo / workflow.STATUS_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        report = {"schemaVersion": 1, "lastAttempt": {"status": "failed", "error": "Retain the earlier failure"},
+                  "lastSuccess": {"components": [{"id": "llbot", "version": "9.0.8"}]}}
+        path.write_text(json.dumps(report), encoding="utf-8")
+        if extra_source:
+            (self.repo / "source.txt").write_text("unique unmerged code\n")
+        self.command("add", ".")
+        self.command("commit", "-m", "legacy report")
+        sha = self.command("rev-parse", "HEAD")
+        self.command("push", str(self.remote), "HEAD:refs/heads/" + workflow.LEGACY_STATUS_BRANCH)
+        self.command("checkout", "main")
+        return sha, report
+
+
+class BranchCleanupTests(GitFixture):
+    def test_dry_run_and_apply_keep_main_unmerged_protected_and_open_pr_branches(self):
+        plan = self.run_cleanup()
+        self.assertEqual({row["name"]: row["status"] for row in plan["branches"]},
+                         {"main": "kept_main", "merged": "eligible", "open-pr": "kept_open_pr",
+                          "protected": "kept_protected", "unmerged": "kept_unmerged"})
+        self.assertFalse(self.pushes)
+        result = self.run_cleanup(apply=True)
+        self.assertEqual({row["name"]: row["status"] for row in result["branches"]}["merged"], "deleted")
+        self.assertIsNone(self.branch("merged"))
+        self.assertEqual(self.branch("main")["commit"]["sha"], self.main)
+        self.assertEqual(len(self.pushes), 1)
+        self.assertIn("--force-with-lease=refs/heads/merged:" + self.merged, self.pushes[0])
+        self.assertNotIn(self.token, " ".join(self.pushes[0]))
+
+    def test_concurrent_push_is_preserved_by_a_real_git_deletion_lease(self):
+        self.advance_at_push = ("merged", self.unmerged)
+        result = self.run_cleanup(apply=True)
+        self.assertEqual({row["name"]: row["status"] for row in result["branches"]}["merged"], "kept_head_changed")
+        self.assertEqual(self.branch("merged")["commit"]["sha"], self.unmerged)
+        self.assertEqual(len(self.pushes), 1)
+
+    def test_main_advance_open_pr_and_new_protection_stop_deletion(self):
+        for field, expected in (("advance_main", "kept_main_changed"), ("late_pr", "kept_open_pr"), ("late_protection", "kept_protected")):
+            with self.subTest(field=field):
+                self.main_reads = self.pr_reads = 0
+                self.protected = {"protected"}
+                self.command("update-ref", "refs/heads/main", self.main, root=self.remote)
+                setattr(self, field, True)
+                result = self.run_cleanup(apply=True)
+                self.assertEqual({row["name"]: row["status"] for row in result["branches"]}["merged"], expected)
+                self.assertIsNotNone(self.branch("merged"))
+                self.assertFalse(self.pushes)
+                setattr(self, field, False)
+
+    def test_selected_branch_requires_exact_main_and_head(self):
+        result = self.run_cleanup(apply=True, selected="merged", expected_head=self.base, expected_main=self.main)
+        self.assertEqual(result["branches"][0]["status"], "kept_head_changed")
+        result = self.run_cleanup(apply=True, selected="merged", expected_head=self.merged, expected_main=self.base)
+        self.assertEqual(result["branches"][0]["status"], "kept_main_changed")
+        self.assertFalse(self.pushes)
+
+    def test_complete_pagination_includes_later_open_pr_and_branch_pages(self):
+        self.branch_pages = [[{"name": "branch/" + str(index), "protected": False, "commit": {"sha": self.base}} for index in range(100)],
+                             [{"name": "last", "protected": False, "commit": {"sha": self.base}}]]
+        self.pr_pages = [[{"head": {"ref": "foreign/" + str(index)}, "base": {"ref": "main"}} for index in range(100)],
+                         [{"head": {"ref": "last"}, "base": {"ref": "main"}}]]
+        result = self.run_cleanup()
+        self.assertEqual(len(result["branches"]), 101)
+        self.assertEqual(result["branches"][-1]["status"], "kept_open_pr")
+
+
+class ReportNotesTests(GitFixture):
+    def test_report_only_notes_preserve_main_and_append_without_force(self):
+        report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
+        first = workflow.publish_report(self.api, self.policy, report)
+        report["lastAttempt"]["status"] = "failed"
+        second = workflow.publish_report(self.api, self.policy, report)
+        self.assertEqual(workflow.report_at(self.api, self.policy), report)
+        self.assertEqual(self.command("show", "-s", "--format=%P", first, root=self.remote), "")
+        self.assertEqual(self.command("show", "-s", "--format=%P", second, root=self.remote), first)
+        self.assertEqual(self.command("ls-tree", "-r", "--name-only", second, root=self.remote), workflow.STATUS_PATH)
+        trees = [body for method, path, body in self.calls if (method, path) == ("POST", "/git/trees")]
+        self.assertNotIn("base_tree", trees[0])
+        self.assertEqual(trees[1]["base_tree"], self.command("rev-parse", first + "^{tree}", root=self.remote))
+        self.assertEqual(self.branch("main")["commit"]["sha"], self.main)
+        self.assertFalse(any(path.startswith("/git/refs/heads/") or (method == "PUT" and path.startswith("/contents/")) for method, path, _ in self.calls))
+
+    def test_legacy_migration_preserves_exact_report_history_then_leased_branch_deletion(self):
+        old, report = self.create_legacy()
+        self.assertEqual(workflow.report_at(self.api, self.policy), report)
+        plan = self.run_cleanup(selected=workflow.LEGACY_STATUS_BRANCH, expected_head=old, expected_main=self.main)
+        self.assertEqual(plan["branches"][0]["status"], "eligible_after_report_migration")
+        self.assertIsNone(self.reference(workflow.STATUS_REF))
+        result = self.run_cleanup(apply=True, selected=workflow.LEGACY_STATUS_BRANCH, expected_head=old, expected_main=self.main)
+        self.assertEqual(result["branches"][0]["status"], "deleted")
+        notes = self.reference(workflow.STATUS_REF)["object"]["sha"]
+        self.assertEqual(self.command("show", "-s", "--format=%P", notes, root=self.remote), old)
+        def untouched_entries(commit):
+            return [line for line in self.command("ls-tree", "-r", commit, root=self.remote).splitlines()
+                    if line.split("\t", 1)[1] != workflow.STATUS_PATH]
+        original = untouched_entries(old)
+        self.assertTrue(any(line.endswith("\t.github/workflows/suite.yml") for line in original))
+        self.assertEqual(untouched_entries(notes), original)
+        self.assertEqual(self.command("diff-tree", "--no-commit-id", "--name-only", "-r", old, notes, root=self.remote), workflow.STATUS_PATH)
+        self.assertEqual(workflow.report_at(self.api, self.policy), report)
+        self.assertEqual(self.command("merge-base", "--is-ancestor", old, notes, root=self.remote, check=False).returncode, 0)
+        updated_report = {**report, "lastAttempt": {"status": "ok"}}
+        updated = workflow.publish_report(self.api, self.policy, updated_report)
+        self.assertEqual(self.command("show", "-s", "--format=%P", updated, root=self.remote), notes)
+        self.assertEqual(untouched_entries(updated), original)
+        self.assertEqual(self.command("diff-tree", "--no-commit-id", "--name-only", "-r", notes, updated, root=self.remote), workflow.STATUS_PATH)
+        self.assertEqual(workflow.report_at(self.api, self.policy), updated_report)
+        trees = [body for method, path, body in self.calls if (method, path) == ("POST", "/git/trees")]
+        self.assertEqual([body["base_tree"] for body in trees],
+                         [self.command("rev-parse", commit + "^{tree}", root=self.remote) for commit in (old, notes)])
+        self.assertEqual(self.branch("main")["commit"]["sha"], self.main)
+
+    def test_legacy_branch_with_unique_source_is_never_deleted_or_silently_archived(self):
+        old, _ = self.create_legacy(extra_source=True)
+        result = self.run_cleanup(apply=True, selected=workflow.LEGACY_STATUS_BRANCH, expected_head=old, expected_main=self.main)
+        self.assertEqual(result["branches"][0]["status"], "kept_unique_source")
+        self.assertEqual(self.branch(workflow.LEGACY_STATUS_BRANCH)["commit"]["sha"], old)
+        self.assertIsNone(self.reference(workflow.STATUS_REF))
+        self.assertFalse(self.pushes)
+
+    def test_existing_notes_that_do_not_preserve_legacy_history_keep_legacy_branch(self):
+        workflow.publish_report(self.api, self.policy, {"schemaVersion": 1, "lastAttempt": {"status": "ok"}})
+        old, _ = self.create_legacy()
+        result = self.run_cleanup(apply=True, selected=workflow.LEGACY_STATUS_BRANCH, expected_head=old, expected_main=self.main)
+        self.assertEqual(result["branches"][0]["status"], "kept_report_not_archived")
+        self.assertIsNotNone(self.branch(workflow.LEGACY_STATUS_BRANCH))
+
+    def test_concurrent_notes_writer_cannot_be_overwritten(self):
+        report = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}}
+        first = workflow.publish_report(self.api, self.policy, report)
+        competing = None
+        def race(body):
+            nonlocal competing
+            tree = self.command("rev-parse", first + "^{tree}", root=self.remote)
+            competing = self.create_commit(tree, [first], "concurrent report")["sha"]
+            self.command("update-ref", workflow.STATUS_REF, competing, first, root=self.remote)
+        self.before_notes_update = race
+        with self.assertRaisesRegex(workflow.WorkflowError, "non-fast-forward"):
+            workflow.publish_report(self.api, self.policy, {"schemaVersion": 1, "lastAttempt": {"status": "failed"}})
+        self.assertEqual(self.reference(workflow.STATUS_REF)["object"]["sha"], competing)
+
+    def test_report_redirection_and_broken_notes_never_fall_back_to_legacy(self):
+        self.create_legacy()
+        for value in ({"statusBranch": "automation/other"}, {"statusRef": "refs/heads/main"}, {"reportPath": "source.txt"}):
+            with self.subTest(value=value), self.assertRaises(workflow.WorkflowError):
+                workflow.report_at(self.api, {**self.policy, **value})
+        blob = self.command("hash-object", "-w", "--stdin", data="not a commit", root=self.remote)
+        self.command("update-ref", workflow.STATUS_REF, blob, root=self.remote)
+        with self.assertRaises(workflow.WorkflowError):
+            workflow.report_at(self.api, self.policy)
+
+    def test_existing_legacy_head_must_match_migration_lease(self):
+        old, _ = self.create_legacy()
+        self.command("update-ref", "refs/heads/" + workflow.LEGACY_STATUS_BRANCH, self.unmerged, root=self.remote)
+        with self.assertRaisesRegex(workflow.WorkflowError, "changed before migration"):
+            workflow.migrate_legacy_report(self.api, self.policy, old)
+        self.assertIsNone(self.reference(workflow.STATUS_REF))
+        self.assertFalse(self.pushes)
+
+
+if __name__ == "__main__":
+    unittest.main()

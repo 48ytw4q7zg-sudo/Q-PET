@@ -12,6 +12,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
 {
     private const string Project = "48ytw4q7zg-sudo/Q-PET";
     private const string ReportPath = "third_party/upstream-status.json";
+    private const string StatusRef = "refs/notes/qpet-upstream-status";
     private const string StatusBranch = "automation/upstream-status";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(15);
@@ -55,7 +56,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
     }
     internal sealed record CheckRun(string Status, string Conclusion, string Commit, DateTimeOffset? At, string Url);
     internal sealed record PullRequest(int Number, string Commit, string Url);
-    internal sealed record ReportStatus(string AttemptStatus, DateTimeOffset? AttemptAt, DateTimeOffset? SuccessAt, string Stage, string Source);
+    internal sealed record ReportStatus(string AttemptStatus, DateTimeOffset? AttemptAt, DateTimeOffset? SuccessAt, string Stage, string Source, string Commit = "");
     internal sealed class Snapshot
     {
         public bool Available { get; set; }
@@ -66,7 +67,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         public string Schedule { get; set; } = "17 3 * * 1";
         public string Timezone { get; set; } = "UTC";
         public string WorkflowUrl => $"https://github.com/{Project}/actions/workflows/upstream.yml";
-        public string ReportUrl => $"https://github.com/{Project}/blob/{(Report?.Source is "main-seed" or "installed-seed" ? "main" : StatusBranch)}/{ReportPath}";
+        public string ReportUrl => $"https://github.com/{Project}/blob/{(Regex.IsMatch(Report?.Commit ?? "", "^[a-f0-9]{40}$") ? Report!.Commit : Report?.Source == "automation-status-branch" ? StatusBranch : "main")}/{ReportPath}";
         public string PullsUrl => $"https://github.com/{Project}/pulls";
         public string InstalledAt { get; set; } = "";
         public string InstalledCommit { get; set; } = "";
@@ -93,6 +94,8 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
 
     private static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
     private static bool Flag(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+    private static bool OptionalFixed(JsonObject value, string key, string expected) =>
+        !value.TryGetPropertyValue(key, out var node) || node is JsonValue item && item.TryGetValue<string>(out var text) && text == expected;
     private static string Sha(JsonNode? node) => Regex.IsMatch(Text(node), "^[a-fA-F0-9]{40}$") ? Text(node).ToLowerInvariant() : "";
     private static string Version(JsonNode? node)
     {
@@ -132,7 +135,8 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
             if (policy["schemaVersion"] is not JsonValue schema || !schema.TryGetValue<int>(out var schemaVersion) || schemaVersion != 1 ||
                 Text(policy["repository"]) != Project || Text(policy["defaultBranch"]) != "main" ||
                 Text(policy["workflow"]) != "suite.yml" || Text(policy["reportPath"]) != ReportPath ||
-                Text(policy["statusBranch"]) is not ("" or StatusBranch) ||
+                !OptionalFixed(policy, "statusRef", StatusRef) ||
+                !(OptionalFixed(policy, "statusBranch", StatusBranch) || OptionalFixed(policy, "statusBranch", "")) ||
                 Text(policy["channel"]) != "stable" || Text(policy["schedule"]?["timezone"]) != "UTC")
                 throw new InvalidDataException("上游维护策略不受当前面板支持。");
             foreach (var (id, source) in Sources)
@@ -351,18 +355,40 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
             state.LatestTestedCommit = sha;
             state.LatestTestedUrl = verificationUrl;
         }
-        JsonNode content;
-        var reportSource = "automation-status-branch";
-        try { content = await GetApiAsync(Project, "/contents/" + ReportPath + "?ref=" + Uri.EscapeDataString(StatusBranch), ct); }
+        JsonNode? statusReference;
+        try { statusReference = await GetApiAsync(Project, "/git/ref/" + StatusRef[5..], ct); }
         catch (ApiFailure error) when (error.Status == 404)
+        { statusReference = null; }
+        JsonNode content;
+        string reportSource;
+        string reportCommit;
+        if (statusReference is not null)
         {
-            content = await GetApiAsync(Project, "/contents/" + ReportPath + "?ref=" + sha, ct);
-            reportSource = "main-seed";
+            reportCommit = Sha(statusReference["object"]?["sha"]);
+            if (Text(statusReference["ref"]) != StatusRef || Text(statusReference["object"]?["type"]) != "commit" || reportCommit.Length == 0)
+                throw new JsonException();
+            // The ref is fixed and the content request is pinned to the returned
+            // commit. Never follow an API-provided URL or hide damaged notes by
+            // replacing them with an old branch or bundled seed.
+            content = await GetApiAsync(Project, "/contents/" + ReportPath + "?ref=" + reportCommit, ct);
+            reportSource = "automation-status-notes";
+        }
+        else
+        {
+            reportSource = "automation-status-branch";
+            reportCommit = "";
+            try { content = await GetApiAsync(Project, "/contents/" + ReportPath + "?ref=" + Uri.EscapeDataString(StatusBranch), ct); }
+            catch (ApiFailure error) when (error.Status == 404)
+            {
+                content = await GetApiAsync(Project, "/contents/" + ReportPath + "?ref=" + sha, ct);
+                reportSource = "main-seed";
+                reportCommit = sha;
+            }
         }
         if (Text(content["encoding"]) != "base64") throw new JsonException();
         var bytes = Convert.FromBase64String(Text(content["content"]));
         if (bytes.Length > 256 * 1024) throw new InvalidDataException("上游报告过大。");
-        ApplyReport(state, JsonNode.Parse(bytes) as JsonObject ?? throw new JsonException(), reportSource);
+        ApplyReport(state, JsonNode.Parse(bytes) as JsonObject ?? throw new JsonException(), reportSource, reportCommit);
     }
 
     private static bool TryIntegrationRunUrl(string value, out string url)
@@ -395,7 +421,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
             .Select(item => new PullRequest(item.Number, item.Commit, $"https://github.com/{Project}/pull/{item.Number}")).ToArray();
     }
 
-    private static void ApplyReport(Snapshot state, JsonObject report, string source)
+    private static void ApplyReport(Snapshot state, JsonObject report, string source, string commit = "")
     {
         if (report["schemaVersion"] is not JsonValue schema || !schema.TryGetValue<int>(out var version) || version != 1)
             throw new JsonException();
@@ -404,7 +430,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         state.Report = new(status is "ok" or "failed" or "blocked" or "disabled" ? status : "unknown", Date(report["lastAttempt"]?["at"]),
             Date(report["lastSuccess"]?["checkedAt"]), stage is "prepared" or "ready" or "blocked" or "unchanged" or "updated" or "failed" or
                 "testing" or "merged" or "awaiting_review" or "validation_failed" or "merge_blocked" or "identity_changed" or
-                "main_updated_pending_pr" or "needs_revalidation" ? stage : "", source);
+                "main_updated_pending_pr" or "needs_revalidation" ? stage : "", source, commit);
         var rows = report["lastSuccess"]?["components"] as JsonArray;
         if (rows is null) return;
         foreach (var row in state.Components)

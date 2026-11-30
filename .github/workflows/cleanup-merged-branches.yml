@@ -1,0 +1,63 @@
+name: Clean merged branches
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cleanup-merged-branches.yml'
+      - 'tools/upstream/cleanup_branches.py'
+      - 'tools/upstream/tests/test_cleanup_branches.py'
+      - 'deploy/upstream-policy.json'
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+  workflow_run:
+    workflows: ['Maintain integrated upstream sources']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only show eligible branches without deleting them
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qpet-merged-branch-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: >-
+      github.repository == '48ytw4q7zg-sudo/Q-PET' &&
+      (github.event_name != 'pull_request_target' || github.event.pull_request.merged == true) &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      # Never check out or execute a PR head. This controller comes only from
+      # the integrated main branch, even for a fork's PR-close event.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Verify cleanup races against an isolated Git repository
+        run: python -m unittest discover -s tools/upstream/tests -p test_cleanup_branches.py
+      - name: Preserve main and remove only unchanged merged branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QPET_CLEANUP_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          args=()
+          if [ "$QPET_CLEANUP_DRY_RUN" != 'true' ]; then args+=(--apply); fi
+          python tools/upstream/cleanup_branches.py --repo "$GITHUB_WORKSPACE" "${args[@]}"

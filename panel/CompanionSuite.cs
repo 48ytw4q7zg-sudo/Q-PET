@@ -13,13 +13,16 @@ internal sealed class SuiteOperationException(string message) : IOException(mess
 
 // This local control surface only invokes the installed, fixed suite entry points.
 // Neither an executable, a script path, nor arbitrary command-line text comes from HTTP.
-internal sealed class CompanionSuite(string dataDirectory)
+internal sealed class CompanionSuite(string dataDirectory) : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly JsonElement EmptyPatch = JsonSerializer.SerializeToElement(new { });
     private readonly SemaphoreSlim operation = new(1, 1);
     private static readonly string[] Components = ["All", "llbot", "astrbot", "maibot"];
     private readonly string dataRoot = Path.GetFullPath(dataDirectory);
     private readonly Dictionary<string, UpstreamMaintenance> upstreamControllers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, UpstreamReview> reviewControllers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LocalUpstreamUpdate> updateControllers = new(StringComparer.OrdinalIgnoreCase);
 
     private UpstreamMaintenance Upstreams()
     {
@@ -35,21 +38,128 @@ internal sealed class CompanionSuite(string dataDirectory)
     internal UpstreamMaintenance.Snapshot UpstreamState() => Upstreams().Get();
     internal Task<UpstreamMaintenance.Snapshot> CheckUpstreamsAsync(CancellationToken ct) => Upstreams().CheckAsync(ct);
 
-    internal string Root
+    internal string AnchorRoot
     {
         get
         {
             var configured = Environment.GetEnvironmentVariable("Q_PET_SUITE_ROOT");
-            if (!string.IsNullOrWhiteSpace(configured)) return AbsoluteDirectory(configured);
+            if (!string.IsNullOrWhiteSpace(configured)) return LocalUpstreamUpdate.ResolveAnchor(AbsoluteDirectory(configured));
             var location = Path.Combine(dataRoot, "suite-location.json");
             if (File.Exists(location))
             {
                 var value = ReadObject(location);
                 if (value["root"]?.GetValue<string>() is { Length: > 0 } path)
-                    return AbsoluteDirectory(path);
+                    return LocalUpstreamUpdate.ResolveAnchor(AbsoluteDirectory(path));
             }
             return Path.Combine(dataRoot, "suite");
         }
+    }
+
+    internal string Root => LocalUpstreamUpdate.ResolveActive(AnchorRoot);
+
+    private LocalUpstreamUpdate Updates()
+    {
+        lock (updateControllers)
+        {
+            var anchor = AnchorRoot;
+            if (!updateControllers.TryGetValue(anchor, out var controller))
+                updateControllers[anchor] = controller = new LocalUpstreamUpdate(anchor, dataRoot);
+            return controller;
+        }
+    }
+
+    private bool ReviewModelReady()
+    {
+        try
+        {
+            if (!Installed || RelocationRequired) return false;
+            var settings = ModelSettings(EmptyPatch);
+            return settings.Enabled && LocalModel.UsableId(settings.Id);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
+        { return false; }
+    }
+
+    private UpstreamReview Reviews()
+    {
+        lock (reviewControllers)
+        {
+            var anchor = AnchorRoot;
+            if (!reviewControllers.TryGetValue(anchor, out var controller))
+                reviewControllers[anchor] = controller = new UpstreamReview(anchor, ReviewModelReady,
+                    AnalyzeUpstreamChangesAsync, () => Upstreams().Get());
+            return controller;
+        }
+    }
+
+    internal UpstreamReview.Snapshot ReviewState() => Reviews().Get();
+    internal LocalUpstreamUpdate.Snapshot UpdateState() => Updates().Get();
+
+    internal async Task<UpstreamReview.Snapshot> StartReviewAsync(CancellationToken lifetimeToken, CancellationToken ct)
+    {
+        await operation.WaitAsync(ct);
+        try
+        {
+            RequireInstalled();
+            RequireNoUpdate();
+            if (!ReviewModelReady()) throw new SuiteOperationException("请先启用并保存有效的模型 API，再分析上游变更。");
+            return Reviews().Start(manual: true, lifetimeToken);
+        }
+        finally { operation.Release(); }
+    }
+
+    internal UpstreamReview.Snapshot ConfigureReview(bool enabled)
+    {
+        RequireInstalled();
+        RequireNoUpdate();
+        return Reviews().SetEnabled(enabled);
+    }
+
+    internal UpstreamReview.Snapshot AcknowledgeReview(string? reportId)
+    {
+        RequireInstalled();
+        RequireNoUpdate();
+        return Reviews().MarkRead(reportId);
+    }
+
+    internal async Task<LocalUpstreamUpdate.Snapshot> StartUpdateAsync(bool rollback, CancellationToken ct)
+    {
+        await operation.WaitAsync(ct);
+        try
+        {
+            RequireInstalled();
+            if (Reviews().Get().Running) throw new SuiteOperationException("模型变更分析仍在运行，请等待报告完成后更新组件。");
+            return rollback ? await Updates().RollbackAsync(ct) : await Updates().StartAsync(ct);
+        }
+        finally { operation.Release(); }
+    }
+
+    private void RequireNoUpdate()
+    {
+        var update = Updates().Get();
+        if (update.Running)
+            throw new SuiteOperationException("本机更新任务仍在运行，请等待完成后再修改设置或启动、停止组件。");
+        if (update.RecoveryRequired)
+            throw new SuiteOperationException("上次更新尚需恢复，请保留运行目录并使用更新或回退入口完成恢复后再修改设置。");
+    }
+
+    internal void TickMaintenance(CancellationToken lifetimeToken)
+    {
+        if (!operation.Wait(0)) return;
+        try
+        {
+            var update = Updates().Get();
+            if (Installed && !RelocationRequired && !update.Running && !update.RecoveryRequired) Reviews().Tick(lifetimeToken);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
+        { /* The maintenance panel reports invalid local state; chat remains available. */ }
+        finally { operation.Release(); }
+    }
+
+    public void Dispose()
+    {
+        lock (reviewControllers) foreach (var controller in reviewControllers.Values) controller.Dispose();
+        operation.Dispose();
     }
 
     internal static string AbsoluteDirectory(string path)
@@ -227,6 +337,7 @@ internal sealed class CompanionSuite(string dataDirectory)
         try
         {
             RequireInstalled();
+            RequireNoUpdate();
             await PowerShellAsync(action.Script, action.Arguments, ct);
             return await StateCoreAsync(ct);
         }
@@ -253,6 +364,7 @@ internal sealed class CompanionSuite(string dataDirectory)
         try
         {
             RequireInstalled();
+            RequireNoUpdate();
             ValidateModelSelection(patch, ReadObject(ConfigFile));
             var settings = ModelSettings(patch, requireKey: false);
             if (settings.Enabled) RequireAgent(settings.Backend);
@@ -390,6 +502,36 @@ internal sealed class CompanionSuite(string dataDirectory)
         var request = new HttpRequestMessage(method, settings.BaseUrl + suffix);
         if (settings.Key.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.Key);
         return request;
+    }
+
+    private async Task<string> AnalyzeUpstreamChangesAsync(UpstreamReview.Prompt prompt, CancellationToken ct)
+    {
+        var settings = ModelSettings(EmptyPatch);
+        if (!settings.Enabled || !LocalModel.UsableId(settings.Id))
+            throw new SuiteOperationException("模型 API 当前未启用，未发起变更分析请求。");
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(90));
+        using var client = ModelClient();
+        try
+        {
+            using var request = ModelRequest(HttpMethod.Post, settings, "/chat/completions");
+            // Public upstream evidence is data. No tools, file access or CLI agent
+            // is attached to this request, and private configuration is excluded.
+            request.Content = JsonContent.Create(new
+            {
+                model = settings.Id,
+                messages = new[] { new { role = "system", content = prompt.System }, new { role = "user", content = prompt.User } },
+                max_tokens = Math.Min(settings.MaxTokens, 8192), stream = false
+            });
+            using var response = await ReadModelResponseAsync(client, request, limit.Token);
+            var reply = ProviderResponse.Parse("openai-completions", response.RootElement).Text;
+            if (string.IsNullOrWhiteSpace(reply)) throw new SuiteOperationException("模型未返回完整的变更分析报告。");
+            return settings.Key.Length == 0 ? reply : reply.Replace(settings.Key, "[已省略]", StringComparison.Ordinal);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new SuiteOperationException("模型变更分析超时，保留上次报告。"); }
+        catch (HttpRequestException) { throw new SuiteOperationException("无法连接已保存的模型 API，保留上次报告。"); }
+        catch (ProviderFailureException) { throw new SuiteOperationException("模型未返回可解析的最终分析内容。"); }
+        catch (JsonException) { throw new SuiteOperationException("模型响应格式无效，保留上次报告。"); }
     }
 
     internal async Task<object> GetModelsAsync(JsonElement patch, CancellationToken ct)
