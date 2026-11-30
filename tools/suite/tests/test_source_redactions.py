@@ -36,6 +36,43 @@ class SourceRedactionTests(unittest.TestCase):
         record.write_bytes((REPO / redactions.RECORD).read_bytes())
         return target
 
+    def build_inputs(self, root):
+        lock = root / "deploy/components.lock.json"
+        lock.parent.mkdir(parents=True)
+        lock.write_text(json.dumps({"bootstrap": {}, "components": {
+            component: {"version": "1.0.0", "sourceCommit": "1" * 40}
+            for component in source_build.SOURCES}}))
+        for name in ("tools/Build-QPetSources.ps1", "tools/suite/QPetSourceBuild.psm1",
+                     "tools/suite/source_build.py", "tools/suite/check_llbot_modules.mjs",
+                     "tools/source_redactions.py"):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("source build fixture\n")
+
+    def test_source_plan_refuses_a_reintroduced_default_without_mutating_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = self.repository(root)
+            self.build_inputs(root)
+            before = target.read_bytes()
+            with self.assertRaisesRegex(ValueError, "redaction"):
+                source_build.plan(root)
+            self.assertEqual(target.read_bytes(), before)
+
+    def test_build_identity_binds_both_redaction_rule_and_validator(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.repository(root, "")
+            self.build_inputs(root)
+            initial = source_build.plan(root)["buildId"]
+            record = root / redactions.RECORD
+            record.write_bytes(record.read_bytes() + b"\n")
+            rule_changed = source_build.plan(root)["buildId"]
+            self.assertNotEqual(initial, rule_changed)
+            validator = root / "tools/source_redactions.py"
+            validator.write_text("changed validator fixture\n")
+            self.assertNotEqual(rule_changed, source_build.plan(root)["buildId"])
+
     def test_current_repository_does_not_contain_a_nonempty_provider_default(self):
         content = (REPO / "vendor/maibot" / TARGET).read_text()
         matches = list(re.finditer(r"defaultApiKey\s*:\s*(['\"])(.*?)\1", content))

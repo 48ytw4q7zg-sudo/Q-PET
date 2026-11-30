@@ -3,9 +3,11 @@ param([Parameter(Mandatory=$true)][string]$Root,
       [Parameter(Mandatory=$true)][string]$QPetHome,
       [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{32}$')][string]$JobId,
       [switch]$Rollback,
-      [ValidateSet('stable','advanced')][string]$PreviewChannel,
-      [ValidatePattern('^[0-9a-f]{32}$')][string]$PreviewId,
-      [ValidatePattern('^[0-9a-f]{64}$')][string]$PreviewDigest,
+      [switch]$RecoverPending,
+      [switch]$Preview,
+      [ValidateSet('stable','advanced','whole','whole-release')][string]$Mode = 'stable',
+      [ValidatePattern('^[0-9a-f]{32}$')][string]$PlanId,
+      [ValidatePattern('^[0-9a-f]{64}$')][string]$PlanHash,
       [switch]$ConfirmAdvanced)
 $ErrorActionPreference = 'Stop'
 # A desktop launched from PowerShell 7 can inherit its module search path.
@@ -14,6 +16,10 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = (Join-Path $P
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Import-Module (Join-Path $PSScriptRoot 'suite/QPetSuite.psm1') -Force -DisableNameChecking
 try {
+    if (($RecoverPending -and ($Rollback -or $Preview -or $PlanId -or $PlanHash -or $ConfirmAdvanced)) -or
+        ($Rollback -and ($Preview -or $PlanId -or $PlanHash -or $ConfirmAdvanced)) -or
+        ($Preview -and ($PlanId -or $PlanHash -or $ConfirmAdvanced)) -or
+        ($ConfirmAdvanced -and (!$PlanId -or !$PlanHash))) { throw 'Update actions and confirmation parameters must not be mixed.' }
     Assert-QPetSuiteWindows
     $anchor = Get-QPetSuiteAnchorRoot $Root
     $active = Resolve-QPetSuiteRoot $anchor
@@ -29,11 +35,14 @@ try {
     $env:Q_PET_SUITE_ROOT = $anchor
     $arguments = @((Join-Path $PSScriptRoot 'upstream/local_update.py'), '--root', $anchor,
         '--qpet-home', $homePath, '--job-id', $JobId)
-    if ($Rollback) { $arguments += '--rollback' }
-    if ($PreviewChannel) { $arguments += @('--preview-channel', $PreviewChannel) }
-    if ($PreviewId) { $arguments += @('--preview-id', $PreviewId) }
-    if ($PreviewDigest) { $arguments += @('--preview-digest', $PreviewDigest) }
-    if ($ConfirmAdvanced) { $arguments += '--confirm-advanced' }
+    if ($RecoverPending) { $arguments += '--recover-pending' }
+    elseif ($Rollback) { $arguments += '--rollback' }
+    elseif ($Preview -or (!$PlanId -and !$PlanHash)) { $arguments += @('--preview', '--mode', $Mode) }
+    else {
+        if (!$PlanId -or !$PlanHash) { throw 'A reviewed plan ID and hash are required.' }
+        $arguments += @('--plan-id', $PlanId, '--plan-hash', $PlanHash)
+        if ($ConfirmAdvanced) { $arguments += '--confirm-advanced' }
+    }
     & $python @arguments
     exit $LASTEXITCODE
 } catch {

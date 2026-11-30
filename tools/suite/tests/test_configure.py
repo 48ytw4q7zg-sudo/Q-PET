@@ -247,6 +247,15 @@ class SuiteConfigTests(unittest.TestCase):
                         suite.run(self.root, command, {"schemaVersion": suite.SCHEMA_VERSION})
                     self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
 
+    def test_empty_wrong_patch_types_are_rejected_without_writing(self):
+        self.initialize()
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        for request in ([], False, 0, ""):
+            for command in ("validate", "apply"):
+                with self.subTest(command=command, request=request), self.assertRaises(suite.ConfigError):
+                    suite.run(self.root, command, request)
+                self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+
     def test_saved_extensions_do_not_hide_invalid_known_settings(self):
         self.initialize()
         private = self.read_json("config/suite.json")
@@ -405,6 +414,34 @@ class SuiteConfigTests(unittest.TestCase):
         for value in invalid:
             with self.subTest(value=value), self.assertRaises(suite.ConfigError):
                 suite.run(self.root, "validate", value)
+
+    def test_disk_extensions_survive_init_and_apply_without_becoming_runtime_options(self):
+        self.initialize()
+        original = self.read_json("config/suite.json")
+        original["future_extension"] = {"secret": "PRIVATE-extension-key", "values": [1, {"keep": True}]}
+        original["ports"]["future_private_port"] = {"secret": "PRIVATE-port-extension"}
+        original["model"]["future_headers"] = {"Authorization": "PRIVATE-header"}
+        original["capabilities"]["tts"]["future_voice"] = ["PRIVATE-voice"]
+        self.write_json("config/suite.json", original)
+        for command, patch_value in (("init", None), ("status", None), ("apply", {"model": {"maxTokens": 8192}})):
+            result = suite.run(self.root, command, patch_value)
+            stored = self.read_json("config/suite.json")
+            self.assertEqual(stored["future_extension"], original["future_extension"])
+            self.assertEqual(stored["ports"]["future_private_port"], original["ports"]["future_private_port"])
+            self.assertEqual(stored["model"]["future_headers"], original["model"]["future_headers"])
+            self.assertEqual(stored["capabilities"]["tts"]["future_voice"], ["PRIVATE-voice"])
+            self.assertNotIn("PRIVATE-", json.dumps(result))
+            self.assertEqual(set(result["ports"]), set(suite.DEFAULT_PORTS))
+        self.assertEqual(stored["model"]["maxTokens"], 8192)
+        astr = self.read_json("instances/astrbot/data/cmd_config.json")
+        self.assertNotIn("PRIVATE-extension", json.dumps(astr))
+        self.assertNotIn("PRIVATE-header", json.dumps(astr))
+        for payload in ({"future_extension": {}}, {"model": {"future_headers": {}}},
+                        {"ports": {"future_private_port": 9000}}, {"capabilities": {"tts": {"future_voice": "new"}}}):
+            before = (self.root / "config/suite.json").read_bytes()
+            with self.assertRaises(suite.ConfigError):
+                suite.run(self.root, "apply", payload)
+            self.assertEqual((self.root / "config/suite.json").read_bytes(), before)
 
     def test_qpet_model_id_contract_and_base_url_normalization(self):
         self.initialize()

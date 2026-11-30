@@ -13,9 +13,9 @@ on:
         options: [check, update]
         default: update
       auto_merge:
-        description: Request merge only when repository policy and branch reviews also allow it
+        description: Merge only after all source, install and runtime gates succeed
         type: boolean
-        default: false
+        default: true
   push:
     branches: [main]
     paths:
@@ -45,7 +45,9 @@ jobs:
     outputs:
       candidate_sha: ${{ steps.publish.outputs.candidate_sha }}
       candidate_tree: ${{ steps.publish.outputs.candidate_tree }}
-      base_sha: ${{ steps.publish.outputs.base_sha }}
+      # This identity is available even for check-only or failed publication.
+      # Notification must execute the trusted pre-import controller.
+      base_sha: ${{ steps.import.outputs.base_sha }}
       pr_number: ${{ steps.publish.outputs.pr_number }}
       report_commit: ${{ steps.publish.outputs.report_commit }}
     steps:
@@ -134,6 +136,8 @@ jobs:
     if: ${{ always() && !cancelled() && needs.prepare.outputs.candidate_sha != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      main_commit: ${{ steps.merge.outputs.main_commit }}
     permissions:
       contents: write
       pull-requests: write
@@ -148,6 +152,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Check candidate, base, policy and validation before merging
+        id: merge
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CANDIDATE: ${{ needs.prepare.outputs.candidate_sha }}
@@ -161,3 +166,27 @@ jobs:
           --repo "$GITHUB_WORKSPACE" --pr "$PR_NUMBER"
           --head "$CANDIDATE" --tree "$CANDIDATE_TREE" --base "$BASE"
           --validation "$VALIDATION" --auto-merge "$AUTO_MERGE"
+
+  validate_main:
+    name: Run independent checks for merged main
+    needs: [prepare, finalize]
+    if: ${{ always() && !cancelled() && needs.finalize.outputs.main_commit != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Only the trusted pre-import controller can dispatch another run.
+          ref: ${{ needs.prepare.outputs.base_sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Dispatch or locate the exact merged main suite run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MERGED_MAIN: ${{ needs.finalize.outputs.main_commit }}
+        run: python tools/upstream/workflow.py validate-main --repo "$GITHUB_WORKSPACE" --head "$MERGED_MAIN"

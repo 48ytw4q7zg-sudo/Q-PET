@@ -409,7 +409,7 @@ function Copy-QPetSuiteController {
     $controller = Join-Path $Root 'control'
     $files = @('tools/Install-QPetSuite.ps1', 'tools/Start-QPetSuite.ps1', 'tools/Stop-QPetSuite.ps1',
         'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'deploy/components.lock.json', 'deploy/suite.example.json',
-        'deploy/upstream-policy.json', 'tools/Update-QPetSuite.ps1', 'tools/Build-QPetProgram.ps1', 'tools/source_redactions.py')
+        'deploy/upstream-policy.json', 'tools/Update-QPetSuite.ps1', 'tools/release_request.py', 'tools/source_redactions.py')
     # Keep deploy/local, deploy/suite.json, caches and runtime data out of the
     # installed controller even when they exist in the developer checkout.
     foreach ($path in @(Get-ChildItem -LiteralPath (Join-Path $Repository 'tools/suite') -File -Force)) {
@@ -1033,19 +1033,10 @@ function Stop-QPetSuiteManaged {
 
 function Open-QPetSuiteDesktop {
     $base = if ([string]::IsNullOrWhiteSpace($env:Q_PET_HOME)) { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Q-PET' } else { [IO.Path]::GetFullPath($env:Q_PET_HOME) }
-    Import-Module (Join-Path $PSScriptRoot 'QPetProgram.psm1') -Force -DisableNameChecking
-    $active = Resolve-QPetSuiteRoot $env:Q_PET_SUITE_ROOT
-    # Component-only installations have always allowed All to start without a
-    # desktop. An unpublished/malformed candidate still must fail closed.
-    if (!(Test-Path -LiteralPath (Join-Path $active 'state/qpet-program.json')) -and
-        !(Test-Path -LiteralPath (Join-Path $base 'desktop/runtime.json'))) {
-        $installation = Read-QPetSuiteJson (Join-Path $active 'state/install.json')
-        $anchor = Get-QPetSuiteProperty $installation 'localUpdateRoot'
-        if (!$anchor -or [IO.Path]::GetFullPath($anchor).TrimEnd('\','/') -ieq $active) { return }
-    }
-    $program = Get-QPetProgram -Root $active -QPetHome $base
-    if (Test-Path -LiteralPath $program.electron -PathType Leaf) {
-        Start-Process -FilePath $program.electron -ArgumentList (ConvertTo-QPetSuiteArgument $program.desktop) -WorkingDirectory $program.desktop | Out-Null
+    $desk = Join-Path $base 'desktop'
+    $electron = Join-Path $desk 'node_modules\electron\dist\electron.exe'
+    if ((Test-Path -LiteralPath $electron -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $desk 'runtime.json'))) {
+        Start-Process -FilePath $electron -ArgumentList (ConvertTo-QPetSuiteArgument $desk) -WorkingDirectory $desk | Out-Null
     }
 }
 

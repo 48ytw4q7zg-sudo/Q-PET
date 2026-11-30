@@ -109,7 +109,7 @@ internal sealed class SocialEngine : IAsyncDisposable
         config=Load("settings.json",new SocialSettings{ModelEnabled=catalog.Available,ModelId=catalog.DefaultModel});
         Validate(config,catalog,loading:true);
         delivery=Load("delivery.json",new Delivery(new(),null,null,new()));
-        var suite=new CompanionSuite(directory);
+        var suite=new CompanionSuite(directory,AppPaths.Home);
         suiteConfigFile=()=>Path.Combine(suite.Root,"config","suite.json");
         Cooperation=new(Path.Combine(root,"cooperation"),()=>CooperationOptions.Load(suiteConfigFile()),
             SendCooperationAsync,CooperationState,RequestCooperationAction,guardedSend:SendCooperationAsync);

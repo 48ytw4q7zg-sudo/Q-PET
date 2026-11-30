@@ -35,7 +35,7 @@ internal sealed partial class LocalModel
     }
     private async Task<T> Cli<T>(string mode,object input,CancellationToken ct)
     {
-        var suite=new CompanionSuite(Path.GetDirectoryName(Path.GetFullPath(root))!);
+        var suite=new CompanionSuite(Path.GetDirectoryName(Path.GetFullPath(root))!,AppPaths.Home);
         var python=suite.PythonExecutable() ?? (Environment.GetEnvironmentVariable("PATH")??"").Split(Path.PathSeparator)
             .Select(p=>p.Trim('"')).Where(Path.IsPathFullyQualified).Select(p=>Path.Combine(p,"python.exe"))
             .FirstOrDefault(p=>File.Exists(p)&&!p.Contains("\\WindowsApps\\",StringComparison.OrdinalIgnoreCase))
@@ -49,8 +49,8 @@ internal sealed partial class LocalModel
         var failure=mode=="list"?"未能读取 CC Switch 配置，请检查本机数据库和 Python 版本。":"此接口配置已变化或授权不可用，请重新导入。";
         try{
             var stdout=proc.StandardOutput.ReadToEndAsync(timeout.Token);var stderr=proc.StandardError.ReadToEndAsync(timeout.Token);
-            // list emits rows without reading stdin and may already have exited.
-            // Only the request/response command needs an input payload.
+            // list emits its rows without reading stdin and may already have
+            // exited successfully. Only the request/response command needs input.
             if(mode!="list"){
                 await proc.StandardInput.WriteAsync(JsonSerializer.Serialize(input,Json).AsMemory(),timeout.Token);
                 await proc.StandardInput.FlushAsync(timeout.Token);

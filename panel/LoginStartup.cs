@@ -13,11 +13,7 @@ internal static class LoginStartup
     private static string Folder=>Isolated is {Length:>0} isolated?Path.Combine(Path.GetFullPath(isolated),"startup-shortcuts"):
         Environment.GetFolderPath(Environment.SpecialFolder.Startup);
     private static string Link=>Path.Combine(Folder,Name);
-    // Keep the shortcut bound to the retained home launcher, which resolves
-    // the active program every time instead of pinning a candidate directory.
-    private static string DesktopDirectory=>Path.Combine(AppPaths.Home,"desktop");
-    private static string Electron=>Path.Combine(DesktopDirectory,"node_modules","electron","dist","electron.exe");
-    private static string Arguments=>"\""+DesktopDirectory+"\" --qpet-login";
+    private static string Arguments=>"\""+DesktopLauncher.DirectoryPath+"\" --qpet-login";
 
     private static bool Shortcut(string path,bool create)
     {
@@ -27,10 +23,10 @@ internal static class LoginStartup
             dynamic link=shell.CreateShortcut(path);
             try{
                 if(create){
-                    link.TargetPath=Electron;link.Arguments=Arguments;link.WorkingDirectory=DesktopDirectory;
-                    link.Description="Q-PET desktop companion";link.IconLocation=Path.Combine(DesktopDirectory,"icon.ico");link.Save();
+                    link.TargetPath=DesktopLauncher.Electron;link.Arguments=Arguments;link.WorkingDirectory=DesktopLauncher.DirectoryPath;
+                    link.Description="Q-PET desktop companion";link.IconLocation=Path.Combine(DesktopLauncher.DirectoryPath,"icon.ico");link.Save();
                 }
-                return string.Equals((string)link.TargetPath,Electron,StringComparison.OrdinalIgnoreCase) &&
+                return string.Equals((string)link.TargetPath,DesktopLauncher.Electron,StringComparison.OrdinalIgnoreCase) &&
                     string.Equals((string)link.Arguments,Arguments,StringComparison.Ordinal);
             }finally{Marshal.FinalReleaseComObject(link);}
         }finally{Marshal.FinalReleaseComObject(shell);}
@@ -42,8 +38,7 @@ internal static class LoginStartup
             if(!OperatingSystem.IsWindows())return new(false,false,"开机自启动仅支持 Windows。");
             if(!DesktopLauncher.Installed)return new(false,false,"安装桌面分身后可启用开机自启动。");
             try{
-                if(Isolated is not {Length:>0} && new CompanionSuite(Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Q-PET")).Installed)
+                if(Isolated is not {Length:>0} && new CompanionSuite(AppPaths.Data,AppPaths.Home).Installed)
                     return new(false,false,"当前由「统一组件」管理整套登录启动，请到该页面启用或关闭。");
                 if(!Path.IsPathFullyQualified(Folder))return new(false,false,"无法找到当前用户的启动文件夹。");
                 if(!File.Exists(Link))return new(true,false,"Windows 登录时自动启动已关闭。");

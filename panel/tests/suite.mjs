@@ -2,19 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capabilityPatch, personaPatch, capabilityDescription,
   upstreamDescription, upstreamMainDescription, upstreamMainLink, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription,
-  upstreamReviewDescription, upstreamReportDescription, localUpdateDescription, reviewEvidenceLinks, canStartReview,
-  updatePreviewStatus, updateRequest, officialWeeklyLink } from '../www/suite.mjs';
+  upstreamReviewDescription, upstreamReportDescription, localUpdateDescription, reviewEvidenceLinks, canStartReview, reviewMethodLabel, updateConfirmation, officialWeeklyLink } from '../www/suite.mjs';
 import { socialSettingsPatch } from '../www/social.mjs';
 import { maintenanceBubble } from '../www/maintenance-notice.mjs';
 
-test('official weekly links bind the fixed repository, immutable report commit and ISO week', () => {
-  const reportCommit = 'a'.repeat(40), week = '2026-W49';
+test('official weekly archives use only computed immutable project links', () => {
+  const reportCommit = 'f'.repeat(40), week = '2026-W49';
   const url = `https://github.com/48ytw4q7zg-sudo/Q-PET/blob/${reportCommit}/docs/upstream-reports/${week}.md`;
   const value = { schemaVersion: 1, modelAssisted: false, reportCommit, week, url };
   assert.deepEqual(officialWeeklyLink(value), { label: '2026-W49 完整周报：源码、文档与验证建议', url });
   for (const bad of [null, { ...value, schemaVersion: 2 }, { ...value, modelAssisted: true },
     { ...value, reportCommit: '../main' }, { ...value, week: '2026-W54' },
-    { ...value, url: url.replace('48ytw4q7zg-sudo', 'untrusted') }, { ...value, url: url + '?token=fixture' }]) {
+    { ...value, url: url.replace('48ytw4q7zg-sudo', 'attacker') }, { ...value, url: url + '?token=fixture' }]) {
     assert.equal(officialWeeklyLink(bad), null);
   }
 });
@@ -22,13 +21,32 @@ test('official weekly links bind the fixed repository, immutable report commit a
 test('weekly review shows paused, unavailable and failed states without presenting an old report as fresh', () => {
   assert.match(upstreamReviewDescription({ available: false }), /安装完整源码/);
   assert.match(upstreamReviewDescription({ available: true, enabled: false, report: {} }), /已暂停/);
-  assert.match(upstreamReviewDescription({ available: true, enabled: true, modelReady: false }), /尚未发起/);
+  assert.match(upstreamReviewDescription({ available: true, enabled: true, modelReady: false }), /规则报告/);
   const value = { available: true, enabled: true, modelReady: true, report: { potentialImpact: false } };
   assert.match(upstreamReviewDescription({ ...value, attemptStatus: 'failed' }), /不能代表本次检查成功/);
   assert.match(upstreamReviewDescription({ ...value, attemptStatus: 'interrupted' }), /中断/);
   assert.match(upstreamReviewDescription({ ...value, running: true }), /正在收集/);
   assert.match(upstreamReviewDescription(value), /证据范围与限制/);
   assert.match(upstreamReviewDescription({ ...value, report: { potentialImpact: true } }), /可能影响/);
+  assert.match(upstreamReviewDescription({ ...value, modelReady: false, attemptStatus: 'deferred', sourceRetryAt: '2026-12-01T12:30:00Z' }), /30 分钟.*已有报告/);
+});
+
+test('update confirmation preserves the reviewed hash and requires another explicit choice for advanced mode', () => {
+  const plan = { planId: 'a'.repeat(32), planHash: 'b'.repeat(64), mode: 'stable', expiresAt: '2099-01-01T00:00:00Z' };
+  assert.deepEqual(updateConfirmation({ status: 'preview_ready', preview: plan }, false),
+    { planId: plan.planId, planHash: plan.planHash, confirmAdvanced: false });
+  assert.deepEqual(updateConfirmation({ status: 'preview_ready', preview: { ...plan, mode: 'whole' } }, false),
+    { planId: plan.planId, planHash: plan.planHash, confirmAdvanced: false });
+  assert.throws(() => updateConfirmation({ status: 'preview_ready', preview: { ...plan, mode: 'advanced' } }, false), /再次确认/);
+  assert.deepEqual(updateConfirmation({ status: 'preview_ready', preview: { ...plan, mode: 'advanced' } }, true),
+    { planId: plan.planId, planHash: plan.planHash, confirmAdvanced: true });
+  for (const broken of [{ ...plan, expiresAt: '2000-01-01' }, { ...plan, expiresAt: 'invalid' },
+    { ...plan, planId: '../other' }, { ...plan, planHash: 'new-candidate' }, { ...plan, mode: 'nightly' }]) {
+    assert.throws(() => updateConfirmation({ status: 'preview_ready', preview: broken }, true), /重新检查/);
+  }
+  assert.throws(() => updateConfirmation({ status: 'running', preview: plan }, true), /重新检查/);
+  assert.match(localUpdateDescription({ available: true, status: 'preview_ready' }), /确认后.*构建/);
+  assert.match(localUpdateDescription({ available: true, status: 'recovered' }), /已恢复.*未开始新的构建/);
 });
 
 test('rules reports remain usable without an API key and offline checks do not claim a new report', () => {
@@ -41,6 +59,10 @@ test('rules reports remain usable without an API key and offline checks do not c
   assert.equal(canStartReview(value, { running: false }), true);
   assert.equal(canStartReview({ ...value, running: true }), false);
   assert.equal(canStartReview(value, { recoveryRequired: true }), false);
+  assert.match(upstreamReviewDescription({ ...value, attemptStatus: 'deferred' }), /30 分钟.*保留/);
+  assert.match(reviewMethodLabel({ modelAssisted: false }), /未使用模型摘要/);
+  assert.doesNotMatch(reviewMethodLabel({ modelAssisted: false }), /未调用模型/);
+  assert.match(reviewMethodLabel({ modelAssisted: true }), /模型补充摘要/);
 });
 
 test('desktop notifications require a new completed impact report and wait for chat/media bubbles', () => {
@@ -51,6 +73,7 @@ test('desktop notifications require a new completed impact report and wait for c
   assert.equal(maintenanceBubble(review, report.id, false), null);
   assert.equal(maintenanceBubble(review, '', true), null);
   assert.equal(maintenanceBubble({ ...review, attemptStatus: 'skipped' }, '', false), null);
+  assert.equal(maintenanceBubble({ ...review, attemptStatus: 'deferred' }, '', false), null);
   assert.equal(maintenanceBubble({ ...review, report: { ...report, potentialImpact: false } }, '', false), null);
   assert.equal(maintenanceBubble({ ...review, unread: false }, '', false), null);
 });
@@ -83,26 +106,6 @@ test('local update reports are honest about a live, failed or completed transact
   assert.match(localUpdateDescription({ available: true, status: 'completed' }), /构建与切换/);
   assert.match(localUpdateDescription({ available: true, status: 'rolled_back' }), /切回/);
   assert.equal(localUpdateDescription({ available: true, status: 'conflict', message: '集成补丁发生冲突，未切换。' }), '集成补丁发生冲突，未切换。');
-});
-
-test('updates bind the displayed candidate and require a fresh preview of the selected channel', () => {
-  const now = Date.parse('2026-11-30T10:00:00Z');
-  const preview = { id: 'a'.repeat(32), digest: 'b'.repeat(64), channel: 'stable',
-    fromCommit: 'c'.repeat(40), candidateCommit: 'd'.repeat(40),
-    createdAt: '2026-11-30T09:00:00Z', expiresAt: '2026-12-01T09:00:00Z', files: [{ path: 'panel/Program.cs', change: 'modified' }] };
-  assert.equal(updatePreviewStatus(preview, 'stable', now).ready, true);
-  assert.deepEqual(updateRequest(preview, 'stable', false, now),
-    { previewId: preview.id, previewDigest: preview.digest, confirmAdvanced: false });
-  assert.throws(() => updateRequest(null, 'stable', false, now), /预览/);
-  assert.throws(() => updateRequest(preview, 'advanced', true, now), /模式/);
-  assert.throws(() => updateRequest(preview, 'stable', false, Date.parse(preview.expiresAt)), /过期/);
-  assert.throws(() => updateRequest({ ...preview, createdAt: 'tomorrow' }, 'stable', false, now), /无效/);
-  assert.throws(() => updateRequest({ ...preview, id: '../other' }, 'stable', false, now), /无效/);
-  assert.throws(() => updateRequest({ ...preview, createdAt: '2026-11-30T11:00:00Z' }, 'stable', false, now), /无效/);
-  const advanced = { ...preview, channel: 'advanced' };
-  assert.throws(() => updateRequest(advanced, 'advanced', false, now), /再次确认/);
-  assert.equal(updateRequest(advanced, 'advanced', true, now).confirmAdvanced, true);
-  assert.equal(updatePreviewStatus({ ...preview, files: [] }, 'stable', now).ready, false);
 });
 
 test('group input accepts Chinese separators, preserves IDs as strings and removes exact duplicates', () => {
@@ -249,7 +252,7 @@ test('current main requires the exact successful CI head; an older passed head i
   assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: older, status: 'completed', conclusion: 'success' } }), /尚未找到此提交/);
   assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: main, status: 'in_progress' } }), /尚未完成/);
   assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: main, status: 'completed', conclusion: 'failure' } }), /未通过/);
-  assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: main, status: 'completed', conclusion: 'success' } }), /已通过.*重新安装/);
+  assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: main, status: 'completed', conclusion: 'success' } }), /已通过.*预览整套升级.*尚未切换/);
   const attested = upstreamMainDescription({ mainCommit: main, mainValidationSource: 'upstream-integration', mainCheck: { commit: main, status: 'completed', conclusion: 'success' } });
   assert.match(attested, /上游整套验证已通过/);
   assert.doesNotMatch(attested, /完整 CI 已通过/);
@@ -295,6 +298,6 @@ test('maintenance distinguishes discovery, validation, protected merge and local
   assert.match(upstreamStageDescription({ stage: 'merge_blocked' }), /被阻止.*未自动覆盖/);
   assert.match(upstreamStageDescription({ stage: 'identity_changed' }), /提交已改变/);
   assert.match(upstreamStageDescription({ stage: 'main_updated_pending_pr' }), /已写入 main.*等待.*本机尚未更新/);
-  assert.match(upstreamStageDescription({ stage: 'merged' }), /已合并到 main.*重新安装/);
+  assert.match(upstreamStageDescription({ stage: 'merged' }), /已合并到 main.*预览整套升级.*尚未切换/);
   assert.match(upstreamStageDescription({ stage: 'untrusted arbitrary stage' }), /尚无/);
 });
