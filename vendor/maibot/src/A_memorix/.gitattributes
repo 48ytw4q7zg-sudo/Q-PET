@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto eol=lf
+
+# Q-PET preserves the original Git blob bytes, including nested source files.
+* -text
