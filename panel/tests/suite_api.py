@@ -101,6 +101,7 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
         assert not (suite / "state").exists()
         assert request("/suite.mjs")[0] == 200 and request("/suite.css")[0] == 200
         assert request("/media-view.mjs")[0] == 200, "shared media module must be in the production asset allowlist"
+        assert request("/maintenance-notice.mjs")[0] == 200, "weekly notification module must be served to the real desktop"
         # A real HTTP body >16 KiB must reach the conversation validator; only
         # this same-origin route has the 8 MiB attachment ceiling.
         media_input = {"text": "attachment fixture", "attachments": [{"type": "image", "data": {
