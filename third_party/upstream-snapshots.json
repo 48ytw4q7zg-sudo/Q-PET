@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "verifiedAt": "2026-11-30T04:22:34Z",
-  "baseCommit": "f02e73dd658be1742ce0c26216dea0f6f8247dd2",
+  "verifiedAt": "2026-11-30T06:36:24Z",
+  "baseCommit": "2ec4529b796e1c811c0d820aaf2628859b30d365",
   "components": {
     "llbot": {
       "repository": "LuckyLilliaDev/LuckyLilliaBot",
@@ -14,13 +14,8 @@
       "upstreamTreeSha256": "206e958d0be924220b53792002f49ce61ba7af536fff9d33f469accd878dfd6a",
       "files": 593,
       "excludedPaths": [],
-      "localTreeSha256": "48e10a4e3cf5a2c8bcaad0dfb199d2e4a1c01c1bd5e3a31dbdbda3688b31fb24",
-      "localChanges": [
-        {
-          "path": "packages/plugin-sdk/bin/luckylillia-plugin.mjs",
-          "change": "deleted"
-        }
-      ]
+      "localTreeSha256": "206e958d0be924220b53792002f49ce61ba7af536fff9d33f469accd878dfd6a",
+      "localChanges": []
     },
     "ntqq": {
       "repository": "LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol",
@@ -63,12 +58,8 @@
       "upstreamTreeSha256": "fa1f9677ea0fec3cabb92fb61330f29240733e45a8a81d6cfb6b3a0714f5d9c7",
       "files": 1896,
       "excludedPaths": [],
-      "localTreeSha256": "113a26d07492026726a945b769c27843609888eec5d725544112749840f21b98",
+      "localTreeSha256": "77d25a146148152f3de547aaf61964a88f5992f5e9c3eaae82ec25e07e80b88a",
       "localChanges": [
-        {
-          "path": "AGENTS.md",
-          "change": "deleted"
-        },
         {
           "path": "astrbot/core/platform/sources/webchat/webchat_adapter.py",
           "change": "modified"
@@ -80,18 +71,6 @@
         {
           "path": "astrbot/core/star/filter/command_group.py",
           "change": "modified"
-        },
-        {
-          "path": "dashboard/src/assets/mdi-subset/materialdesignicons-subset.css",
-          "change": "deleted"
-        },
-        {
-          "path": "dashboard/src/assets/mdi-subset/materialdesignicons-webfont-subset.woff",
-          "change": "deleted"
-        },
-        {
-          "path": "dashboard/src/assets/mdi-subset/materialdesignicons-webfont-subset.woff2",
-          "change": "deleted"
         },
         {
           "path": "docs/public/install.sh",
@@ -126,7 +105,7 @@
       "upstreamTreeSha256": "cb65e4be1cb836465d0c7bc1afebe62229c489164f3cfc22521b3eda760350c4",
       "files": 2648,
       "excludedPaths": [],
-      "localTreeSha256": "eb367aff628aa9af02c2e1600254d2e8a8239edbe16c7afd32cb84b4922d5147",
+      "localTreeSha256": "de2d44d5f7b8169a03f80b802185e537fa51bdf384179f2b9ac2f9fe670e0a87",
       "localChanges": [
         {
           "path": "CLAUDE.md",
@@ -158,6 +137,10 @@
         },
         {
           "path": "src/maisaka/reasoning_engine.py",
+          "change": "modified"
+        },
+        {
+          "path": "src/platform_io/drivers/plugin_driver.py",
           "change": "modified"
         },
         {
