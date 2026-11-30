@@ -97,6 +97,7 @@ export function upstreamReviewDescription(value) {
   if (!value?.available) return '安装完整源码套件后，可每周检查上游变更并生成规则报告。';
   if (!value.enabled) return '每周检查已暂停；已有报告仍可查看。';
   if (value.running) return `正在收集官方版本、代码和文档证据，生成规则报告${value.modelReady ? '；已保存的模型 API 可补充摘要' : '；本次不调用模型 API'}…`;
+  if (value.attemptStatus === 'deferred') return '官方来源暂时不可达，约 30 分钟后静默重试；已有报告保留，本次尚未完成检查。';
   if (['failed', 'interrupted'].includes(value.attemptStatus)) return `${value.attemptStatus === 'interrupted' ? '上次分析中断' : '最近分析失败'}：${value.error || '未取得完整的新报告'}。已有报告保留，不能代表本次检查成功。`;
   if (value.attemptStatus === 'skipped') return '本次因离线或取证超时静默略过；保留旧报告和下次检查时间，没有调用模型 API。';
   if (value.error) return `${value.error}${value.report ? ' 下方仍显示上次报告。' : ''}`;
@@ -106,6 +107,10 @@ export function upstreamReviewDescription(value) {
 
 export function canStartReview(review, update) {
   return review?.available === true && !review.running && !update?.running && !update?.recoveryRequired;
+}
+
+export function reviewMethodLabel(report) {
+  return report?.modelAssisted ? '规则判定，模型补充摘要' : '规则报告，未使用模型摘要';
 }
 
 export function upstreamReportDescription(report) {
@@ -124,9 +129,22 @@ export function localUpdateDescription(value) {
   if (value.running) return value.message || '更新任务正在运行；关闭设置页不会取消已接纳的任务。';
   if (value.status === 'completed') return value.message || '新版已完成构建与切换。请检查实际组件状态和个人设置。';
   if (value.status === 'rolled_back') return value.message || '已切回保留的旧版，请检查组件状态。';
-  if (value.status === 'no_updates') return value.message || '已核对官方稳定版，本次没有需要导入的源码更新。';
+  if (value.status === 'recovered') return value.message || '中断事务已恢复，未开始新的构建。现在可以重新预览更新。';
+  if (value.status === 'preview_ready') return value.message || '预览已就绪。确认后才会备份、构建、验证并切换组件。';
+  if (value.status === 'no_updates') return value.message || '已核对所选更新来源，本次没有需要导入的源码更新。';
   if (['failed', 'conflict', 'interrupted'].includes(value.status)) return value.message || '更新未完成。请查看报告，保留现有目录后再处理。';
-  return value.message || '拉取上游稳定版，自动合并可兼容的集成补丁；通过本机验证后切换，保留旧目录供回退。';
+  return value.message || '先检查并预览版本、风险与文件清单。默认稳定模式只接受当前 Q-PET main 已通过整套 CI 的同一份源码。';
+}
+
+export function updateConfirmation(value, confirmAdvanced) {
+  const plan = value?.preview;
+  if (value?.status !== 'preview_ready' || value.running || !/^[a-f0-9]{32}$/.test(plan?.planId || '') ||
+      !/^[a-f0-9]{64}$/.test(plan?.planHash || '') || !['stable', 'advanced'].includes(plan?.mode) ||
+      !Number.isFinite(Date.parse(plan?.expiresAt)) || Date.parse(plan.expiresAt) <= Date.now()) {
+    throw new Error('更新预览无效或已过期，请重新检查。');
+  }
+  if (plan.mode === 'advanced' && confirmAdvanced !== true) throw new Error('请再次确认高级模式会从上游源码构建。');
+  return { planId: plan.planId, planHash: plan.planHash, confirmAdvanced: plan.mode === 'advanced' && confirmAdvanced === true };
 }
 
 export function reviewEvidenceLinks(component) {
@@ -188,6 +206,7 @@ export function suitePatch(fields) {
       qqPath: String(fields.qqPath || '').trim(), ...groups },
     ...modelPatch(fields),
     cooperation: { enabled: cooperative && !!fields.modelEnabled, dialogueAgent, toolAgent, groups: cooperationGroups,
+      astrbotNativeEvents: !!fields.astrbotNativeEvents,
       astrbotConfigId: fields.astrbotConfigId || 'default' },
     capabilities: capabilityPatch(fields), persona: personaPatch(fields),
     ports: Object.fromEntries(PORTS.map(name => [name, Number(fields[name])])),
@@ -252,7 +271,7 @@ export function initSuite() {
       <p id="suite-upstream-prs" class="suite-private-note"></p>
       <section class="suite-maintenance-section" aria-labelledby="suite-review-title">
         <h3 id="suite-review-title">每周上游变更报告</h3>
-        <p class="suite-private-note">每 7 天检查 LLBot、AstrBot、MaiBot 的公开发布、默认分支代码与文档。无 API Key 或模型不可用时生成规则报告；启用模型后只发送有界公开证据补充摘要，使用供应商正常额度。风险由规则判定，实际兼容性仍需测试。电脑关闭时等待下次运行；离线静默略过。</p>
+        <p class="suite-private-note">每 7 天检查 LLBot、AstrBot、MaiBot 的公开发布、默认分支代码与文档。无 API Key 或模型不可用时生成规则报告；启用模型后只发送有界公开证据补充摘要，使用供应商正常额度。风险由规则判定，实际兼容性仍需测试。电脑关闭时等待下次运行；离线时静默等待来源重试。</p>
         <div class="suite-toolbar"><button type="button" data-suite-action="review-run">立即检查变更</button><button type="button" data-suite-action="review-toggle">暂停每周检查</button><button type="button" data-suite-action="review-ack">标记已读</button></div>
         <p id="suite-review-status" class="suite-status" role="status" aria-live="polite"></p>
         <p id="suite-review-schedule" class="suite-private-note"></p>
@@ -260,11 +279,20 @@ export function initSuite() {
       </section>
       <section class="suite-maintenance-section" aria-labelledby="suite-update-title">
         <h3 id="suite-update-title">本机源码与组件更新</h3>
-        <p class="suite-private-note">一键拉取官方稳定版，自动保留可合并的 Q-PET 集成修改，构建并验证后切换本机组件。设置、登录会话、插件数据与历史保留在本机；冲突或验证失败会停止切换。构建可能需要较长时间和额外磁盘空间。</p>
-        <div class="suite-toolbar"><button type="button" data-suite-action="update-start">一键更新上游并构建</button><button type="button" data-suite-action="update-rollback">回退到保留版本</button></div>
+        <p class="suite-private-note">更新六个上游组件及配套控制源码，使用同一份个人数据目录；Q-PET 面板与桌宠程序本体仍由安装入口更新。先预览版本、风险与文件清单，确认后才构建、备份并切换组件。个人设置、登录会话、插件数据与历史会保留；冲突或验证失败停止切换，切换失败自动回退。构建需要时间和额外磁盘空间。</p>
+        <label>更新来源<select id="suite-update-mode"><option value="stable">稳定 · Q-PET main 已通过完整 CI 的源码</option><option value="advanced">高级 · 拉取上游最新稳定版并在本机验证</option></select></label>
+        <div class="suite-toolbar"><button type="button" data-suite-action="update-start">检查并预览更新</button><button type="button" data-suite-action="update-rollback">回退到保留版本</button><button type="button" data-suite-action="update-recover" hidden>恢复中断更新</button></div>
         <p id="suite-update-status" class="suite-status" role="status" aria-live="polite"></p>
         <p id="suite-update-progress" class="suite-private-note"></p>
         <p id="suite-update-conflicts" class="suite-private-note" hidden></p>
+        <div id="suite-update-plan" hidden>
+          <p id="suite-update-plan-summary"></p>
+          <ul id="suite-update-plan-versions" aria-label="候选组件版本"></ul>
+          <p id="suite-update-plan-validation" class="suite-upstream-links"></p>
+          <details><summary id="suite-update-plan-file-count">源码文件变更</summary><ul id="suite-update-plan-files"></ul></details>
+          <label id="suite-update-advanced-choice" class="suite-check" hidden><input id="suite-update-confirm-advanced" type="checkbox">再次确认：此高级候选尚未通过仓库整套 CI，将从上游源码构建；本机测试全部通过才切换。</label>
+          <button type="button" data-suite-action="update-apply">确认这份计划并更新组件</button>
+        </div>
       </section>
     </details>
     <form id="suite-form" class="suite-form" autocomplete="off">
@@ -293,6 +321,7 @@ export function initSuite() {
           <label>运行方式<select name="mode"><option value="cooperative">统一协作（推荐）</option><option value="independent">独立群分工（兼容已有设置）</option></select></label>
           <label>对话引擎<select name="dialogueAgent"><option value="maibot">MaiBot · 角色对话与记忆</option><option value="astrbot">AstrBot · Agent、插件与工具</option><option value="qpet">Q-PET · 轻量桌宠对话</option></select></label>
           <label>MaiBot 的工具助手<select name="toolAgent"><option value="astrbot">AstrBot · 需要时调用已配置工具</option><option value="disabled">关闭跨组件工具调用</option></select></label>
+          <label><input type="checkbox" name="astrbotNativeEvents">启用 AstrBot 原生 QQ 事件插件（仅授权会话；插件可回复纯文本）</label>
           <label>Q-PET 模型路线<select name="agentBackend"><option value="proxy">统一 API（无需额外 CLI）</option><option value="pi">pi CLI</option><option value="codex">Codex CLI</option></select></label>
           <label>AstrBot 专用 Agent 配置<select name="astrbotConfigId"><option value="default">default · 统一设置</option></select></label>
         </div>
@@ -376,7 +405,7 @@ export function initSuite() {
     const label = mount.querySelector('#suite-review-status');
     label.textContent = upstreamReviewDescription(value);
     label.dataset.error = String(['failed', 'interrupted'].includes(value.attemptStatus));
-    mount.querySelector('#suite-review-schedule').textContent = `最近尝试：${timeLabel(value.lastAttemptAt)} · 最近成功：${timeLabel(value.lastSuccessAt)} · 下次到期：${timeLabel(value.nextDueAt)}`;
+    mount.querySelector('#suite-review-schedule').textContent = `最近尝试：${timeLabel(value.lastAttemptAt)} · 最近成功：${timeLabel(value.lastSuccessAt)} · 下次到期：${timeLabel(value.nextDueAt)}${value.sourceRetryAt ? ` · 来源重试：${timeLabel(value.sourceRetryAt)}` : ''}`;
     mount.querySelector('[data-suite-action="review-toggle"]').textContent = value.enabled ? '暂停每周检查' : '启用每周检查';
     mount.querySelector('#suite-maintenance-notice').hidden = value.unread !== true;
     const tab = document.getElementById('tab-suite');
@@ -389,7 +418,7 @@ export function initSuite() {
     box.replaceChildren();
     if (report) {
       const intro = document.createElement('p'); intro.className = 'suite-review-summary';
-      intro.textContent = `${report.summary || '报告未提供摘要。'}（${timeLabel(report.generatedAt)}；${report.modelAssisted ? '规则判定，模型补充摘要' : '规则报告，未调用模型'}）`;
+      intro.textContent = `${report.summary || '报告未提供摘要。'}（${timeLabel(report.generatedAt)}；${reviewMethodLabel(report)}）`;
       box.append(intro);
       const risks = { low: '低', medium: '中', high: '高', unknown: '待确认' };
       for (const component of Array.isArray(report.components) ? report.components : []) {
@@ -417,6 +446,7 @@ export function initSuite() {
   }
 
   function renderUpdate(value) {
+    const previousPlan = update?.preview?.planHash;
     update = value;
     const label = mount.querySelector('#suite-update-status');
     label.textContent = localUpdateDescription(value);
@@ -426,11 +456,36 @@ export function initSuite() {
       quiescing: '停止受管组件', configuring: '绑定新运行路径', verifying: '检查激活后的状态', queued: '已接纳更新', done: '任务结束', recovery: '恢复中断任务', rollback: '回退旧版', backing_up: '保存原有数据', stopping: '停止受管组件',
       activating: '切换组件', restarting: '启动组件', rolling_back: '回退旧版', completed: '更新完成',
       rolled_back: '回退完成', no_updates: '没有新版', failed: '更新失败', conflict: '存在冲突', interrupted: '任务中断' })[value.stage] || value.stage || '尚未开始';
-    mount.querySelector('#suite-update-progress').textContent = `${stage}${value.startedAt ? ` · 开始 ${timeLabel(value.startedAt)}` : ''}${value.finishedAt ? ` · 结束 ${timeLabel(value.finishedAt)}` : ''}${value.restartRequired ? ' · 请从 Start-QPetSuite.cmd 重新打开，核对正在运行的版本。' : ''}${value.dataPolicy === 'previous-generation-snapshot' ? ' · 回退恢复上一代的数据快照；更新后新增的数据仍保留在新版目录，不会被删除。' : ''}${value.autoRolledBack ? ' · 此次切换失败，已自动恢复之前的版本。' : ''}${value.recoveryRequired ? ' · 恢复尚未完成，请保留目录和报告，先使用更新或回退入口恢复。' : ''}`;
+    mount.querySelector('#suite-update-progress').textContent = `${stage}${value.startedAt ? ` · 开始 ${timeLabel(value.startedAt)}` : ''}${value.finishedAt ? ` · 结束 ${timeLabel(value.finishedAt)}` : ''}${value.restartRequired ? ' · 请从 Start-QPetSuite.cmd 重新打开，核对正在运行的版本。' : ''}${value.dataPolicy === 'previous-generation-snapshot' ? ' · 回退恢复上一代的数据快照；更新后新增的数据仍保留在新版目录，不会被删除。' : ''}${value.autoRolledBack ? ' · 此次切换失败，已自动恢复之前的版本。' : ''}${value.recoveryRequired ? ' · 恢复尚未完成，请保留目录和报告，先点击“恢复中断更新”。' : ''}`;
     const conflicts = mount.querySelector('#suite-update-conflicts');
     const paths = Array.isArray(value.conflicts) ? value.conflicts.slice(0, 20) : [];
     conflicts.hidden = !paths.length;
     conflicts.textContent = paths.length ? `需要处理的源码冲突：${paths.join('；')}。请保留本地修改，解决冲突后再更新。` : '';
+    mount.querySelector('[data-suite-action="update-recover"]').hidden = !value.recoveryRequired;
+    const plan = value.status === 'preview_ready' ? value.preview : null;
+    mount.querySelector('#suite-update-plan').hidden = !plan;
+    if (plan && previousPlan !== plan.planHash) {
+      const risks = { low: '低', medium: '中', high: '高' };
+      mount.querySelector('#suite-update-plan-summary').textContent = `${plan.mode === 'stable' ? '稳定' : '高级'}模式 · 候选 ${plan.candidateCommit} · 风险 ${risks[plan.risk] || '待确认'} · 预览有效至 ${timeLabel(plan.expiresAt)}。确认后若候选、CI 或本机源码变化，将要求重新预览。`;
+      const versions = mount.querySelector('#suite-update-plan-versions'); versions.replaceChildren();
+      for (const row of plan.versions || []) {
+        const item = document.createElement('li');
+        item.textContent = `${row.id}：${row.fromVersion}（${row.fromCommit.slice(0, 8)}）→ ${row.toVersion}（${row.toCommit.slice(0, 8)}）`;
+        versions.append(item);
+      }
+      const validation = mount.querySelector('#suite-update-plan-validation'); validation.replaceChildren();
+      if (safeUpstreamLink(plan.validationUrl)) {
+        const link = document.createElement('a'); link.textContent = '查看该候选的完整 CI'; link.href = safeUpstreamLink(plan.validationUrl);
+        link.target = '_blank'; link.rel = 'noopener noreferrer'; validation.append(link);
+      }
+      const files = mount.querySelector('#suite-update-plan-files'); files.replaceChildren();
+      for (const row of plan.changes || []) {
+        const item = document.createElement('li'); item.textContent = `${({ added: '新增', removed: '删除', modified: '修改' })[row.status] || row.status} · ${row.path}`; files.append(item);
+      }
+      mount.querySelector('#suite-update-plan-file-count').textContent = `源码文件变更（${plan.changes?.length || 0}）`;
+      mount.querySelector('#suite-update-advanced-choice').hidden = plan.mode !== 'advanced';
+      mount.querySelector('#suite-update-confirm-advanced').checked = false;
+    }
     disable();
   }
 
@@ -525,6 +580,7 @@ export function initSuite() {
     mount.querySelector('[data-cooperative]').hidden = !cooperative;
     elements.dialogueAgent.disabled = locked || !cooperative;
     elements.toolAgent.disabled = locked || !cooperative || agent !== 'maibot';
+    elements.astrbotNativeEvents.disabled = locked || !cooperative;
     elements.agentBackend.disabled = locked || (cooperative && agent !== 'qpet');
     if (cooperative && agent !== 'qpet') elements.agentBackend.value = 'proxy';
     for (const { id } of MODEL_ROLES) {
@@ -544,6 +600,8 @@ export function initSuite() {
 
   function disable() {
     const repair = snapshot?.status?.relocationRequired === true;
+    let canApply = false;
+    try { updateConfirmation(update, mount.querySelector('#suite-update-confirm-advanced').checked); canApply = true; } catch { }
     for (const button of mount.querySelectorAll('button')) {
       const command = button.dataset.suiteAction;
       const refresh = command === 'refresh';
@@ -552,11 +610,15 @@ export function initSuite() {
         : command === 'review-run' ? !canStartReview(review, update)
         : command === 'review-toggle' ? !review?.available || review?.running || update?.running || update?.recoveryRequired
         : command === 'review-ack' ? !review?.unread || update?.running || update?.recoveryRequired
-        : command === 'update-start' ? !update?.available || update?.running || review?.running || repair
+        : command === 'update-start' ? !update?.available || update?.running || update?.recoveryRequired || review?.running || repair
+        : command === 'update-apply' ? !canApply || !update?.available || update?.running || update?.recoveryRequired || review?.running || repair
         : command === 'update-rollback' ? !update?.rollbackAvailable || update?.running || review?.running || repair
+        : command === 'update-recover' ? !update?.available || !update?.recoveryRequired || update?.running || review?.running || repair
         : !refresh && (snapshot?.installed !== true || repair || update?.running || update?.recoveryRequired);
       button.disabled = busy || blocked;
     }
+    mount.querySelector('#suite-update-mode').disabled = busy || update?.running === true || repair;
+    mount.querySelector('#suite-update-confirm-advanced').disabled = busy || update?.running === true || repair;
     for (const field of form.querySelectorAll('input, textarea, select')) field.disabled = busy || repair || update?.running === true || update?.recoveryRequired === true;
     roles();
   }
@@ -621,6 +683,7 @@ export function initSuite() {
       elements.mode.value = value.status?.sourceMode === 'Vendor' && (c.cooperation?.enabled || !c.model.enabled) ? 'cooperative' : 'independent';
       elements.dialogueAgent.value = c.cooperation?.dialogueAgent || 'maibot';
       elements.toolAgent.value = c.cooperation?.toolAgent || 'astrbot';
+      elements.astrbotNativeEvents.checked = c.cooperation?.astrbotNativeEvents === true;
       elements.agentBackend.value = c.model.agentBackend || 'proxy';
       const profileId = c.cooperation?.astrbotConfigId || 'default';
       if (![...elements.astrbotConfigId.options].some(option => option.value === profileId)) elements.astrbotConfigId.add(new Option(`${profileId} · 已保存，等待读取名称`, profileId));
@@ -675,14 +738,18 @@ export function initSuite() {
     busy = true; disable(); note('正在处理，请稍候…');
     try {
       if (command.startsWith('review-')) {
-        if (command === 'review-run' && dirty) throw new Error('请先保存模型与组件设置，再使用保存的 API 分析变更。');
+        if (command === 'review-run' && dirty) throw new Error('请先保存模型与组件设置，再分析变更。');
         const route = command === 'review-run' ? 'run' : command === 'review-toggle' ? 'settings' : 'ack';
         const body = command === 'review-toggle' ? { enabled: !review?.enabled } : command === 'review-ack' ? { reportId: review?.report?.id } : {};
         const value = await request(`/api/suite/upstreams/review/${route}`, body);
         renderReview(value); note(upstreamReviewDescription(value), ['failed', 'interrupted'].includes(value.attemptStatus));
-      } else if (command === 'update-start' || command === 'update-rollback') {
-        if (dirty) throw new Error('请先保存或还原表单中的修改，再更新组件。');
-        const value = await request(command === 'update-start' ? '/api/suite/upstreams/update' : '/api/suite/upstreams/rollback', {});
+      } else if (['update-start', 'update-apply', 'update-rollback', 'update-recover'].includes(command)) {
+        if (dirty && command !== 'update-recover') throw new Error('请先保存或还原表单中的修改，再更新组件。');
+        const route = command === 'update-start' ? '/api/suite/upstreams/update/preview' : command === 'update-apply' ? '/api/suite/upstreams/update'
+          : command === 'update-recover' ? '/api/suite/upstreams/recover' : '/api/suite/upstreams/rollback';
+        const body = command === 'update-start' ? { mode: mount.querySelector('#suite-update-mode').value }
+          : command === 'update-apply' ? updateConfirmation(update, mount.querySelector('#suite-update-confirm-advanced').checked) : {};
+        const value = await request(route, body);
         renderUpdate(value); note(localUpdateDescription(value), ['failed', 'conflict', 'interrupted'].includes(value.status));
       } else if (command === 'upstreams-check') {
         const value = await request('/api/suite/upstreams/check', {});
@@ -724,6 +791,7 @@ export function initSuite() {
     finally { busy = false; disable(); }
   });
   form.addEventListener('input', () => { dirty = true; roles(); });
+  mount.querySelector('#suite-update-confirm-advanced').addEventListener('change', disable);
   form.addEventListener('change', event => {
     dirty = true;
     if (event.target.name === 'modelChoice' && event.target.value) elements.modelId.value = event.target.value;

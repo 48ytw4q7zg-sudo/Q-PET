@@ -29,6 +29,7 @@ internal sealed class QqBridge : IAsyncDisposable
     private readonly Func<string,string,string,string,bool>? scopedWasSelf;
     private readonly Action<Incoming,SocialPlan> finishRound;
     private readonly Func<string?>? tokenProvider;
+    private readonly Action<JsonElement,SocialSettings,CancellationToken,Func<bool>>? nativeEvent;
     private readonly CancellationTokenSource stop=new();
     private readonly SemaphoreSlim send=new(1,1);
     private readonly object gate=new();
@@ -54,8 +55,8 @@ internal sealed class QqBridge : IAsyncDisposable
     private const int LaneCapacity=64,PokeMemory=512,PokeWindowSeconds=600;
     private static readonly Regex NameJunk=new(@"\[CQ:[^\]]*\]|[\p{C}\[\]<>]",RegexOptions.CultureInvariant);
 
-    internal QqBridge(Func<SocialSettings> settings,Func<Incoming,CancellationToken,Task<SocialPlan>> decide,Func<string,string,bool> wasSelf,Action<string,string,string> acknowledge,Action<Incoming,SocialPlan> finishRound,Func<string?>? tokenProvider=null,Action<QqSendReceipt>? confirmed=null,Func<string,string,string,string,bool>? scopedWasSelf=null)
-    {this.settings=settings;this.decide=decide;this.wasSelf=wasSelf;this.acknowledge=acknowledge;this.finishRound=finishRound;this.tokenProvider=tokenProvider;this.confirmed=confirmed;this.scopedWasSelf=scopedWasSelf;runner=Task.Run(RunAsync);}
+    internal QqBridge(Func<SocialSettings> settings,Func<Incoming,CancellationToken,Task<SocialPlan>> decide,Func<string,string,bool> wasSelf,Action<string,string,string> acknowledge,Action<Incoming,SocialPlan> finishRound,Func<string?>? tokenProvider=null,Action<QqSendReceipt>? confirmed=null,Func<string,string,string,string,bool>? scopedWasSelf=null,Action<JsonElement,SocialSettings,CancellationToken,Func<bool>>? nativeEvent=null)
+    {this.settings=settings;this.decide=decide;this.wasSelf=wasSelf;this.acknowledge=acknowledge;this.finishRound=finishRound;this.tokenProvider=tokenProvider;this.confirmed=confirmed;this.scopedWasSelf=scopedWasSelf;this.nativeEvent=nativeEvent;runner=Task.Run(RunAsync);}
 
     private sealed class Lane
     {
@@ -158,6 +159,7 @@ internal sealed class QqBridge : IAsyncDisposable
             // Receive must keep draining action ACKs even while model calls are outstanding.
             var inbox=Channel.CreateBounded<Incoming>(new BoundedChannelOptions(256){SingleReader=true,SingleWriter=true,FullMode=BoundedChannelFullMode.DropOldest});
             Task? consumer=null;bool connected=false,handshakeTimedOut=false;
+            string nativeAccount="";int nativeEpoch=0;
             try{
                 if(!retrying||lastGateway!=cfg.Gateway)status="正在连接";
                 lastGateway=cfg.Gateway;
@@ -194,7 +196,30 @@ internal sealed class QqBridge : IAsyncDisposable
                         using var doc=JsonDocument.Parse(buffer.AsMemory(0,offset));
                         ObserveProtocol(doc.RootElement);
                         if(!protocolReady)status="网关返回的事件不符合 OneBot v11，请核对正向 WebSocket 端口";
-                        input=Decode(doc.RootElement,settings());
+                        var currentSettings=settings();
+                        input=Decode(doc.RootElement,currentSettings);
+                        // Native plug-in ingress is bound separately from the legacy
+                        // display/transport account, which can change on any frame.
+                        // Only a control frame on this bearer-authenticated socket
+                        // establishes the native event account; a message never can.
+                        var raw=doc.RootElement;
+                        if(nativeEvent is not null&&key is not null){
+                            var self=Id(raw,"self_id");
+                            if(Id(raw,"post_type")=="meta_event"&&OneBotEvent(raw)){
+                                var control=Id(raw,"meta_event_type");
+                                if(control is "lifecycle" or "heartbeat"){
+                                    var confirmed=Ready?self:"";
+                                    if(confirmed!=Volatile.Read(ref nativeAccount)){
+                                        Interlocked.Increment(ref nativeEpoch);
+                                        Volatile.Write(ref nativeAccount,confirmed);
+                                    }
+                                }
+                            }
+                            if(Ready&&self.Length>0&&self==Volatile.Read(ref nativeAccount)){
+                                var epoch=Volatile.Read(ref nativeEpoch);
+                                nativeEvent(raw,currentSettings,ct,()=>Ready&&ReferenceEquals(socket,ws)&&epoch==Volatile.Read(ref nativeEpoch));
+                            }
+                        }
                     }
                     catch(JsonException){if(!protocolReady)status="网关返回无效 JSON，请核对 OneBot v11 正向 WebSocket 端口";continue;}
                     if(input is not null)inbox.Writer.TryWrite(input);

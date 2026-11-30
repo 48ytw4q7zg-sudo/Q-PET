@@ -38,10 +38,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
+      - name: Bind Q-PET source ${{ github.event_name }} base ${{ github.event.pull_request.base.sha || github.sha }} head ${{ inputs.checkout_ref || github.event.pull_request.head.sha || github.sha }}
+        run: echo "Source binding is recorded in this step name by GitHub."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.checkout_ref || github.sha }}
+          ref: ${{ inputs.checkout_ref || github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
@@ -112,10 +114,12 @@ jobs:
     env:
       MAIBOT_RUNTIME_PYTHON: ${{ matrix.python }}
     steps:
+      - name: Bind Q-PET source ${{ github.event_name }} base ${{ github.event.pull_request.base.sha || github.sha }} head ${{ inputs.checkout_ref || github.event.pull_request.head.sha || github.sha }}
+        run: echo "Source binding is recorded in this step name by GitHub."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.checkout_ref || github.sha }}
+          ref: ${{ inputs.checkout_ref || github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -138,10 +142,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
+      - name: Bind Q-PET source ${{ github.event_name }} base ${{ github.event.pull_request.base.sha || github.sha }} head ${{ inputs.checkout_ref || github.event.pull_request.head.sha || github.sha }}
+        run: echo "Source binding is recorded in this step name by GitHub."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.checkout_ref || github.sha }}
+          ref: ${{ inputs.checkout_ref || github.event.pull_request.head.sha || github.sha }}
       - name: Build vendored frontends and backends, install into one folder
         shell: powershell
         run: |

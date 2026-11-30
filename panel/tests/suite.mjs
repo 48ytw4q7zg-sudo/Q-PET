@@ -2,20 +2,37 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capabilityPatch, personaPatch, capabilityDescription,
   upstreamDescription, upstreamMainDescription, upstreamMainLink, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription,
-  upstreamReviewDescription, upstreamReportDescription, localUpdateDescription, reviewEvidenceLinks, canStartReview } from '../www/suite.mjs';
+  upstreamReviewDescription, upstreamReportDescription, localUpdateDescription, reviewEvidenceLinks, canStartReview, reviewMethodLabel, updateConfirmation } from '../www/suite.mjs';
 import { socialSettingsPatch } from '../www/social.mjs';
 import { maintenanceBubble } from '../www/maintenance-notice.mjs';
 
 test('weekly review shows paused, unavailable and failed states without presenting an old report as fresh', () => {
   assert.match(upstreamReviewDescription({ available: false }), /安装完整源码/);
   assert.match(upstreamReviewDescription({ available: true, enabled: false, report: {} }), /已暂停/);
-  assert.match(upstreamReviewDescription({ available: true, enabled: true, modelReady: false }), /尚未发起/);
+  assert.match(upstreamReviewDescription({ available: true, enabled: true, modelReady: false }), /规则报告/);
   const value = { available: true, enabled: true, modelReady: true, report: { potentialImpact: false } };
   assert.match(upstreamReviewDescription({ ...value, attemptStatus: 'failed' }), /不能代表本次检查成功/);
   assert.match(upstreamReviewDescription({ ...value, attemptStatus: 'interrupted' }), /中断/);
   assert.match(upstreamReviewDescription({ ...value, running: true }), /正在收集/);
   assert.match(upstreamReviewDescription(value), /证据范围与限制/);
   assert.match(upstreamReviewDescription({ ...value, report: { potentialImpact: true } }), /可能影响/);
+  assert.match(upstreamReviewDescription({ ...value, modelReady: false, attemptStatus: 'deferred', sourceRetryAt: '2026-12-01T12:30:00Z' }), /30 分钟.*已有报告/);
+});
+
+test('update confirmation preserves the reviewed hash and requires another explicit choice for advanced mode', () => {
+  const plan = { planId: 'a'.repeat(32), planHash: 'b'.repeat(64), mode: 'stable', expiresAt: '2099-01-01T00:00:00Z' };
+  assert.deepEqual(updateConfirmation({ status: 'preview_ready', preview: plan }, false),
+    { planId: plan.planId, planHash: plan.planHash, confirmAdvanced: false });
+  assert.throws(() => updateConfirmation({ status: 'preview_ready', preview: { ...plan, mode: 'advanced' } }, false), /再次确认/);
+  assert.deepEqual(updateConfirmation({ status: 'preview_ready', preview: { ...plan, mode: 'advanced' } }, true),
+    { planId: plan.planId, planHash: plan.planHash, confirmAdvanced: true });
+  for (const broken of [{ ...plan, expiresAt: '2000-01-01' }, { ...plan, expiresAt: 'invalid' },
+    { ...plan, planId: '../other' }, { ...plan, planHash: 'new-candidate' }, { ...plan, mode: 'nightly' }]) {
+    assert.throws(() => updateConfirmation({ status: 'preview_ready', preview: broken }, true), /重新检查/);
+  }
+  assert.throws(() => updateConfirmation({ status: 'running', preview: plan }, true), /重新检查/);
+  assert.match(localUpdateDescription({ available: true, status: 'preview_ready' }), /确认后.*构建/);
+  assert.match(localUpdateDescription({ available: true, status: 'recovered' }), /已恢复.*未开始新的构建/);
 });
 
 test('rules reports remain usable without an API key and offline checks do not claim a new report', () => {
@@ -28,6 +45,10 @@ test('rules reports remain usable without an API key and offline checks do not c
   assert.equal(canStartReview(value, { running: false }), true);
   assert.equal(canStartReview({ ...value, running: true }), false);
   assert.equal(canStartReview(value, { recoveryRequired: true }), false);
+  assert.match(upstreamReviewDescription({ ...value, attemptStatus: 'deferred' }), /30 分钟.*保留/);
+  assert.match(reviewMethodLabel({ modelAssisted: false }), /未使用模型摘要/);
+  assert.doesNotMatch(reviewMethodLabel({ modelAssisted: false }), /未调用模型/);
+  assert.match(reviewMethodLabel({ modelAssisted: true }), /模型补充摘要/);
 });
 
 test('desktop notifications require a new completed impact report and wait for chat/media bubbles', () => {
@@ -38,6 +59,7 @@ test('desktop notifications require a new completed impact report and wait for c
   assert.equal(maintenanceBubble(review, report.id, false), null);
   assert.equal(maintenanceBubble(review, '', true), null);
   assert.equal(maintenanceBubble({ ...review, attemptStatus: 'skipped' }, '', false), null);
+  assert.equal(maintenanceBubble({ ...review, attemptStatus: 'deferred' }, '', false), null);
   assert.equal(maintenanceBubble({ ...review, report: { ...report, potentialImpact: false } }, '', false), null);
   assert.equal(maintenanceBubble({ ...review, unread: false }, '', false), null);
 });
@@ -132,6 +154,11 @@ test('MaiBot and AstrBot use the actual shared API, while Q-PET can select an in
   const qpet = suitePatch({ ...form, dialogueAgent: 'qpet', agentBackend: 'pi' });
   assert.equal(qpet.model.agentBackend, 'pi');
   assert.equal(qpet.cooperation.toolAgent, 'disabled');
+});
+
+test('AstrBot native QQ events are explicit and independent of the dialogue agent', () => {
+  assert.equal(suitePatch(form).cooperation.astrbotNativeEvents, false);
+  assert.equal(suitePatch({ ...form, dialogueAgent: 'qpet', astrbotNativeEvents: true }).cooperation.astrbotNativeEvents, true);
 });
 
 test('saved independent routing survives selecting cooperative groups', () => {

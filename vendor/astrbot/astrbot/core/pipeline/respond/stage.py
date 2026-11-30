@@ -154,6 +154,9 @@ class RespondStage(Stage):
 
     def is_seg_reply_required(self, event: AstrMessageEvent) -> bool:
         """检查是否需要分段回复"""
+        # A native Q-PET event has one scoped delivery ID and one receipt.
+        if getattr(event, "qpet_native_plugins_only", False) is True:
+            return False
         if not self.enable_seg:
             return False
 

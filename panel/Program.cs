@@ -234,15 +234,42 @@ internal static class Program
             return Results.Json(suite.AcknowledgeReview(reportId), Json);
         });
         app.MapGet("/api/suite/upstreams/update", () => Results.Json(suite.UpdateState(), Json));
+        app.MapPost("/api/suite/upstreams/update/preview", async (HttpRequest request, CancellationToken ct) =>
+        {
+            using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+            var value = body.RootElement;
+            if (value.ValueKind != JsonValueKind.Object) throw new ArgumentException("请选择稳定或高级更新模式。");
+            var fields = value.EnumerateObject().ToArray();
+            var mode = "stable";
+            if (fields.Length != 0)
+            {
+                if (fields.Length != 1 || fields[0].Name != "mode" || fields[0].Value.ValueKind != JsonValueKind.String ||
+                    fields[0].Value.GetString() is not ("stable" or "advanced"))
+                    throw new ArgumentException("预览仅接受稳定或高级更新模式，不接受自定义路径、仓库或命令。");
+                mode = fields[0].Value.GetString()!;
+            }
+            return Results.Json(await suite.PreviewUpdateAsync(mode, ct), Json);
+        });
         app.MapPost("/api/suite/upstreams/update", async (HttpRequest request, CancellationToken ct) =>
         {
-            await RequireEmptyMaintenanceRequest(request, ct);
-            return Results.Json(await suite.StartUpdateAsync(false, ct), Json);
+            using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+            var value = body.RootElement;
+            if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 3 ||
+                !value.TryGetProperty("planId", out var id) || id.ValueKind != JsonValueKind.String || id.GetString() is not { Length: 32 } planId ||
+                !value.TryGetProperty("planHash", out var hash) || hash.ValueKind != JsonValueKind.String || hash.GetString() is not { Length: 64 } planHash ||
+                !value.TryGetProperty("confirmAdvanced", out var advanced) || advanced.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new ArgumentException("请先查看预览，再确认相同的计划编号、校验值和高级模式选择。");
+            return Results.Json(await suite.ConfirmUpdateAsync(planId, planHash, advanced.GetBoolean(), ct), Json);
         });
         app.MapPost("/api/suite/upstreams/rollback", async (HttpRequest request, CancellationToken ct) =>
         {
             await RequireEmptyMaintenanceRequest(request, ct);
-            return Results.Json(await suite.StartUpdateAsync(true, ct), Json);
+            return Results.Json(await suite.RollbackUpdateAsync(ct), Json);
+        });
+        app.MapPost("/api/suite/upstreams/recover", async (HttpRequest request, CancellationToken ct) =>
+        {
+            await RequireEmptyMaintenanceRequest(request, ct);
+            return Results.Json(await suite.RecoverUpdateAsync(ct), Json);
         });
         app.MapGet("/api/cooperation",()=>Results.Json(new{
             runtime=service.Social.Cooperation.Snapshot,tasks=service.Social.Cooperation.RecentTasks,

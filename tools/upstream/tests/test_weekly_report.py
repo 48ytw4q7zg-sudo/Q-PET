@@ -135,6 +135,51 @@ class WeeklyRulesTests(unittest.TestCase):
         self.assertTrue(result["potentialImpact"])
         self.assertIn("300", " ".join(astrbot["uncertainty"]))
 
+    def test_unclassified_source_and_protocol_document_changes_are_not_no_impact(self):
+        class ChangedPath(EvidenceClient):
+            def __init__(self, name, patch):
+                super().__init__()
+                self.name, self.patch = name, patch
+            def get(self, repository, suffix):
+                value = super().get(repository, suffix)
+                if suffix.startswith("/releases?"):
+                    return [item for item in value if item["tag_name"] == "v1.0.0"]
+                if suffix.startswith("/compare/"):
+                    value["files"] = [{"filename": self.name, "status": "modified", "additions": 1,
+                                       "deletions": 0, "patch": self.patch}]
+                return value
+        baseline = report(EvidenceClient(changed=False), at=NOW-dt.timedelta(days=7))
+        for name, patch in (("src/index.ts", "+ changed implementation"),
+                            ("README.md", "+ OneBot forward WebSocket authentication changed")):
+            value = report(ChangedPath(name, patch), previous=baseline)
+            with self.subTest(path=name):
+                self.assertTrue(value["potentialImpact"])
+                self.assertTrue(all(row["risk"] == "medium" for row in value["sources"]))
+                self.assertTrue(all(row["summary"] != "本周无影响" for row in value["sources"]))
+                self.assertTrue(all(any(item["path"] == name for item in row["changes"]["files"]) for row in value["sources"]))
+        self.assertEqual(weekly.categories(""), [])
+        for patch, risk in (("", "unknown"), ("+ " + "x" * 401, "unknown"),
+                            ("+ configuration schema migration changed", "high")):
+            value = report(ChangedPath("README.md", patch), previous=baseline)
+            with self.subTest(document_patch=patch[:20]):
+                self.assertTrue(all(row["potentialImpact"] and row["risk"] == risk for row in value["sources"]))
+
+    def test_legacy_weekly_issue_is_updated_and_duplicate_formats_fail_closed(self):
+        value = report()
+        api = IssueApi()
+        old = "<!-- qpet-upstream-weekly:" + value["week"] + " -->"
+        api.items = [{"number": 57, "body": old + "\n旧周报", "user": {
+            "login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}]
+        outcome = weekly.sync_issue(api, value, AFTER)
+        self.assertEqual(outcome, {"status": "updated", "number": 57,
+                                 "url": "https://github.com/48ytw4q7zg-sudo/Q-PET/issues/57"})
+        self.assertFalse(any(method == "POST" for method, _, _ in api.calls))
+        api.items.append({"number": 58, "body": old, "user": api.items[0]["user"]})
+        api.calls.clear()
+        with self.assertRaises(weekly.EvidenceError):
+            weekly.sync_issue(api, value, AFTER)
+        self.assertFalse(any(method in {"POST", "PATCH"} for method, _, _ in api.calls))
+
     def test_unchanged_sources_have_no_impact_and_no_issue_api_calls(self):
         baseline = report(EvidenceClient(changed=False), at=NOW-dt.timedelta(days=7))
         result = report(EvidenceClient(changed=False), previous=baseline)
@@ -182,6 +227,17 @@ class WeeklyRulesTests(unittest.TestCase):
         self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
         self.assertEqual(sum(method == "PATCH" for method, _, _ in api.calls), 1)
 
+    def test_bot_login_with_wrong_identity_stops_without_any_issue_write(self):
+        value = report()
+        for identity in ({"login": "github-actions[bot]", "id": 17, "type": "Bot"},
+                         {"login": "github-actions[bot]", "id": 41898282, "type": "User"},
+                         {"login": "github-actions[bot]"}):
+            api = IssueApi()
+            api.items = [{"number": 7, "body": weekly.issue_marker(value["week"]), "user": identity}]
+            with self.subTest(identity=identity), self.assertRaises(weekly.EvidenceError):
+                weekly.sync_issue(api, value, AFTER)
+            self.assertFalse(any(method in {"POST", "PATCH"} for method, _, _ in api.calls))
+
     def test_disabled_policy_does_not_collect_or_overwrite_the_report(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -220,7 +276,7 @@ class IssueApi:
         if method == "GET" and path.startswith("/issues?"):
             return self.items
         if method == "POST" and path == "/issues":
-            item = {"number": 57, "body": body["body"], "user": {"login": "github-actions[bot]"}}
+            item = {"number": 57, "body": body["body"], "user": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}
             self.items.append(item)
             return item
         if method == "PATCH" and path == "/issues/57":
@@ -230,6 +286,23 @@ class IssueApi:
 
 
 class WeeklyArchiveTests(cleanup_tests.GitFixture):
+    def test_legacy_markdown_keeps_original_bytes_and_utc_week(self):
+        value = report()
+        week = value["week"]
+        legacy = (f"# Q-PET 上游周报 {week}\n\n检查时间（UTC）：2026-11-30T03:17:00Z\n\n" +
+                  "\n".join("## " + item["id"] + "\n\n风险：**low**\n" for item in weekly.SOURCES if item["kind"] == "component"))
+        blob = self.request("POST", "/git/blobs", {"content": legacy})
+        tree = self.create_tree([{ "path": weekly.report_path(week), "mode": "100644", "sha": blob["sha"]}],
+                                self.command("rev-parse", self.main + "^{tree}", root=self.remote))
+        previous = self.create_commit(tree, [])["sha"]
+        self.command("update-ref", workflow.STATUS_REF, previous, root=self.remote)
+        current = workflow.publish_report(self.api, self.policy, {"schemaVersion": 1, "lastAttempt": {"status": "failed"}})
+        self.assertEqual(self.command("show", current + ":" + weekly.report_path(week), root=self.remote), legacy.strip())
+        for invalid in (legacy.replace("2026-11-30T03:17:00Z", "2026-12-07T03:17:00Z"),
+                        legacy + "<script>untrusted</script>\n", legacy + "[unsafe](https://outside.invalid/path)\n"):
+            with self.subTest(invalid=invalid[-60:]), self.assertRaises(weekly.EvidenceError):
+                weekly._history_text(invalid, week)
+
     def test_successfully_published_report_is_exposed_for_notification_even_after_pr_failure(self):
         value = report()
         outer = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": value,

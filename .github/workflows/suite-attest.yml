@@ -1,0 +1,45 @@
+name: Attest complete suite CI
+
+on:
+  workflow_run:
+    workflows: [Unified companion suite]
+    types: [requested, in_progress, completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Existing ordinary PR suite run to verify using current main
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: qpet-suite-attestation
+  cancel-in-progress: false
+
+jobs:
+  attest:
+    if: github.repository == '48ytw4q7zg-sudo/Q-PET' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Read the exact trusted main controller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/workflows/suite.yml
+            tools/upstream
+      - name: Verify GitHub evidence and publish the fixed status context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QPET_SUITE_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+        run: python3 tools/upstream/attest_suite.py --run-id "$QPET_SUITE_RUN_ID"
