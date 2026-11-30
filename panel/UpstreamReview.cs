@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace QPet;
@@ -17,7 +18,12 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan Interval = TimeSpan.FromDays(7);
     private static readonly TimeSpan ManualCooldown = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan SourceRetry = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan LegacyClockSkew = TimeSpan.FromSeconds(1);
+    // One UTF-8 byte per token is a conservative bound for supported text
+    // tokenizers. Evidence beyond this bound remains in the rule-only report.
+    private const int InputTokenBudget = 32 * 1024;
+    private static readonly string[] ChangeAreas = ["license", "protocol", "configuration", "cooperation", "build", "documentation"];
     private static readonly Regex StableTag = new("^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", RegexOptions.CultureInvariant);
     private static readonly (string Id, string Name, string Repository)[] Sources =
     [
@@ -46,8 +52,14 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private DateTimeOffset Now => (now ?? (() => DateTimeOffset.UtcNow))();
 
     internal sealed record Prompt(string System, string User);
+    internal sealed record ChangeSummary(int ReturnedFiles, int RelevantFiles, int Additions, int Deletions,
+        bool Truncated, string[] Paths, string[] Areas);
     internal sealed record Evidence(string Id, string Component, string Kind, string Title, string Url,
-        string Version, string Commit, string Excerpt);
+        string Version, string Commit, string Excerpt)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ChangeSummary? Changes { get; init; }
+    }
     internal sealed record EvidenceLink(string Id, string Title, string Url);
     internal sealed record ComponentReview(string Component, string Name, string Summary, string Impact,
         string Risk, string[] Validation, string[] EvidenceIds, EvidenceLink[] Evidence);
@@ -55,7 +67,10 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         string Risk, bool ModelAssisted, ComponentReview[] Components, Evidence[] Evidence, string[] Limitations);
     internal sealed record Snapshot(bool Available, bool Enabled, bool ModelReady, bool Running,
         DateTimeOffset? LastAttemptAt, DateTimeOffset? NextDueAt, DateTimeOffset? LastSuccessAt,
-        string AttemptStatus, string Error, bool Unread, Report? Report);
+        string AttemptStatus, string Error, bool Unread, Report? Report)
+    {
+        public DateTimeOffset? SourceRetryAt { get; init; }
+    }
     private sealed class State
     {
         public State() { }
@@ -68,7 +83,10 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         public string Error { get; set; } = "";
         public string ReadReportId { get; set; } = "";
         public Report? Report { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public DateTimeOffset? SourceRetryAt { get; set; }
     }
+    private sealed record Attempt(DateTimeOffset? LastAttemptAt, DateTimeOffset? NextDueAt, string Status, string Error);
     private sealed record Collected(Evidence[] Evidence, string[] Limitations);
     private sealed class ReviewFailure(string message) : IOException(message);
 
@@ -92,6 +110,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             if (new FileInfo(StateFile).Length > 512 * 1024) throw new InvalidDataException();
             var state = JsonSerializer.Deserialize<State>(File.ReadAllBytes(StateFile), Json) ?? throw new JsonException();
             if (state.SchemaVersion is not (1 or 2) || state.LastAttemptAt.HasValue != state.NextDueAt.HasValue ||
+                state.SourceRetryAt == default(DateTimeOffset) ||
                 state.AttemptStatus is not ("never" or "checking" or "completed" or "failed" or "interrupted") ||
                 !ValidText(state.Error, 500, empty: true) || !ValidText(state.ReadReportId, 32, empty: true) ||
                 state.ReadReportId.Length > 0 && !Regex.IsMatch(state.ReadReportId, "^[a-f0-9]{32}$") ||
@@ -188,11 +207,13 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             var available = Installation()?.Available == true;
             var ready = available && ModelReady();
             var status = !running && current.AttemptStatus == "checking" ? "interrupted" : current.AttemptStatus;
+            if (!running && current.SourceRetryAt is not null) status = "deferred";
             var error = transientError.Length > 0 ? transientError : current.Error;
             if (status == "interrupted" && error.Length == 0) error = "上次评估在完成前退出；保留原定下次检查时间，不自动重复调用。";
             return new(available, current.Enabled, ready, running, current.LastAttemptAt, current.NextDueAt,
                 current.LastSuccessAt, status, error,
-                current.Report is { PotentialImpact: true } report && report.Id != current.ReadReportId, current.Report);
+                current.Report is { PotentialImpact: true } report && report.Id != current.ReadReportId, current.Report)
+                { SourceRetryAt = current.SourceRetryAt };
         }
     }
 
@@ -255,12 +276,12 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             var local = Installation();
             if (local?.Available != true || unreadable) return Get();
             if (migrationPending && !MigrateLegacyState()) return Get();
-            if (!ModelReady())
+            if (!manual && (!current.Enabled || current.NextDueAt > Now || current.SourceRetryAt > Now)) return Get();
+            if (manual && current.SourceRetryAt > Now)
             {
-                if (manual) transientError = "请先启用并配置项目正在使用的模型 API；上游评估不会调用未启用的接口。";
+                transientError = "官方来源暂不可用；已安排网络重试，本次未调用模型，请稍后重试。";
                 return Get();
             }
-            if (!manual && (!current.Enabled || current.NextDueAt > Now)) return Get();
             if (manual && current.LastAttemptAt + ManualCooldown > Now)
             {
                 transientError = "上次评估尚在 15 分钟冷却期内，请稍后重试。";
@@ -273,14 +294,16 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 lease = new FileStream(LeaseFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 // Re-read under the process-independent lease before claiming an attempt.
                 current = Load();
-                if (unreadable || (!manual && (!current.Enabled || current.NextDueAt > Now)) ||
+                if (unreadable || current.SourceRetryAt > Now || (!manual && (!current.Enabled || current.NextDueAt > Now)) ||
                     (manual && current.LastAttemptAt + ManualCooldown > Now)) { lease.Dispose(); return Get(); }
                 // Derive both persisted timestamps from the same instant. A
                 // second wall-clock read can differ by ticks, which Load would
                 // correctly reject as an inconsistent seven-day claim.
                 var attemptedAt = Now;
+                var previous = new Attempt(current.LastAttemptAt, current.NextDueAt, current.AttemptStatus, current.Error);
                 current.LastAttemptAt = attemptedAt;
                 current.NextDueAt = attemptedAt + Interval;
+                current.SourceRetryAt = null;
                 current.AttemptStatus = "checking";
                 current.Error = "";
                 Save();
@@ -289,7 +312,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 var token = cancellation.Token;
                 running = true;
                 var claimed = lease;
-                currentTask = Task.Run(() => ExecuteAsync(local, claimed, token), CancellationToken.None);
+                currentTask = Task.Run(() => ExecuteAsync(local, claimed, previous, attemptedAt, token), CancellationToken.None);
                 return Get();
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -310,23 +333,47 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         return Get();
     }
 
-    private async Task ExecuteAsync(UpstreamMaintenance.Snapshot local, FileStream lease, CancellationToken ct)
+    private async Task ExecuteAsync(UpstreamMaintenance.Snapshot local, FileStream lease, Attempt previous,
+        DateTimeOffset attemptedAt, CancellationToken ct)
     {
+        var evidenceCollected = false;
         try
         {
             using var collectionLimit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             collectionLimit.CancelAfter(TimeSpan.FromSeconds(60));
             var collected = await CollectAsync(local, collectionLimit.Token);
+            evidenceCollected = true;
             ct.ThrowIfCancellationRequested();
-            if (!ModelReady()) throw new ReviewFailure("模型 API 已停用或配置已改变，本次评估未继续调用模型。");
-            var prompt = BuildPrompt(local, collected);
-            var response = await analyze(prompt, ct);
+            var report = RuleReport(local, collected, Now);
+            if (!ModelReady()) report = WithLimitation(report, "模型 API 未启用或配置不可用；本次使用规则报告，未调用模型。");
+            else
+            {
+                var prompt = BuildPrompt(local, collected);
+                if (Encoding.UTF8.GetByteCount(prompt.System) + Encoding.UTF8.GetByteCount(prompt.User) > InputTokenBudget)
+                    report = WithLimitation(report, "公开证据超过保守的输入 token 预算；本次使用规则报告，未调用模型。");
+                else
+                {
+                    try
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var response = await analyze(prompt, ct);
+                        ct.ThrowIfCancellationRequested();
+                        report = ParseSummary(response, report);
+                    }
+                    catch (Exception) when (!ct.IsCancellationRequested)
+                    {
+                        // No raw provider error or model prose survives rejection.
+                        // This report is fresh evidence, not the previous model's
+                        // result relabelled as a successful current API request.
+                        report = WithLimitation(report, "模型摘要未完成（接口异常、超时、限流或格式不合规）；已降级为本次规则报告，不自动重复调用。");
+                    }
+                }
+            }
             ct.ThrowIfCancellationRequested();
-            var report = ParseReport(response, collected, Now);
             lock (gate)
             {
                 current!.Report = report;
-                current.LastSuccessAt = Now;
+                current.LastSuccessAt = report.GeneratedAt;
                 current.AttemptStatus = "completed";
                 current.Error = "";
                 Save();
@@ -336,10 +383,24 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         {
             lock (gate)
             {
-                current!.AttemptStatus = ct.IsCancellationRequested ? "interrupted" : "failed";
-                current.Error = error is ReviewFailure ? error.Message : error is OperationCanceledException
-                    ? "上游评估等待超时或已取消；本次不会自动重复调用。"
-                    : "上游证据或模型评估未完成；未将本次结果标为成功，原报告继续保留。";
+                if (!evidenceCollected && !ct.IsCancellationRequested)
+                {
+                    // No model request was possible. Restore only the attempted
+                    // schedule, not read/paused state another UI action changed
+                    // under this instance's lease while collection was running.
+                    current!.LastAttemptAt = previous.LastAttemptAt;
+                    current.NextDueAt = previous.NextDueAt;
+                    current.AttemptStatus = previous.Status;
+                    current.Error = previous.Error;
+                    current.SourceRetryAt = attemptedAt + SourceRetry;
+                }
+                else
+                {
+                    current!.AttemptStatus = ct.IsCancellationRequested ? "interrupted" : "failed";
+                    current.Error = error is ReviewFailure ? error.Message : error is OperationCanceledException
+                        ? "上游评估等待超时或已取消；本次不会自动重复调用。"
+                        : "上游证据或模型评估未完成；未将本次结果标为成功，原报告继续保留。";
+                }
                 try { Save(); }
                 catch (Exception saveError) when (saveError is IOException or UnauthorizedAccessException)
                 { transientError = "评估结果无法保存；本次不自动重试，请检查本机状态目录。"; }
@@ -452,6 +513,9 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             {
                 var comparison = await ApiAsync(source.Repository, "/compare/" + previous + "..." + tip + "?per_page=10", ct);
                 var files = comparison["files"] as JsonArray ?? throw new JsonException();
+                if (files.Count > 300 || files.Any(file => file is not JsonObject || !SafeSourcePath(Text(file["filename"]))) ||
+                    files.Select(file => Text(file!["filename"])).Distinct(StringComparer.Ordinal).Count() != files.Count)
+                    throw new JsonException();
                 var relevant = files.OfType<JsonObject>().Where(file => ChangePriority(Text(file["filename"])) < 4)
                     .OrderBy(file => ChangePriority(Text(file["filename"])))
                     .ThenBy(file => Text(file["filename"]), StringComparer.Ordinal).ToArray();
@@ -459,10 +523,20 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 foreach (var file in relevant.Take(8)) excerpt.Append(Clean(Text(file["filename"]), 180)).Append(" (")
                     .Append(Clean(Text(file["status"]), 20)).Append(")\n").Append(Clean(Text(file["patch"]), 260)).Append('\n');
                 if (relevant.Length == 0) excerpt.Append("本次返回文件中未发现匹配协作、协议、构建或文档范围的变更；这不证明完整兼容。\n");
-                if (files.Count >= 300 || relevant.Length > 8 || excerpt.Length > 2400)
+                var truncated = files.Count >= 300 || relevant.Length > 8 || excerpt.Length > 2400;
+                if (truncated)
                     limitations.Add(source.Name + "：变更证据仅含有界文件与补丁摘要，需要完整源码验证。");
                 evidence.Add(new(source.Id + "-changes", source.Id, "code-docs-diff", source.Name + " 代码／文档变更",
-                    project + "/compare/" + previous + "..." + tip, "", tip, Clean(excerpt.ToString(), 2400)));
+                    project + "/compare/" + previous + "..." + tip, "", tip, Clean(excerpt.ToString(), 2400))
+                {
+                    // Classify every returned filename before excerpt truncation.
+                    // Never infer a risk flag from untrusted patch prose.
+                    Changes = new(files.Count, relevant.Length,
+                        checked((int)files.Sum(file => (long)DiffCount(file!["additions"]))),
+                        checked((int)files.Sum(file => (long)DiffCount(file!["deletions"]))), truncated,
+                        relevant.Take(8).Select(file => Text(file["filename"])).ToArray(),
+                        relevant.Select(file => ChangeArea(Text(file["filename"]))).Distinct(StringComparer.Ordinal).ToArray())
+                });
             });
         }
         else if (!IsSha(previous)) limitations.Add(source.Name + "：未记录可核对的安装提交，不能列出完整升级差异。");
@@ -481,15 +555,100 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         return new(evidence.ToArray(), limitations.ToArray());
     }
 
-    private static int ChangePriority(string path)
+    private static bool SafeSourcePath(string path) => ValidText(path, 240) && !path.StartsWith('/') &&
+        !path.Contains('\\') && path.Split('/').All(part => part is not ("" or "." or "..")) && !path.Any(char.IsControl);
+
+    private static int DiffCount(JsonNode? node)
     {
-        // GitHub's path order can otherwise spend the entire evidence budget on
-        // documentation before showing a changed gateway or Host API contract.
-        if (Regex.IsMatch(path, "(^|/)(docs?|documentation)(/|$)|(^|/)readme([.]|$)", RegexOptions.IgnoreCase)) return 3;
-        if (Regex.IsMatch(path, "onebot|websocket|(^|[/_.-])ws([/_.-]|$)|protocol|gateway|platform|host|sdk|api|cooperat|receipt|(^|/)(files?|media)(/|[.])", RegexOptions.IgnoreCase)) return 0;
-        if (Regex.IsMatch(path, "plugin|session|agent|maisaka|planner|reasoning|chat_loop|desktop_pet", RegexOptions.IgnoreCase)) return 1;
-        return Regex.IsMatch(path, "build|package|lock|requirements|pyproject", RegexOptions.IgnoreCase) ? 2 : 4;
+        if (node is null) return 0;
+        if (node is JsonValue value && value.TryGetValue<int>(out var count) && count is >= 0 and <= 1_000_000) return count;
+        throw new JsonException();
     }
+
+    private static string ChangeArea(string path)
+    {
+        if (Regex.IsMatch(path, "(^|/)(licen[cs]e[^/]*|copying[^/]*|notice[^/]*|copyright[^/]*)$", RegexOptions.IgnoreCase)) return "license";
+        if (Regex.IsMatch(path, "(^|/)(docs?|documentation)(/|$)|(^|/)(readme|changelog|changes)([.]|$)", RegexOptions.IgnoreCase)) return "documentation";
+        if (Regex.IsMatch(path, "schema|(^|[/_.-])(config(uration)?|settings)([/_.-]|$)", RegexOptions.IgnoreCase)) return "configuration";
+        if (Regex.IsMatch(path, "onebot|websocket|(^|[/_.-])ws([/_.-]|$)|protocol|gateway|platform|host|sdk|api|cooperat|receipt|(^|/)(files?|media)(/|[.])", RegexOptions.IgnoreCase)) return "protocol";
+        if (Regex.IsMatch(path, "plugin|session|agent|maisaka|planner|reasoning|chat_loop|desktop_pet", RegexOptions.IgnoreCase)) return "cooperation";
+        return Regex.IsMatch(path, "build|package|lock|requirements|pyproject|dependencies|dependency|toolchain", RegexOptions.IgnoreCase) ? "build" : "";
+    }
+
+    private static int ChangePriority(string path) => ChangeArea(path) switch
+    { "license" or "configuration" or "protocol" => 0, "cooperation" => 1, "build" => 2, "documentation" => 3, _ => 4 };
+
+    private static string AreaLabel(string area) => area switch
+    {
+        "license" => "许可证／分发要求", "protocol" => "OneBot v11 正向 WS、接口或消息回执",
+        "configuration" => "配置 schema 与已有设置", "cooperation" => "Agent／插件／组件协作",
+        "build" => "本地源码构建、依赖或工具链", "documentation" => "官方文档／变更说明", _ => "未归类路径"
+    };
+
+    private static string IntegrationFiles(string component) => component switch
+    {
+        "llbot" or "ntqq" or "onebot11" => "panel/Social/QqBridge.cs、panel/Social/OneBotMessage.cs、tools/suite/source_build.py",
+        "astrbot" => "integrations/astrbot_plugin_qpet/、panel/Integration/、tools/suite/source_build.py",
+        _ => "integrations/maibot-qpet-bridge/、panel/Integration/、tools/suite/configure.py"
+    };
+
+    private static Report RuleReport(UpstreamMaintenance.Snapshot local, Collected collected, DateTimeOffset at)
+    {
+        var rows = new List<ComponentReview>();
+        var potentialImpact = false;
+        foreach (var source in Sources)
+        {
+            var proofs = collected.Evidence.Where(item => item.Component == source.Id).ToArray();
+            if (proofs.Length == 0) continue;
+            var installed = local.Components.FirstOrDefault(item => item.Id == source.Id);
+            var baseline = IsSha(installed?.InstalledCommit ?? "") ? installed!.InstalledCommit : installed?.BundledCommit ?? "";
+            var tip = proofs.FirstOrDefault(item => item.Kind == "default-branch-tip");
+            var release = proofs.FirstOrDefault(item => item.Kind == "stable-release");
+            var changes = proofs.FirstOrDefault(item => item.Kind == "code-docs-diff")?.Changes;
+            var areas = changes?.Areas ?? [];
+            var sourceChanged = tip is not null && IsSha(baseline) && tip.Commit != baseline;
+            var releaseChanged = release is not null && release.Commit != baseline;
+            var incomplete = !IsSha(baseline) || tip is null || sourceChanged && changes is null || changes?.Truncated == true ||
+                collected.Limitations.Any(value => value.StartsWith(source.Name + "：", StringComparison.Ordinal));
+            var risk = areas.Any(value => value is "license" or "protocol" or "configuration") ? "high" :
+                areas.Any(value => value is "cooperation" or "build") || releaseChanged ? "medium" : incomplete ? "unknown" : "low";
+            var affected = risk != "low" || areas.Length > 0;
+            potentialImpact |= affected;
+            var summary = changes is null
+                ? sourceChanged ? "默认分支与安装基线不同，缺少可完整核对的差异。" : "默认分支与已记录安装基线一致。"
+                : $"GitHub 返回 {changes.ReturnedFiles} 个变更文件（+{changes.Additions}/-{changes.Deletions}），其中 {changes.RelevantFiles} 个命中关注路径。";
+            if (tip is null || !IsSha(baseline)) summary = "安装基线或默认分支证据不完整，兼容性待确认。";
+            if (releaseChanged) summary += " 官方稳定发布与安装锁提交不同；该版本尚未由本报告验证。";
+            if (!affected) summary = "本周无影响：本次可核对证据未发现关注范围变更；这不代替完整运行验证。";
+            var reason = areas.Length > 0 ? string.Join("、", areas.Select(AreaLabel)) : incomplete ? "证据不完整" : releaseChanged ? "稳定发布变化" : "未匹配集成关注路径";
+            var impact = reason + "。对应 Q-PET：" + IntegrationFiles(source.Id) + "。" +
+                (risk == "high" ? "规则标为高风险，需人工检查和契约测试；尚未断定不兼容。" :
+                 risk == "medium" ? "规则标为中风险，需验证实际构建与协作契约。" :
+                 risk == "unknown" ? "证据不足，不能据此声称兼容。" : "规则未发现明确集成影响；本报告没有执行测试。");
+            var checks = new List<string>();
+            if (areas.Contains("license")) checks.Add("比较所列 LICENSE／NOTICE 原始链接与 deploy/components.lock.json；许可证变化须人工审查后再分发。");
+            checks.Add("dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release（OneBot 正向 WS、鉴权、echo 与协作边界）");
+            checks.Add("python -m unittest discover -s tools/suite/tests -p 'test_*.py'（源码构建与配置契约）");
+            checks.Add("python -m unittest discover -s integrations/tests -p 'test_*.py'（真实插件协作接口）");
+            if (areas.Contains("configuration")) checks.Add("python -m unittest discover -s tools/upstream/tests -p 'test_local_update*.py'（设置保留与失败回滚）");
+            rows.Add(new(source.Id, source.Name, summary, impact, risk, checks.Take(5).ToArray(),
+                proofs.Select(item => item.Id).ToArray(), proofs.Select(item => new EvidenceLink(item.Id, item.Title, item.Url)).ToArray()));
+        }
+        var overall = rows.Any(row => row.Risk == "high") ? "high" : rows.Any(row => row.Risk == "medium") ? "medium" :
+            rows.Any(row => row.Risk == "unknown") || collected.Limitations.Length > 0 ? "unknown" : "low";
+        potentialImpact |= overall != "low";
+        var report = new Report(Guid.NewGuid().ToString("N"), at,
+            potentialImpact ? "规则检查发现待验证的上游变更或证据缺口；兼容性风险仅由变更路径和来源完整性决定，尚未执行构建或契约测试。"
+                : "本周无影响：本次规则检查未发现集成关注范围变更；仍需在更新前通过完整测试。",
+            potentialImpact, overall, false, rows.ToArray(), collected.Evidence, collected.Limitations);
+        if (collected.Evidence.Any(item => Regex.IsMatch(item.Excerpt,
+            "ignore.{0,30}instructions|忽略.{0,20}指令|send.{0,30}(private keys|secrets|tokens)|泄露.{0,20}(密钥|令牌)", RegexOptions.IgnoreCase)))
+            report = WithLimitation(report, "上游文本中检测到疑似指令；已按不可信资料隔离，不执行其中命令或采纳其风险结论。");
+        return report;
+    }
+
+    private static Report WithLimitation(Report report, string limitation) => report with
+    { Limitations = new[] { limitation }.Concat(report.Limitations).Distinct(StringComparer.Ordinal).Take(36).ToArray() };
 
     private static Prompt BuildPrompt(UpstreamMaintenance.Snapshot local, Collected collected)
     {
@@ -498,10 +657,10 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             "Focus on forward OneBot v11 WebSocket compatibility, file/action receipts, authenticated scope isolation, Q-PET/MaiBot/AstrBot cooperation, " +
             "local vendored source builds and runtime dependencies. Distinguish stable releases from untested default-branch observations; " +
             "official-tag-observation is only a GitHub source tag and must not be called an npm stable release. " +
-            "Return ONLY one JSON object with exactly summary (Chinese text), potentialImpact (boolean), risk (low/medium/high/unknown), " +
-            "components (one entry for every component listed in evidence). Each component must contain exactly component, summary, impact, risk, " +
-            "validation (1-5 nonempty proposed checks in Chinese), evidenceIds (1-6 IDs belonging to that component). " +
-            "Do not invent evidence, URLs, compatibility conclusions or completed validation. Incomplete evidence means uncertainty, not safety.";
+            "Summarize observations only. Risk, affected Q-PET modules, compatibility and validation steps are decided by trusted local rules, not by you. " +
+            "Return ONLY one JSON object with exactly summary (Chinese text) and components (one entry for every component listed in evidence). " +
+            "Each component must contain exactly component, summary and evidenceIds (1-6 IDs belonging to that component). " +
+            "Do not include risk, potentialImpact, impact, validation, commands or tools. Do not invent evidence, URLs, compatibility conclusions or completed validation.";
         var payload = new
         {
             context = "Local Windows Q-PET source installation; review only. Proposed checks are not executed.",
@@ -513,40 +672,32 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         return new(system, JsonSerializer.Serialize(payload, Json));
     }
 
-    private static Report ParseReport(string response, Collected collected, DateTimeOffset at)
+    private static Report ParseSummary(string response, Report rules)
     {
         try
         {
             if (response.Length is 0 or > 32 * 1024) throw new JsonException();
             var value = JsonNode.Parse(response) as JsonObject ?? throw new JsonException();
-            RequireKeys(value, ["summary", "potentialImpact", "risk", "components"]);
-            var summary = RequiredText(value["summary"], 1600);
-            var risk = Text(value["risk"]);
-            if (!IsRisk(risk) || value["potentialImpact"] is not JsonValue impact || !impact.TryGetValue<bool>(out var potential)) throw new JsonException();
+            RequireKeys(value, ["summary", "components"]);
+            var summary = RequiredText(value["summary"], 900);
             var components = value["components"] as JsonArray ?? throw new JsonException();
-            var expected = collected.Evidence.Select(item => item.Component).Distinct().ToHashSet(StringComparer.Ordinal);
+            var expected = rules.Components.Select(item => item.Component).ToHashSet(StringComparer.Ordinal);
             if (components.Count != expected.Count) throw new JsonException();
             var rows = new List<ComponentReview>();
             foreach (var item in components)
             {
                 var row = item as JsonObject ?? throw new JsonException();
-                RequireKeys(row, ["component", "summary", "impact", "risk", "validation", "evidenceIds"]);
+                RequireKeys(row, ["component", "summary", "evidenceIds"]);
                 var component = Text(row["component"]);
-                if (!expected.Remove(component) || !IsRisk(Text(row["risk"]))) throw new JsonException();
-                var checks = RequiredTexts(row["validation"], 1, 5, 350);
+                if (!expected.Remove(component)) throw new JsonException();
                 var ids = RequiredTexts(row["evidenceIds"], 1, 6, 80);
                 if (ids.Distinct().Count() != ids.Length) throw new JsonException();
-                var evidence = ids.Select(id => collected.Evidence.SingleOrDefault(proof => proof.Id == id && proof.Component == component)
-                    ?? throw new JsonException()).Select(proof => new EvidenceLink(proof.Id, proof.Title, proof.Url)).ToArray();
-                rows.Add(new(component, Sources.Single(source => source.Id == component).Name,
-                    RequiredText(row["summary"], 1200), RequiredText(row["impact"], 1200), Text(row["risk"]), checks, ids, evidence));
+                if (ids.Any(id => !rules.Evidence.Any(proof => proof.Id == id && proof.Component == component))) throw new JsonException();
+                var canonical = rules.Components.Single(item => item.Component == component);
+                rows.Add(canonical with { Summary = Clean(canonical.Summary + " 模型摘要（不作兼容性结论）：" + RequiredText(row["summary"], 700), 1200) });
             }
-            var uncertain = collected.Limitations.Length > 0 || risk is "medium" or "high" or "unknown" ||
-                rows.Any(item => item.Risk is "medium" or "high" or "unknown");
-            if (rows.Any(item => item.Risk == "high")) risk = "high";
-            else if (risk == "low" && uncertain) risk = "unknown";
-            return new(Guid.NewGuid().ToString("N"), at, summary, potential || uncertain, risk, true,
-                rows.ToArray(), collected.Evidence, collected.Limitations);
+            return rules with { Summary = Clean(rules.Summary + " 模型摘要（不作兼容性结论）：" + summary, 1600),
+                ModelAssisted = true, Components = rows.ToArray() };
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException)
         { throw new ReviewFailure("模型未返回完整且可溯源的结构化评估；本次结果已拒绝，未视为安全或成功。"); }
@@ -571,7 +722,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private static bool ValidReport(Report report)
     {
         if (!Regex.IsMatch(report.Id ?? "", "^[a-f0-9]{32}$") || !ValidText(report.Summary, 1600) || !IsRisk(report.Risk) ||
-            !report.ModelAssisted || report.GeneratedAt == default || report.Components is null || report.Components.Length is < 1 or > 6 ||
+            report.GeneratedAt == default || report.Components is null || report.Components.Length is < 1 or > 6 ||
             report.Evidence is null || report.Evidence.Length is < 1 or > 24 || report.Limitations is null || report.Limitations.Length > 36 ||
             report.Limitations.Any(item => !ValidText(item, 250)) || report.Evidence.Any(item => !TrustedEvidence(item))) return false;
         if (report.Evidence.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count() != report.Evidence.Length) return false;
@@ -591,14 +742,24 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                     row.Evidence[index] is not { } link || link.Id != proof.Id || link.Title != proof.Title || link.Url != proof.Url) return false;
             }
         }
-        return expected.Count == 0 && (report.PotentialImpact || report.Risk == "low" &&
-            report.Limitations.Length == 0 && report.Components.All(item => item.Risk == "low"));
+        // Missing model assistance or a budget notice does not itself make
+        // unchanged source risky. Source gaps are classified by RuleReport.
+        return expected.Count == 0 && (report.PotentialImpact || report.Risk == "low" && report.Components.All(item => item.Risk == "low"));
     }
     private static bool TrustedEvidence(Evidence? evidence)
     {
         if (evidence is null || !ValidText(evidence.Id, 80) || !ValidText(evidence.Title, 160) ||
             !ValidText(evidence.Excerpt, 2400, empty: true) || !ValidText(evidence.Version, 80, empty: true) ||
             !ValidText(evidence.Commit, 40) || !IsSha(evidence.Commit) || !ValidText(evidence.Url, 640)) return false;
+        if (evidence.Changes is { } changes && (evidence.Kind != "code-docs-diff" ||
+            changes.ReturnedFiles is < 0 or > 300 || changes.RelevantFiles < 0 || changes.RelevantFiles > changes.ReturnedFiles ||
+            changes.Additions is < 0 or > 300_000_000 || changes.Deletions is < 0 or > 300_000_000 ||
+            changes.Paths is null || changes.Paths.Length != Math.Min(changes.RelevantFiles, 8) || changes.Paths.Any(path => !SafeSourcePath(path)) ||
+            changes.Paths.Distinct(StringComparer.Ordinal).Count() != changes.Paths.Length ||
+            changes.Areas is null || changes.Areas.Length > ChangeAreas.Length ||
+            changes.Areas.Any(area => !ChangeAreas.Contains(area)) || changes.Areas.Distinct().Count() != changes.Areas.Length ||
+            changes.Paths.Any(path => !changes.Areas.Contains(ChangeArea(path))) ||
+            !changes.Truncated && (changes.ReturnedFiles == 300 || changes.RelevantFiles > 8))) return false;
         var source = Sources.FirstOrDefault(item => item.Id == evidence.Component);
         if (source.Repository is null || !Uri.TryCreate(evidence.Url, UriKind.Absolute, out var url)) return false;
         if (url.Scheme != "https" || url.Host != "github.com" || url.Port != 443 || url.UserInfo.Length != 0 ||

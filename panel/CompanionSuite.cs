@@ -102,7 +102,6 @@ internal sealed class CompanionSuite(string dataDirectory) : IDisposable
         {
             RequireInstalled();
             RequireNoUpdate();
-            if (!ReviewModelReady()) throw new SuiteOperationException("请先启用并保存有效的模型 API，再分析上游变更。");
             return Reviews().Start(manual: true, lifetimeToken);
         }
         finally { operation.Release(); }
@@ -528,10 +527,10 @@ internal sealed class CompanionSuite(string dataDirectory) : IDisposable
             if (string.IsNullOrWhiteSpace(reply)) throw new SuiteOperationException("模型未返回完整的变更分析报告。");
             return settings.Key.Length == 0 ? reply : reply.Replace(settings.Key, "[已省略]", StringComparison.Ordinal);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new SuiteOperationException("模型变更分析超时，保留上次报告。"); }
-        catch (HttpRequestException) { throw new SuiteOperationException("无法连接已保存的模型 API，保留上次报告。"); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new SuiteOperationException("模型摘要超时，将使用本次规则报告。"); }
+        catch (HttpRequestException) { throw new SuiteOperationException("无法连接已保存的模型 API，将使用本次规则报告。"); }
         catch (ProviderFailureException) { throw new SuiteOperationException("模型未返回可解析的最终分析内容。"); }
-        catch (JsonException) { throw new SuiteOperationException("模型响应格式无效，保留上次报告。"); }
+        catch (JsonException) { throw new SuiteOperationException("模型响应格式无效，将使用本次规则报告。"); }
     }
 
     internal async Task<object> GetModelsAsync(JsonElement patch, CancellationToken ct)
