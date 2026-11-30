@@ -212,11 +212,22 @@ try {
     Initialize-QPetSuiteRoot $Root
     $operationLock = Enter-QPetSuiteLock $Root
     $previous = Read-QPetSuiteJson (Join-Path $Root 'state\install.json')
+    $relocation = Get-QPetSuiteRelocation $Root $previous
     if ($previous) {
         $status = Get-QPetSuiteStatus $Root
         if (@($status.components | Where-Object { $_.running -or $_.portListening }).Count -gt 0) {
             throw 'Stop the managed components and resolve any unmanaged port listeners before reinstalling the suite.'
         }
+        Assert-QPetSuiteNoDetachedComponent $Root $previous @('llbot', 'astrbot', 'maibot')
+        if ($relocation -and (Get-QPetSuiteProperty $previous 'root')) {
+            # This is an identity query only: never stop/delete the original
+            # installation when the user copied a project to another folder.
+            Assert-QPetSuiteNoDetachedComponent $previous.root $previous @('llbot', 'astrbot', 'maibot')
+        }
+    }
+    if ($relocation) {
+        Write-Host 'Repairing the moved suite. Generated Python environments will be rebuilt; instance settings and histories stay in this folder.'
+        Reset-QPetSuiteRelocatedPython $Root $relocation
     }
     foreach ($directory in @('apps', 'instances', 'runtime', 'state', 'logs', 'cache', 'config')) {
         [void][IO.Directory]::CreateDirectory((Join-Path $Root $directory))
@@ -228,9 +239,15 @@ try {
     $dotnet = if (!$SkipQPet) { Install-QPetSuiteDotnet $Root } else { $null }
     $paths = [ordered]@{ uv = $uv; node = $node; dotnet = $dotnet }
     Set-QPetSuiteEnvironment $Root ([pscustomobject]@{ paths = [pscustomobject]$paths })
-    Invoke-QPetSuiteNative $uv @('python', 'install', '3.12', '3.13') | Out-Host
-    $python = (& $uv python find '3.13' | Out-String).Trim()
+    $pythonArguments = @('python', 'install', '--no-bin', '--no-registry')
+    if ($relocation) { $pythonArguments += '--reinstall' }
+    Invoke-QPetSuiteNative $uv ($pythonArguments + @('3.12', '3.13')) | Out-Host
+    $python = (& $uv python find --system '3.13' | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $python -PathType Leaf)) { throw 'The managed Python 3.13 runtime was not found.' }
+    $pythonRoot = [IO.Path]::GetFullPath((Join-Path $Root 'runtime/python')).TrimEnd('\', '/')
+    if (!$python.StartsWith($pythonRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Python discovery escaped the private suite runtime. No external interpreter was used.'
+    }
     $paths.python = $python
 
     $sourceBuild = $null
@@ -296,6 +313,7 @@ try {
         if (!(Test-Path -LiteralPath $qpetInstaller -PathType Leaf)) { throw 'Q-PET source is missing. Run the installer from a complete Q-PET checkout, or use -SkipQPet for component-only repair.' }
         & $qpetInstaller -Standalone -Desktop -Agent proxy -QPetHome $qpetData -NoStart:$NoStart
     }
+    Complete-QPetSuiteRelocation $Root $relocation
     Write-Host ''
     Write-Host 'The suite is installed. Open Q-PET > Integrated components to configure its QQ scopes and model.'
     Write-Host ('Runtime directory: ' + $Root)

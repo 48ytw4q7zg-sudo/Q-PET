@@ -123,12 +123,18 @@ $origin=$local.GetLeftPart([UriPartial]::Authority)
 $headers=@{'X-Q-Pet'='panel';Origin=$origin}
 if($Agent){
     $current=Invoke-RestMethod -Uri ($origin+'/api/social/state') -Headers $headers
-    if(!$current.agent.available.$Agent){throw "The requested local agent '$Agent' was not detected."}
-    $fields=@{agentBackend=$Agent;modelEnabled=[bool]$current.model.available}
-    if($current.model.available -and $current.settings.modelId -cnotin @($current.model.models)){$fields.modelId=$current.model.defaultModel}
-    if(!$hadSocialSettings -and $Standalone -and $StartOnLogin){$fields.proactiveEnabled=$true;$fields.channel='desktop'}
-    $body=$fields|ConvertTo-Json -Compress
-    Invoke-RestMethod -Uri ($origin+'/api/social/settings') -Headers $headers -ContentType 'application/json' -Method Post -Body $body|Out-Null
+    if($current.configurationOwner.managedBySuite){
+        # A suite install passes a bootstrap Agent value, but its saved API,
+        # enable switch and selected agent belong to suite.json, including upgrades.
+        Write-Host 'Model and QQ settings are managed by Integrated components; preserving the saved suite configuration.'
+    }else{
+        if(!$current.agent.available.$Agent){throw "The requested local agent '$Agent' was not detected."}
+        $fields=@{agentBackend=$Agent;modelEnabled=[bool]$current.model.available}
+        if($current.model.available -and $current.settings.modelId -cnotin @($current.model.models)){$fields.modelId=$current.model.defaultModel}
+        if(!$hadSocialSettings -and $Standalone -and $StartOnLogin){$fields.proactiveEnabled=$true;$fields.channel='desktop'}
+        $body=$fields|ConvertTo-Json -Compress
+        Invoke-RestMethod -Uri ($origin+'/api/social/settings') -Headers $headers -ContentType 'application/json' -Method Post -Body $body|Out-Null
+    }
 }
 if($StartOnLogin){
     $startup=Invoke-RestMethod -Uri ($origin+'/api/startup') -Headers $headers -ContentType 'application/json' -Method Post -Body '{"enabled":true}'

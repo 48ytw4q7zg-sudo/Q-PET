@@ -45,6 +45,9 @@ internal sealed class SocialEngine : IAsyncDisposable
     private readonly QqBridge qq;
     private readonly QqCredential qqCredential;
     private readonly Func<string> suiteConfigFile;
+    internal const string SuiteSettingsMessage="模型、Agent、QQ 账号、授权范围和连接由「统一组件」管理，请在该页面修改；这里仍可设置参与度、主动发言和记忆。";
+    private static readonly HashSet<string> SuiteSettingNames=new(StringComparer.Ordinal)
+        {"qqEnabled","gateway","ownerQq","groups","modelEnabled","modelId","modelOutputTokens","agentBackend"};
     internal readonly CompanionOrchestrator Cooperation;
     private DateTime suiteWrite;
     private PetAction? requestedAction;
@@ -70,6 +73,22 @@ internal sealed class SocialEngine : IAsyncDisposable
     internal bool RequiresResidency=>config.QqEnabled || config.ProactiveEnabled || Cooperation.RequiresResidency;
     internal int CooperationPort=>CooperationOptions.Load(suiteConfigFile()).BridgePort;
     internal SocialSettings Settings=>config;
+    internal bool SuiteManaged
+    {
+        get
+        {
+            var file=suiteConfigFile();
+            // Installation and configuration must both belong to this profile.
+            // An off switch (or a damaged controller) does not transfer ownership
+            // back to a second settings page while the suite still exists.
+            var suite=Path.GetDirectoryName(Path.GetDirectoryName(file));
+            return File.Exists(file)&&suite is not null&&File.Exists(Path.Combine(suite,"state","install.json"));
+        }
+    }
+    private void RequireStandaloneSettings()
+    {
+        if(SuiteManaged)throw new ArgumentException(SuiteSettingsMessage);
+    }
 
     internal SocialEngine(string directory)
     {
@@ -116,12 +135,22 @@ internal sealed class SocialEngine : IAsyncDisposable
     private static bool TryClock(string? s,out TimeOnly t)=>TimeOnly.TryParseExact(s,"HH:mm",CultureInfo.InvariantCulture,DateTimeStyles.None,out t);
     internal SocialSettings Configure(JsonElement json)
     {
+        RefreshSuite();
+        return ConfigureCore(json,fromSuite:false);
+    }
+    private SocialSettings ConfigureCore(JsonElement json,bool fromSuite)
+    {
         if(json.ValueKind!=JsonValueKind.Object)throw new ArgumentException("需要设置对象。");
         lock(meta){
             var original=config;var combined=JsonSerializer.SerializeToNode(config,Json)!.AsObject();
             foreach(var prop in json.EnumerateObject()){
                 if(!combined.ContainsKey(prop.Name))throw new ArgumentException("未知设置。");
-                combined[prop.Name]=System.Text.Json.Nodes.JsonNode.Parse(prop.Value.GetRawText());
+                var value=JsonNode.Parse(prop.Value.GetRawText());
+                // Old clients may round-trip a complete unchanged form. Changed
+                // managed fields must fail before any preference is persisted.
+                if(!fromSuite&&SuiteManaged&&SuiteSettingNames.Contains(prop.Name)&&!JsonNode.DeepEquals(combined[prop.Name],value))
+                    throw new ArgumentException(SuiteSettingsMessage);
+                combined[prop.Name]=value;
             }
             var next=combined.Deserialize<SocialSettings>(Json)??throw new ArgumentException("设置无效。");
             Validate(next,models.Describe());next=next with{Groups=next.Groups.Distinct(StringComparer.Ordinal).ToArray()};
@@ -142,6 +171,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     internal QqTokenState QqToken()=>qqCredential.State();
     internal QqTokenState SetQqToken(JsonElement value)
     {
+        RequireStandaloneSettings();
         if(value.ValueKind!=JsonValueKind.Object||value.EnumerateObject().Count()!=1)
             throw new ArgumentException("请提供访问令牌，或选择清除保存的令牌。");
         QqTokenState result;
@@ -184,7 +214,7 @@ internal sealed class SocialEngine : IAsyncDisposable
         foreach(var prop in element.EnumerateObject())candidate[prop.Name]=System.Text.Json.Nodes.JsonNode.Parse(prop.Value.GetRawText());
         Validate(candidate.Deserialize<SocialSettings>(Json)!,models.Describe());
         if(enabled)qqCredential.Save(suite["onebotToken"]!.GetValue<string>());
-        Configure(element);
+        ConfigureCore(element,fromSuite:true);
         qq.Reconnect();
     }
     internal void RefreshSuite()
@@ -270,15 +300,31 @@ internal sealed class SocialEngine : IAsyncDisposable
         var m=view.Store.Snapshot(view.Key,DateTimeOffset.UtcNow);var catalog=models.Describe();
         var cooperativeScopes=CooperativeMemoryScopes().Select(CooperationMemoryAlias).ToArray();
         var visibleScopes=cooperativeScopes.Length>0?cooperativeScopes.Append("simulation"):new[]{Owner,"simulation"}.Concat(config.Groups.Select(g=>"qq-group:"+g));
-        lock(meta)return new{settings=config,scopes=visibleScopes,scope,model=new{catalog.Available,catalog.Models,catalog.Protocol,catalog.DefaultModel,catalog.DirectoryModels,status=modelStatus},gatewayStatus=qq.Status,gatewayReady=qq.Ready,qqToken=qqCredential.State(),
+        lock(meta)return new{settings=config,scopes=visibleScopes,scope,configurationOwner=new{managedBySuite=SuiteManaged,page="suite",message=SuiteManaged?SuiteSettingsMessage:""},model=new{catalog.Available,catalog.Models,catalog.Protocol,catalog.DefaultModel,catalog.DirectoryModels,status=modelStatus},gatewayStatus=qq.Status,gatewayReady=qq.Ready,qqToken=qqCredential.State(),
             agent=new{available=AgentTurn.Available(),lastRoute,status=modelStatus},cooperation=new{Cooperation.Enabled,Cooperation.DialogueAgent,Cooperation.Status},startup=LoginStartup.State(),
             memory=new{m.Card,m.ResumeCue,m.Intents},lastBubble=delivery.LastBubble,archiveCount=(int?)null};
     }
     internal PetBubble? Bubble(){lock(meta)return delivery.LastBubble;}
-    internal Task<(int Count,ModelCatalog Catalog)> RefreshModelsAsync(CancellationToken ct)=>models.RefreshDirectoryAsync(ct);
-    internal object Providers()=>models.SwitchState();
+    private void PrepareModelDiagnostic(string? id=null)
+    {
+        RefreshSuite();
+        if(SuiteManaged&&(!config.ModelEnabled||id is not null&&id!=config.ModelId))
+            throw new ArgumentException("请在「统一组件」测试或选择模型；这里的诊断仅使用已经启用的统一模型。");
+    }
+    internal Task<(int Count,ModelCatalog Catalog)> RefreshModelsAsync(CancellationToken ct)
+    {
+        PrepareModelDiagnostic();
+        return models.RefreshDirectoryAsync(ct);
+    }
+    internal object Providers()
+    {
+        var value=JsonSerializer.SerializeToNode(models.SwitchState(),Json)!.AsObject();
+        value["managedBySuite"]=SuiteManaged;value["message"]=SuiteManaged?SuiteSettingsMessage:"";
+        return value;
+    }
     internal async Task<object> ImportProvidersAsync(CancellationToken ct){
-        await models.ImportSwitchAsync(ct);lock(meta){AlignSelection(models.Describe());return models.SwitchState();}
+        RequireStandaloneSettings();
+        await models.ImportSwitchAsync(ct);lock(meta){AlignSelection(models.Describe());return Providers();}
     }
     private void AlignSelection(ModelCatalog catalog){
         var next=config with{ModelId=catalog.Models.Contains(config.ModelId)?config.ModelId:catalog.DefaultModel,
@@ -286,12 +332,15 @@ internal sealed class SocialEngine : IAsyncDisposable
         if(next!=config){Save("settings.json",next);config=next;}
     }
     internal object SelectProvider(string key){
-        lock(meta){var catalog=models.SelectSwitch(key);AlignSelection(catalog);return models.SwitchState();}
+        RequireStandaloneSettings();
+        lock(meta){var catalog=models.SelectSwitch(key);AlignSelection(catalog);return Providers();}
     }
     internal object ClearProviders(){
-        lock(meta){models.ClearSwitch();AlignSelection(models.Describe());modelStatus="尚未导入接口";return models.SwitchState();}
+        RequireStandaloneSettings();
+        lock(meta){models.ClearSwitch();AlignSelection(models.Describe());modelStatus="尚未导入接口";return Providers();}
     }
     internal async Task<object> TestProviderAsync(string id,CancellationToken ct){
+        PrepareModelDiagnostic(id);
         var current=config;
         if(!models.Describe().Models.Contains(id,StringComparer.Ordinal))throw new ArgumentException("请选择已导入的模型。");
         var backend=current.AgentBackend;

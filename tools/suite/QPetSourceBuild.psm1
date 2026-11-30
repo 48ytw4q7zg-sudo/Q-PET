@@ -82,6 +82,33 @@ function Install-QPetSuitePluginDependencies {
     } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } }
 }
 
+function Resolve-QPetSuiteCachedBuild {
+    param([string]$BuildRoot, $Build, $Manifest, [string]$DashboardVersion)
+    # A copied build record contains absolute paths from its former directory.
+    # Its files were verified at the CURRENT location; reconstruct every path
+    # from the pinned layout instead of ever following those cached strings.
+    foreach ($version in @($Manifest.components.astrbot.version, $Manifest.components.maibot.version, $DashboardVersion)) {
+        if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[A-Za-z0-9.+-]*)$') { throw 'Invalid local wheel version.' }
+    }
+    $artifacts = Join-Path $BuildRoot 'artifacts'
+    $wheels = Join-Path $artifacts 'wheels'
+    $paths = [ordered]@{
+        llbot = Join-Path $artifacts 'llbot'
+        astrbotWheel = Join-Path $wheels ('astrbot-' + $Manifest.components.astrbot.version + '-py3-none-any.whl')
+        maibotWheel = Join-Path $wheels ('maibot-' + $Manifest.components.maibot.version + '-py3-none-any.whl')
+        maibotDashboardWheel = Join-Path $wheels ('maibot_dashboard-' + $DashboardVersion + '-py3-none-any.whl')
+        maiOneBot = Join-Path $artifacts 'maibot-onebot'
+    }
+    foreach ($file in @((Join-Path $paths.llbot 'llbot.js'), $paths.astrbotWheel, $paths.maibotWheel,
+        $paths.maibotDashboardWheel, (Join-Path $paths.maiOneBot '_manifest.json'))) {
+        if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw 'A verified source build is missing a required local product.' }
+    }
+    $Build | Add-Member -NotePropertyName artifactDirectory -NotePropertyValue $artifacts -Force
+    $Build | Add-Member -NotePropertyName checksums -NotePropertyValue (Join-Path $BuildRoot 'artifacts.sha256.json') -Force
+    $Build | Add-Member -NotePropertyName artifacts -NotePropertyValue ([pscustomobject]$paths) -Force
+    return $Build
+}
+
 function Build-QPetSuiteSources {
     param([string]$Root, [string]$Repository, $Paths, $Manifest, [switch]$Force)
     $helper = Join-Path $PSScriptRoot 'source_build.py'
@@ -95,6 +122,9 @@ function Build-QPetSuiteSources {
     $previous = Read-QPetSuiteJson $resultFile
     if (!$Force -and $previous -and $previous.buildId -ceq $description.buildId) {
         Invoke-QPetSuiteNative $python @($helper, 'verify', $artifacts, $checksums) | Out-Host
+        $dashboardVersion = (Read-QPetSuiteJson (Join-Path $Repository 'vendor/maibot/dashboard/package.json')).version
+        $previous = Resolve-QPetSuiteCachedBuild $buildRoot $previous $Manifest $dashboardVersion
+        Write-QPetSuiteJson $resultFile $previous
         Write-Host ('Using verified source build ' + $description.buildId.Substring(0, 20))
         return $previous
     }

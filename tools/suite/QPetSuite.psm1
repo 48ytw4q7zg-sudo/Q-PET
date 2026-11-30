@@ -11,6 +11,171 @@ function Get-QPetSuiteProperty {
     return $property.Value
 }
 
+function Get-QPetSuiteRelocation {
+    param([string]$Root, $Installation)
+    $pending = Read-QPetSuiteJson (Join-Path $Root 'state/relocation-pending.json')
+    if ($pending) {
+        if ((Get-QPetSuiteProperty $pending 'schemaVersion') -ne 1 -or
+            !(Get-QPetSuiteProperty $pending 'previousRoot')) { throw 'Invalid pending suite relocation record.' }
+        return $pending
+    }
+    $previousRoot = Get-QPetSuiteProperty $Installation 'root'
+    if ($previousRoot -and [IO.Path]::GetFullPath($previousRoot).TrimEnd('\', '/') -ine [IO.Path]::GetFullPath($Root).TrimEnd('\', '/')) {
+        return [pscustomobject]@{ schemaVersion = 1; previousRoot = $previousRoot }
+    }
+    return $null
+}
+
+function Assert-QPetSuiteInstallationLocation {
+    param([string]$Root, $Installation)
+    if (Get-QPetSuiteRelocation $Root $Installation) {
+        throw 'This suite folder was moved or copied. Run Install-QPetSuite.cmd in the new project folder before starting it; programs from the previous location will not be launched.'
+    }
+}
+
+function Assert-QPetSuiteGeneratedPath {
+    param([string]$Root, [string]$Relative, [string[]]$AllowedDirectoryLinks = @(), [switch]$SkipChildren)
+    $base = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
+    $path = [IO.Path]::GetFullPath((Join-Path $base $Relative))
+    if (!$path.StartsWith($base + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'A generated runtime path must stay inside the suite directory.'
+    }
+    # Never follow junctions/symlinks while replacing generated environments.
+    # Walk directories ourselves so PowerShell 5.1 cannot recurse into a link.
+    $cursor = $path
+    while ($cursor -and $cursor.Length -ge $base.Length) {
+        $item = Get-Item -LiteralPath $cursor -Force -ErrorAction SilentlyContinue
+        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw ('Cannot repair a generated runtime through a file link: ' + $Relative + '. Use a normal project directory.')
+        }
+        if ($cursor -ieq $base) { break }
+        $cursor = Split-Path -Parent $cursor
+    }
+    if (!$SkipChildren -and (Test-Path -LiteralPath $path -PathType Container)) {
+        $directories = [Collections.Generic.Stack[string]]::new()
+        $directories.Push($path)
+        while ($directories.Count -gt 0) {
+            foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($directories.Pop())) {
+                $attributes = [IO.File]::GetAttributes($entry)
+                if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    # Only uv's individually validated top-level minor-version
+                    # aliases are allowed. Never enter their linked target.
+                    if ($entry -in $AllowedDirectoryLinks) { continue }
+                    $relativeEntry = $entry.Substring($base.Length + 1).Replace('\', '/')
+                    throw ('Cannot repair a generated runtime containing a file link: ' + $relativeEntry + '. Its target was not touched.')
+                }
+                if ($attributes -band [IO.FileAttributes]::Directory) { $directories.Push($entry) }
+            }
+        }
+    }
+    return $path
+}
+
+function Get-QPetSuiteRelocatedPythonAliases {
+    param([string]$Root, $Relocation)
+    $pythonRoot = Assert-QPetSuiteGeneratedPath $Root 'runtime/python' -SkipChildren
+    if (!(Test-Path -LiteralPath $pythonRoot -PathType Container)) { return }
+    foreach ($item in @(Get-ChildItem -LiteralPath $pythonRoot -Force)) {
+        if (!($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $relative = 'runtime/python/' + $item.Name
+        # uv uses Windows junctions for minor aliases, for example
+        # cpython-3.13-windows-x86_64-none -> cpython-3.13.11-windows-x86_64-none.
+        # These absolute links still point at the former root after a folder move.
+        if ($item.Name -notmatch '^(cpython-3\.(?:12|13))-windows-x86_64-none$' -or
+            (Get-QPetSuiteProperty $item 'LinkType') -notin @('Junction', 'SymbolicLink')) {
+            throw ('Unsupported generated Python directory link: ' + $relative + '. Its target was not touched.')
+        }
+        $minor = $Matches[1]
+        $targets = @(Get-QPetSuiteProperty $item 'Target')
+        if ($targets.Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$targets[0])) {
+            throw ('Cannot identify the private Python alias target: ' + $relative)
+        }
+        $targetText = [string]$targets[0]
+        # Windows providers can return junction targets with an NT path prefix.
+        if ($targetText.StartsWith('\\?\') -or $targetText.StartsWith('\??\')) { $targetText = $targetText.Substring(4) }
+        if (![IO.Path]::IsPathRooted($targetText)) { $targetText = Join-Path $pythonRoot $targetText }
+        $target = [IO.Path]::GetFullPath($targetText).TrimEnd('\', '/')
+        $patchName = Split-Path -Leaf $target
+        if ($patchName -notmatch ('^' + [regex]::Escape($minor) + '\.[0-9]+-windows-x86_64-none$')) {
+            throw ('Unexpected private Python alias target: ' + $relative + '. Its target was not touched.')
+        }
+        $currentTarget = Join-Path $pythonRoot $patchName
+        $previousTarget = [IO.Path]::GetFullPath((Join-Path $Relocation.previousRoot ('runtime/python/' + $patchName)))
+        if ($target -ine $currentTarget -and $target -ine $previousTarget) {
+            throw ('External Python alias target rejected: ' + $relative + '. Its target was not touched.')
+        }
+        $distribution = Get-Item -LiteralPath $currentTarget -Force -ErrorAction SilentlyContinue
+        if (!$distribution -or !$distribution.PSIsContainer -or
+            ($distribution.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            !(Test-Path -LiteralPath (Join-Path $currentTarget 'python.exe') -PathType Leaf)) {
+            throw ('The copied private Python distribution is missing or linked: runtime/python/' + $patchName)
+        }
+        $item.FullName
+    }
+}
+
+function Reset-QPetSuiteRelocatedPython {
+    param([string]$Root, $Relocation)
+    if (!$Relocation) { return }
+    # uv --reinstall also replaces the private base interpreters. Validate that
+    # location before allowing uv to perform any filesystem replacement.
+    $aliases = @(Get-QPetSuiteRelocatedPythonAliases $Root $Relocation)
+    [void](Assert-QPetSuiteGeneratedPath $Root 'runtime/python' -AllowedDirectoryLinks $aliases)
+    $paths = @()
+    foreach ($relative in @('runtime/uv-tools/astrbot', 'runtime/uv-tools/maibot',
+        'runtime/bin/astrbot.exe', 'runtime/bin/maibot.exe',
+        'state/installed-astrbot.json', 'state/installed-maibot.json')) {
+        $paths += Assert-QPetSuiteGeneratedPath $Root $relative
+    }
+    # Keep the repair marker until the entire installation succeeds. Instance
+    # settings, credentials, databases and the old root are never removed here.
+    Write-QPetSuiteJson (Join-Path $Root 'state/relocation-pending.json') $Relocation
+    foreach ($alias in $aliases) {
+        # Windows Directory.Delete without recursion removes the junction entry.
+        # POSIX represents even a dangling directory symlink as a file entry and
+        # must use unlink (File.Delete). Neither operation visits the target.
+        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { [IO.Directory]::Delete($alias, $false) }
+        else { [IO.File]::Delete($alias) }
+        # uv --reinstall recreates the alias against the new private base path.
+    }
+    foreach ($path in $paths) {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+    }
+}
+
+function Complete-QPetSuiteRelocation {
+    param([string]$Root, $Relocation, [string]$ShortcutPath)
+    if (!$Relocation) { return }
+    # Repair only an existing orphaned startup link. A copied installation must
+    # not take over the original installation's still-valid login setting.
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and
+        !(Test-Path -LiteralPath $Relocation.previousRoot)) {
+        if (!$ShortcutPath) { $ShortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Q-PET Suite.lnk' }
+        if (Test-Path -LiteralPath $ShortcutPath -PathType Leaf) {
+            $shell = New-Object -ComObject WScript.Shell
+            try {
+                $link = $shell.CreateShortcut($ShortcutPath)
+                try {
+                    $powerShell = Get-QPetSuitePowerShell
+                    $oldController = Join-Path $Relocation.previousRoot 'control/tools/Start-QPetSuite.ps1'
+                    $oldArguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $oldController, '-Root', $Relocation.previousRoot) |
+                        ForEach-Object { ConvertTo-QPetSuiteArgument $_ }) -join ' '
+                    if ($link.TargetPath -ieq $powerShell -and $link.Arguments -ceq $oldArguments) {
+                        $controller = Join-Path $Root 'control/tools/Start-QPetSuite.ps1'
+                        if (!(Test-Path -LiteralPath $controller -PathType Leaf)) { throw 'The relocated startup controller is missing.' }
+                        $link.Arguments = (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $controller, '-Root', $Root) |
+                            ForEach-Object { ConvertTo-QPetSuiteArgument $_ }) -join ' '
+                        $link.WorkingDirectory = $Root
+                        $link.Save()
+                    }
+                } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
+            } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+        }
+    }
+    $pending = Join-Path $Root 'state/relocation-pending.json'
+    if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
+}
+
 function Resolve-QPetSuiteRoot {
     param([string]$Root)
     if ([string]::IsNullOrWhiteSpace($Root)) { $Root = $env:Q_PET_SUITE_ROOT }
@@ -249,6 +414,7 @@ function Install-QPetSuiteBridges {
 
 function Set-QPetSuiteEnvironment {
     param([string]$Root, $Installation)
+    if (Get-QPetSuiteProperty $Installation 'root') { Assert-QPetSuiteInstallationLocation $Root $Installation }
     $env:Q_PET_SUITE_ROOT = $Root
     $env:POWERSHELL_TELEMETRY_OPTOUT = '1'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -265,6 +431,8 @@ function Set-QPetSuiteEnvironment {
     $env:UV_TOOL_DIR = Join-Path $Root 'runtime\uv-tools'
     $env:UV_TOOL_BIN_DIR = Join-Path $Root 'runtime\bin'
     $env:UV_PYTHON_INSTALL_DIR = Join-Path $Root 'runtime\python'
+    $env:UV_PYTHON_BIN_DIR = Join-Path $Root 'runtime\bin'
+    $env:UV_MANAGED_PYTHON = '1'
     $env:UV_CACHE_DIR = Join-Path $Root 'cache/uv'
     $env:npm_config_cache = Join-Path $Root 'cache/npm'
     $env:YARN_GLOBAL_FOLDER = Join-Path $Root 'cache/yarn'
@@ -523,6 +691,7 @@ function Assert-QPetSuiteNoDetachedComponent {
 function Get-QPetSuiteStatus {
     param([string]$Root)
     $installation = Read-QPetSuiteJson (Join-Path $Root 'state\install.json')
+    $relocation = Get-QPetSuiteRelocation $Root $installation
     $ports = Get-QPetSuitePorts $Root
     $records = Get-QPetSuiteProcessRecords $Root
     $items = @()
@@ -534,9 +703,10 @@ function Get-QPetSuiteStatus {
         $port = switch ($id) { 'llbot' { $ports.onebot }; 'astrbot' { $ports.astrbotWeb }; 'maibot' { $ports.maibotWeb } }
         $webPort = switch ($id) { 'llbot' { $ports.llbotWeb }; 'astrbot' { $ports.astrbotWeb }; 'maibot' { $ports.maibotWeb } }
         $listening = Test-QPetSuitePort $port
-        $health = if (!$running -and $listening) { 'unmanaged-listener' } elseif (!$installed) { 'not-installed' }
+        $health = if ($relocation) { 'relocation-required' } elseif (!$running -and $listening) { 'unmanaged-listener' } elseif (!$installed) { 'not-installed' }
             elseif ($running -and $listening) { 'listening' } elseif ($running) { 'starting-or-setup' } else { 'stopped' }
         $message = switch ($health) {
+            'relocation-required' { 'This folder was moved or copied. Run Install-QPetSuite.cmd here to repair its generated environments before starting.' }
             'not-installed' { 'Run the unified installer first.' }
             'listening' { 'Managed process and local port are available; QQ login/model replies still need their own verification.' }
             'starting-or-setup' { 'Process is running. Open its window to complete first-run setup or inspect its log.' }
@@ -549,7 +719,7 @@ function Get-QPetSuiteStatus {
             buildId = (Get-QPetSuiteProperty (Get-QPetSuiteProperty $installation 'sourceBuild') 'buildId')
             health = $health; message = $message; url = ('http://127.0.0.1:' + $webPort + '/') }
     }
-    return [pscustomobject]@{ schemaVersion = 1; root = $Root; installed = [bool]$installation
+    return [pscustomobject]@{ schemaVersion = 1; root = $Root; installed = [bool]$installation; relocationRequired = [bool]$relocation
         qpetHome = (Get-QPetSuiteProperty $installation 'qpetHome'); sourceMode = (Get-QPetSuiteProperty $installation 'sourceMode' 'Release')
         sourceBuild = (Get-QPetSuiteProperty $installation 'sourceBuild')
         components = $items; startup = (Get-QPetSuiteStartup $Root); checkedAt = [DateTime]::UtcNow.ToString('o') }
@@ -614,6 +784,7 @@ function Start-QPetSuiteManaged {
     Assert-QPetSuiteWindows
     $installation = Read-QPetSuiteJson (Join-Path $Root 'state\install.json')
     if (!$installation) { throw 'Run Install-QPetSuite.ps1 first.' }
+    Assert-QPetSuiteInstallationLocation $Root $installation
     $wrapper = Join-Path $Root 'control\tools\suite\Run-Component.ps1'
     if (!(Test-Path -LiteralPath $wrapper -PathType Leaf)) { throw 'The installed suite controller is missing. Rerun the unified installer.' }
     $records = Get-QPetSuiteProcessRecords $Root

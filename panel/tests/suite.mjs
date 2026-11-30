@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGroups, validateGroupOwnership, modelPatch, suitePatch } from '../www/suite.mjs';
+import { socialSettingsPatch } from '../www/social.mjs';
 
 test('group input accepts Chinese separators, preserves IDs as strings and removes exact duplicates', () => {
   assert.deepEqual(parseGroups('123456，987654\n123456；12345678901234567890'),
@@ -71,4 +72,18 @@ test('saved independent routing survives selecting cooperative groups', () => {
   assert.deepEqual(value.qq.astrbotGroups, ['67890']);
   assert.equal(suitePatch({ ...form, mode: 'independent' }).cooperation.enabled, false);
   assert.equal(suitePatch({ ...form, modelEnabled: false }).cooperation.enabled, false);
+});
+
+test('social activity saves cannot replay stale suite model, QQ identity or connection settings', () => {
+  const legacyForm = { qqEnabled: false, gateway: 'ws://127.0.0.1:9999/', ownerQq: '2222', groups: ['3333'],
+    modelEnabled: false, modelId: 'old-model', modelOutputTokens: 512, agentBackend: 'pi',
+    proactiveEnabled: true, channel: 'desktop', idleMinutes: 2, cooldownMinutes: 10,
+    from: '08:00', until: '22:00', qqGroupMode: 'lively', qqGroupCooldownSeconds: 60,
+    qqPoke: true, qqStickers: true, proactiveGroups: ['3333'] };
+  const patch = socialSettingsPatch(legacyForm, true);
+  assert.deepEqual(patch, { proactiveEnabled: true, channel: 'desktop', idleMinutes: 2, cooldownMinutes: 10,
+    from: '08:00', until: '22:00', qqGroupMode: 'lively', qqGroupCooldownSeconds: 60,
+    qqPoke: true, qqStickers: true, proactiveGroups: ['3333'] });
+  assert.deepEqual(socialSettingsPatch(legacyForm, false), legacyForm);
+  assert.equal(legacyForm.modelId, 'old-model');
 });

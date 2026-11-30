@@ -1,8 +1,15 @@
 // Q-PET social panel binding. Same-origin API only; X-Q-Pet: panel on mutations.
 // Never uses innerHTML; all dynamic text goes through textContent.
 
-import {bindProviders} from '/provider-ui.mjs';
+import {bindProviders} from './provider-ui.mjs';
 const HEADER = { 'Content-Type': 'application/json', 'X-Q-Pet': 'panel' };
+const SUITE_FIELDS = new Set(['qqEnabled', 'gateway', 'ownerQq', 'groups', 'modelEnabled', 'modelId', 'modelOutputTokens', 'agentBackend']);
+
+// A managed suite has one configuration owner. Omit its fields entirely so
+// saving activity preferences cannot replay a stale snapshot over that owner.
+export function socialSettingsPatch(fields, managedBySuite = false) {
+  return Object.fromEntries(Object.entries(fields).filter(([name]) => !managedBySuite || !SUITE_FIELDS.has(name)));
+}
 
 // Reply route: who handles a model request. Independent of the model on/off switch.
 const AGENT_LABEL = { proxy: '本机代理', pi: 'pi', codex: 'Codex' };
@@ -128,6 +135,17 @@ export function initSocial(doc = document) {
   let state = null;
   let formPopulated = false;
   let busy = false;
+  const suiteManaged = () => state?.configurationOwner?.managedBySuite === true;
+  const ownership = doc.createElement('p');
+  ownership.className = 'note'; ownership.hidden = true;
+  const ownershipText = doc.createElement('span');
+  const ownershipLink = doc.createElement('a');
+  ownershipLink.href = '#suite'; ownershipLink.textContent = '打开统一组件';
+  ownershipLink.addEventListener('click', event => {
+    event.preventDefault(); doc.getElementById('tab-suite')?.click();
+  });
+  ownership.append(ownershipText, doc.createTextNode(' '), ownershipLink);
+  ui.form.parentElement.before(ownership);
   let agentDirty = false; // user changed the route select since last load/save
   let startupTouched = false; // user changed the autostart box since last confirmed value
 
@@ -165,16 +183,29 @@ export function initSocial(doc = document) {
     busy = flag;
     for (const node of [ui.save, ui.preview, ui.simulate, ui.refresh, ui.fetchModels, ui.qqReconnect, scopeControl]) node.disabled = flag;
     ui.startupEnabled.disabled = ui.startupApply.disabled = flag || state?.startup?.available !== true;
-    ui.qqToken.disabled = ui.qqTokenSave.disabled = ui.qqTokenClear.disabled = flag || state?.qqToken?.available !== true;
+    ui.qqToken.disabled = ui.qqTokenSave.disabled = ui.qqTokenClear.disabled = flag || suiteManaged() || state?.qqToken?.available !== true;
+    renderOwnership();
+  }
+
+  function renderOwnership() {
+    const managed = suiteManaged();
+    ownership.hidden = !managed;
+    ownershipText.textContent = managed ? state.configurationOwner.message : '';
+    for (const field of [ui.gateway, ui.groups, ui.owner, ui.qqEnabled, ui.modelEnabled, ui.modelOutputTokens, ui.agent]) {
+      field.disabled = busy || managed;
+    }
+    ui.modelId.disabled = busy || managed || !state?.model?.models?.length;
+    ui.fetchModels.disabled = busy || (managed && state?.settings?.modelEnabled !== true);
   }
 
   function renderQqToken(value) {
-    ui.qqTokenStatus.textContent = value && typeof value.status === 'string' ? value.status : '暂时无法读取令牌配置状态，请刷新后重试。';
-    ui.qqToken.disabled = ui.qqTokenSave.disabled = ui.qqTokenClear.disabled = busy || value?.available !== true;
+    ui.qqTokenStatus.textContent = suiteManaged() ? 'OneBot 令牌由统一组件自动同步；这里无需手动保存或清除。'
+      : value && typeof value.status === 'string' ? value.status : '暂时无法读取令牌配置状态，请刷新后重试。';
+    ui.qqToken.disabled = ui.qqTokenSave.disabled = ui.qqTokenClear.disabled = busy || suiteManaged() || value?.available !== true;
   }
 
   async function changeQqToken(clear) {
-    if (busy || state?.qqToken?.available !== true) return;
+    if (busy || suiteManaged() || state?.qqToken?.available !== true) return;
     const token = ui.qqToken.value;
     if (!clear && (!token.length || token.length > 2048 || /[^!-~]/.test(token))) {
       showError('访问令牌须为 1 至 2048 个可打印 ASCII 字符，不能包含空白。');
@@ -227,6 +258,10 @@ export function initSocial(doc = document) {
     if (!agentDirty && ui.agent.value !== current) ui.agent.value = current;
 
     const parts = [];
+    if (suiteManaged() && state?.cooperation?.enabled) {
+      const names = { maibot: 'MaiBot', astrbot: 'AstrBot', qpet: 'Q-PET' };
+      parts.push(`统一对话引擎：${names[state.cooperation.dialogueAgent] || state.cooperation.dialogueAgent}（在统一组件中选择）`);
+    }
     const last = agent ? describeRoute(agent.lastRoute) : '';
     const status = agent ? describeRoute(agent.status) : '';
     if (last) parts.push(`上次路线：${last}`);
@@ -290,7 +325,7 @@ export function initSocial(doc = document) {
       const result = await request('/api/social/models/refresh', {method:'POST', headers:HEADER, body:'{}'});
       state.model = result.model;
       fillModelList(result.model, ui.modelId.value || state.settings.modelId);
-      ui.modelNote.textContent = `代理返回 ${result.count} 个模型。选好后点「保存设置」。`;
+      ui.modelNote.textContent = `代理返回 ${result.count} 个模型。${suiteManaged() ? '请到「统一组件」选择并保存。' : '选好后点「保存设置」。'}`;
     } catch (err) {
       ui.modelNote.textContent = state?.model?.models?.length ? '已保留上次可用的模型列表。' : '未能读取模型目录，可稍后重试。';
       showError(err.message);
@@ -299,17 +334,23 @@ export function initSocial(doc = document) {
     }
   }
 
-  function populateForm(settings) {
+  function populateConnectionFields(settings) {
     if (!settings) return;
     ui.gateway.value = str(settings.gateway);
     ui.groups.value = Array.isArray(settings.groups) ? settings.groups.join('\n') : '';
     ui.owner.value = str(settings.ownerQq);
     ui.qqEnabled.checked = !!settings.qqEnabled;
-    ui.groupMode.value=settings.qqGroupMode||'balanced';ui.groupCooldown.value=settings.qqGroupCooldownSeconds??90;
-    ui.poke.checked=settings.qqPoke!==false;ui.stickers.checked=settings.qqStickers===true;ui.proactiveGroups.value=(settings.proactiveGroups||[]).join('\n');
     ui.modelEnabled.checked = !!settings.modelEnabled;
     fillModelList(state?.model, str(settings.modelId));
     ui.modelOutputTokens.value = String(settings.modelOutputTokens ?? 4096);
+    if (suiteManaged()) { agentDirty = false; ui.agent.value = settings.agentBackend || 'proxy'; }
+  }
+
+  function populateForm(settings) {
+    if (!settings) return;
+    populateConnectionFields(settings);
+    ui.groupMode.value=settings.qqGroupMode||'balanced';ui.groupCooldown.value=settings.qqGroupCooldownSeconds??90;
+    ui.poke.checked=settings.qqPoke!==false;ui.stickers.checked=settings.qqStickers===true;ui.proactiveGroups.value=(settings.proactiveGroups||[]).join('\n');
     ui.proactiveEnabled.checked = !!settings.proactiveEnabled;
     ui.channel.value = str(settings.channel) === 'qq' ? 'qq' : 'desktop';
     ui.idle.value = settings.idleMinutes === undefined || settings.idleMinutes === null ? '' : String(settings.idleMinutes);
@@ -344,7 +385,7 @@ export function initSocial(doc = document) {
     if (!Number.isInteger(modelOutputTokens) || modelOutputTokens < 256 || modelOutputTokens > 32768) throw new Error('生成预算须为 256 至 32768 的整数 token');
     const from = ui.from.value || '00:00';
     const until = ui.until.value || '00:00';
-    return {
+    return socialSettingsPatch({
       qqEnabled: ui.qqEnabled.checked,
       qqGroupMode:ui.groupMode.value,qqGroupCooldownSeconds:Number(ui.groupCooldown.value),qqPoke:ui.poke.checked,qqStickers:ui.stickers.checked,
       proactiveGroups:ui.proactiveGroups.value.split(/[\s,，]+/).filter(Boolean),
@@ -361,7 +402,7 @@ export function initSocial(doc = document) {
       until,
       cooldownMinutes: cooldown,
       agentBackend: AGENT_ORDER.includes(ui.agent.value) ? ui.agent.value : str(state?.settings?.agentBackend || 'proxy'),
-    };
+    }, suiteManaged());
   }
 
   function renderStatus(s) {
@@ -373,7 +414,8 @@ export function initSocial(doc = document) {
     if (s.gateway) parts.push(s.gateway);
     if (state.gatewayStatus) parts.push(str(state.gatewayStatus));
     if (s.modelEnabled) parts.push(s.proactiveEnabled ? `主动发言 → ${s.channel === 'qq' ? 'QQ' : '桌面'}` : '主动发言关闭');
-    if (s.modelEnabled && s.agentBackend) parts.push(`路线 ${agentLabel(s.agentBackend)}`);
+    if (s.modelEnabled && state?.cooperation?.enabled) parts.push(`协作引擎 ${state.cooperation.dialogueAgent}`);
+    else if (s.modelEnabled && s.agentBackend) parts.push(`路线 ${agentLabel(s.agentBackend)}`);
     ui.statusText.textContent = parts.join(' · ');
     ui.simNote.textContent = '模拟使用独立的「本机模拟群」记忆和离线回复。可在上方记忆范围中查看模拟记录。';
   }
@@ -454,6 +496,8 @@ export function initSocial(doc = document) {
     renderStartup(s.startup);
     renderQqToken(s.qqToken);
     if (!formPopulated) populateForm(s.settings);
+    else if (suiteManaged()) populateConnectionFields(s.settings);
+    renderOwnership();
     renderMemory(s.memory || {});
     renderIntents(s.memory || {});
     renderBubble(s.lastBubble);
