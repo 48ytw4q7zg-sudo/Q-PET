@@ -2,7 +2,7 @@
 
 **一个仓库、一份源码、一个安装入口。** Q-PET 包含 LLBot、AstrBot、MaiBot 及配套适配器的固定源码，构建后由 Q-PET 统一配置、启动和调用。默认把主要程序、独立运行环境和数据放在项目里的 `.runtime/`；换电脑时下载这个仓库并执行同一个安装器即可。
 
-[下载完整源码 ZIP](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [逐步安装指南](INSTALL-WINDOWS.md) · [安装后能做什么](CAPABILITIES.md) · [实际协作协议与验收](COOPERATION.md) · [上游致谢](CREDITS.md) · [来源、版本与许可证](third_party/UPSTREAMS.md)
+[下载完整源码 ZIP](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [逐步安装指南](INSTALL-WINDOWS.md) · [制作新版发行包](RELEASE-PACKAGE.md) · [安装后能做什么](CAPABILITIES.md) · [实际协作协议与验收](COOPERATION.md) · [上游致谢](CREDITS.md) · [来源、版本与许可证](third_party/UPSTREAMS.md)
 
 ## 第一次使用
 
@@ -42,7 +42,7 @@ flowchart TD
     A -->|状态与动作| Q
 ```
 
-协作模式下，Q-PET 是唯一的 QQ 收发入口。MaiBot 通过真正的双向 MessageGateway 接收事件，独立回调生成的回复；`qpet_lookup` 通过 Q-PET 调 AstrBot 的完整 `/api/v1/chat` Agent 流程，再把结果交回 MaiBot。AstrBot 的 Q-PET 插件使用宿主提供的会话身份读取范围内上下文或请求桌宠动作。回复经过统一发送器，取得 OneBot `message_id` 才显示 `sent`。断线导致回执不确定时显示 `uncertain`，不会自动重复发送。
+协作模式下，Q-PET 是唯一的 QQ 收发入口。MaiBot 通过真正的双向 MessageGateway 接收事件，独立回调生成的回复；`qpet_lookup` 通过 Q-PET 调 AstrBot 的完整 `/api/v1/chat` Agent 流程，再把结果交回 MaiBot。AstrBot 的 Q-PET 插件使用宿主提供的会话身份读取范围内上下文或请求桌宠动作。回复经过统一发送器：普通消息验证 OneBot `message_id`，普通文件通过群聊或私聊文件接口发送并验证 `file_id`；混合内容逐项按顺序发送、保留各自回执。全部确认后才显示 `sent`。断线或部分成功导致结果不确定时显示 `uncertain`，不会自动重复发送。
 
 **三个内置对话引擎可以切换。** MaiBot 适合自然群聊与角色；AstrBot 直接进入其 Agent 和插件流程；Q-PET 使用自己的短句与记忆。Q-PET 还保留 pi / Codex CLI 后端，只有本机已安装对应 CLI 时才可选择；日常使用三个内置引擎无需它们。模型 ID 原样传递，`cn/hy4flash-free` 与 `hy4flash-free` 是两个不同 ID。
 

@@ -280,14 +280,19 @@ internal sealed class SocialEngine : IAsyncDisposable
             lock(meta){delivery=delivery with{LastBubble=new(id,text,now,attachments)};Save("delivery.json",delivery);}
             return new("sent");
         }
-        var result=await qq.SendSegmentsAsync(SocialScope(scope),segments,scope.BotQq,ct,scope.Id);
-        if(result.Sent&&result.MessageId is {Length:>0} sentId){
+        var hasRecord=segments.Any(s=>s?["type"]?.ToString()=="record");
+        var result=await qq.SendSegmentsAsync(SocialScope(scope),segments,scope.BotQq,ct,scope.Id,()=>{
+            var current=CooperationOptions.Load(suiteConfigFile());
+            return current.Allows(scope)&&(!hasRecord||current.TtsEnabled);
+        });
+        if(result.Sent&&(result.MessageId??result.Receipts?.LastOrDefault(r=>r.FileId is not null)?.FileId) is {Length:>0} sentId){
             var text=string.Concat(segments.Select(s=>s?["type"]?.GetValue<string>()=="text"?s?["data"]?["text"]?.ToString():"["+s?["type"]?.GetValue<string>()+"]"));
-            cooperationMemory.Record(scope.Key,"sent:"+sentId,"Q-PET",text,true,DateTimeOffset.UtcNow,true);
+            cooperationMemory.Record(scope.Key,(result.MessageId is null?"file:":"sent:")+sentId,"Q-PET",text,true,DateTimeOffset.UtcNow,true);
         }
         return new(result.Status=="unknown"?"uncertain":result.Status,
             long.TryParse(result.MessageId,out var messageId)?messageId:null,
-            result.Sent?null:result.Status=="unknown"?"未取得 QQ 消息回执；不会自动重发。":"QQ 未连接或此消息未获授权。");
+            result.Sent?null:result.Status=="unknown"?"部分内容可能已发送，未取得完整 QQ 回执；不会自动重发。":"QQ 未连接、授权已改变或网关拒绝了此次发送。",
+            result.Receipts);
     }
     private void RememberSent(string scope,string id,string text)
     {

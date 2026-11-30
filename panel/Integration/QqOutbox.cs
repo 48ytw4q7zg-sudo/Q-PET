@@ -1,9 +1,10 @@
 using System.Text.Json;
+using QPet.Social;
 
 namespace QPet.Integration;
 
-internal sealed record OutboxResult(string Status, long? QqMessageId = null, string? Error = null);
-internal sealed record CooperationTaskStatus(string Type, string TaskId, string Status, DateTimeOffset At, long? MessageId = null, string? Error = null);
+internal sealed record OutboxResult(string Status, long? QqMessageId = null, string? Error = null, IReadOnlyList<QqActionReceipt>? Receipts = null);
+internal sealed record CooperationTaskStatus(string Type, string TaskId, string Status, DateTimeOffset At, long? MessageId = null, string? Error = null, IReadOnlyList<QqActionReceipt>? Receipts = null);
 
 // Write-ahead persistence prevents callbacks and process restarts from
 // replaying a send whose OneBot acknowledgement may have been lost.
@@ -33,7 +34,7 @@ internal sealed class QqOutbox
     }
     internal IReadOnlyList<CooperationTaskStatus> Recent
     {
-        get { lock (gate) return entries.Values.OrderByDescending(x => x.At).Take(20).Select(x => new CooperationTaskStatus("delivery", x.Id, x.Result.Status, x.At, x.Result.QqMessageId, x.Result.Error)).ToArray(); }
+        get { lock (gate) return entries.Values.OrderByDescending(x => x.At).Take(20).Select(x => new CooperationTaskStatus("delivery", x.Id, x.Result.Status, x.At, x.Result.QqMessageId, x.Result.Error, x.Result.Receipts)).ToArray(); }
     }
     internal async Task<OutboxResult> DeliverAsync(string id, string fingerprint, Func<CancellationToken, Task<OutboxResult>> send, CancellationToken cancellationToken)
     {

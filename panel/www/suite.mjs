@@ -249,7 +249,10 @@ export function initSuite() {
       list.replaceChildren(...(Array.isArray(value.tasks) ? value.tasks.slice(0, 8) : []).map(task => {
         const item = document.createElement('li');
         const time = task.at ? new Date(task.at).toLocaleTimeString() : '';
-        const receipt = task.messageId ? ` · 消息回执 ${task.messageId}` : '';
+        const details = Array.isArray(task.receipts) ? task.receipts.filter(r => r.status === 'sent') : [];
+        const receipt = details.length ? details.map(r => r.fileId ? ` · 文件 ${r.name || '附件'}：${r.fileId}`
+          : r.messageId ? ` · 消息回执 ${r.messageId}` : '').join('')
+          : task.messageId ? ` · 消息回执 ${task.messageId}` : '';
         item.textContent = `${time} ${task.kind || task.type || '协作任务'}：${states[task.status] || task.status || '等待结果'}${receipt}${task.error ? ` · ${task.error}` : ''}`;
         return item;
       }));
