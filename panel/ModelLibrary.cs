@@ -1,12 +1,18 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using QPet.Core;
 
 namespace QPet;
 
 internal sealed class ModelLibrary(string dataDirectory, string applicationDirectory)
 {
-    private sealed record Selection(string? Core = null, string? Hash = null, string? Model = null);
+    private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
+    private sealed record Selection(string? Core = null, string? Hash = null, string? Model = null)
+    {
+        [JsonPropertyName("schemaVersion")] public int SchemaVersion { get; init; } = PersonalDataSchema.Current;
+        [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; init; }
+    }
     private readonly string config = Path.Combine(dataDirectory, "runtime.json");
     internal CubismPackage? Package { get; private set; }
     internal string? Notice { get; private set; }
@@ -16,7 +22,7 @@ internal sealed class ModelLibrary(string dataDirectory, string applicationDirec
     private string? coreHash;
     internal bool VerifyCore(Stream stream) { var hash = Convert.ToHexString(SHA256.HashData(stream)); stream.Position = 0; return hash == coreHash; }
 
-    private Selection ReadSelection() => File.Exists(config) ? JsonSerializer.Deserialize<Selection>(File.ReadAllBytes(config)) ?? throw new InvalidDataException("本机模型配置无效。") : new();
+    private Selection ReadSelection() => File.Exists(config) ? PersonalDataSchema.Read<Selection>(config, Json) : new();
     private static string Hash(string path) { using var f = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(f)); }
 
     internal void Select(string kind, string path)
@@ -36,7 +42,12 @@ internal sealed class ModelLibrary(string dataDirectory, string applicationDirec
         _ = CubismPackage.Load(selected.Core, model);
         Directory.CreateDirectory(dataDirectory);
         string temp = Path.Combine(dataDirectory, $"runtime-{Guid.NewGuid():N}.tmp");
-        try { File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(selected)); File.Move(temp, config, true); }
+        try
+        {
+            PersonalDataSchema.RequireWritable(config);
+            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(selected, Json));
+            File.Move(temp, config, true);
+        }
         finally { File.Delete(temp); }
     }
 

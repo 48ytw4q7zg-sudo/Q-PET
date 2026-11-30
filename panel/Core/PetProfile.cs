@@ -5,6 +5,7 @@ namespace QPet.Core;
 
 public sealed record PetSettings
 {
+    [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; init; }
     public string Theme { get; init; } = "deep";
     public bool FollowPointer { get; init; } = true;
     public bool ReducedMotion { get; init; }
@@ -38,12 +39,16 @@ public sealed record PetSettings
 
 public enum CareAction { Pat, Feed, CheckIn }
 
-public sealed record DiaryEntry(DateTimeOffset At, CareAction Action, int Experience);
+public sealed record DiaryEntry(DateTimeOffset At, CareAction Action, int Experience)
+{
+    [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; init; }
+}
 public sealed record Achievement(string Name, string Requirement, bool Unlocked);
 public sealed record CareResult(PetGrowth Growth, bool Accepted, string Text);
 
 public sealed record PetGrowth
 {
+    [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; init; }
     public int Experience { get; init; }
     public int Pats { get; init; }
     public int Feeds { get; init; }
@@ -124,6 +129,8 @@ public sealed record PetGrowth
 
 public sealed record PetData(PetSettings Settings, PetGrowth Growth)
 {
+    public int SchemaVersion { get; init; } = PersonalDataSchema.Current;
+    [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; init; }
     public static PetData Default { get; } = new(new(), new());
 }
 
@@ -139,17 +146,14 @@ public sealed class PetStore(string directory)
             return PetData.Default;
         try
         {
-            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (input.Length > 1024 * 1024)
-                throw new JsonException("Pet state is too large.");
-            var data = JsonSerializer.Deserialize<PetData>(input, Json) ?? throw new JsonException("Empty pet state.");
+            var data = PersonalDataSchema.Read<PetData>(path, Json, 1024 * 1024);
             if (data.Settings is null || data.Growth is null || data.Growth.Diary is null ||
                 data.Growth.Experience < 0 || data.Growth.Diary.Length > 180 ||
                 data.Growth.Diary.Any(entry => entry is null || !Enum.IsDefined(entry.Action)))
                 throw new JsonException("Invalid pet state.");
             return data with { Settings = data.Settings.Normalize() };
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException or UnauthorizedAccessException)
         {
             LoadNotice = "本地存档无法读取。修复或移走该文件后重启，即可恢复保存。";
             return PetData.Default;
@@ -160,6 +164,9 @@ public sealed class PetStore(string directory)
     {
         if (LoadNotice is not null)
             throw new IOException(LoadNotice);
+        if (data.SchemaVersion != PersonalDataSchema.Current)
+            throw new InvalidDataException("个人数据版本不受支持，请保留原文件并使用兼容版本。");
+        PersonalDataSchema.RequireWritable(path, 1024 * 1024);
         Directory.CreateDirectory(directory);
         var temporary = Path.Combine(directory, $"pet-state-{Guid.NewGuid():N}.tmp");
         try

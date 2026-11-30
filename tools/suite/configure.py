@@ -112,6 +112,20 @@ def merge_dict(original: dict, patch: dict) -> dict:
     return result
 
 
+def supported_fields(value: Any, template: Any, *, reject_unknown: bool = False) -> Any:
+    """Project known fields for validation, or enforce the API patch allowlist.
+
+    Opaque fields already saved on disk are retained separately. They must not
+    become writable through a patch or appear in public configuration state.
+    """
+    if not isinstance(value, dict) or not isinstance(template, dict):
+        return copy.deepcopy(value)
+    if reject_unknown and set(value) - set(template):
+        raise ConfigError("统一配置输入包含不支持的字段。")
+    return {key: supported_fields(item, template[key], reject_unknown=reject_unknown)
+            for key, item in value.items() if key in template}
+
+
 def merge_input(original: dict, patch: dict) -> dict:
     if not isinstance(patch, dict):
         raise ConfigError("输入必须是 JSON 对象。")
@@ -121,6 +135,9 @@ def merge_input(original: dict, patch: dict) -> dict:
     }
     if set(patch) - allowed:
         raise ConfigError("统一配置包含不支持的顶层字段。")
+    template = default_config()
+    template["model"]["clearApiKey"] = False
+    supported_fields(patch, template, reject_unknown=True)
     for section in ("qq", "model", "ports", "cooperation", "capabilities", "persona"):
         if section in patch and not isinstance(patch[section], dict):
             raise ConfigError("qq、model、ports 必须是 JSON 对象。")
@@ -160,6 +177,10 @@ def migrate_config(config: dict) -> dict:
     result = copy.deepcopy(config)
     if not isinstance(result, dict):
         raise ConfigError("统一配置必须是对象。")
+    # Reject the saved version before merging a caller's patch. Otherwise a
+    # schemaVersion=1 patch could silently downgrade an unreadable future file.
+    if type(result.get("schemaVersion")) is not int or result["schemaVersion"] != SCHEMA_VERSION:
+        raise ConfigError("统一配置版本不受支持。")
     defaults = default_config()
     for section in ("qq", "model", "ports", "cooperation", "capabilities", "persona"):
         target = object_at(result, section)
@@ -332,6 +353,12 @@ def validate_capabilities(config: dict) -> None:
             raise ConfigError("角色名称、设定或表达风格格式不正确。")
     if persona["mode"] == "shared" and not all(persona[key].strip() for key in ("name", "prompt", "voice")):
         raise ConfigError("启用统一角色前请填写名称、角色设定和表达风格。")
+
+
+def validate_saved_config(config: dict) -> dict:
+    """Validate/normalize owned fields while retaining opaque saved extensions."""
+    known = validate_input(supported_fields(config, default_config()))
+    return merge_dict(config, known)
 
 
 def _json_pairs(pairs: list[tuple[str, Any]]) -> dict:
@@ -943,7 +970,7 @@ def public_state(config: dict, configured: bool) -> dict:
     return {
         "schemaVersion": SCHEMA_VERSION, "configured": configured,
         "qqEnabled": config["qq"]["enabled"], "modelEnabled": config["model"]["enabled"],
-        "ports": dict(config["ports"]),
+        "ports": {name: config["ports"][name] for name in DEFAULT_PORTS},
         "groupCounts": {name: len(config["qq"][name + "Groups"]) for name in ("qpet", "astrbot", "maibot")},
         "cooperationEnabled": config["cooperation"]["enabled"],
         "cooperationGroups": len(config["cooperation"]["groups"]),
@@ -1046,15 +1073,15 @@ def run(root: Path, command: str, patch: dict | None = None) -> dict:
     if command == "status":
         # Only our allowlisted public schema is returned, never arbitrary files.
         state = files.read("state/configuration.json")
-        if not state:
+        if not state and not private_path.exists():
             return {"ok": True, "schemaVersion": SCHEMA_VERSION, "configured": False, "ports": dict(DEFAULT_PORTS)}
-        config = validate_input(merge_input(files.read("config/suite.json"), {}))
+        config = validate_saved_config(merge_input(files.read("config/suite.json"), {}))
         return {"ok": True, **public_state(config, bool(state.get("configured"))),
                 "capabilities": capability_state(files, config)}
     if command == "init":
         if private_path.exists():
             original = files.read("config/suite.json")
-            config = validate_input(merge_input(original, {}))
+            config = validate_saved_config(merge_input(original, {}))
             previous = files.read("state/configuration.json")
             unchanged = config == original and files.read("state/persona.json").get("fingerprint") == effective_persona(config)["fingerprint"]
             # Reinstallation can change artifact paths/working directories even
@@ -1070,7 +1097,7 @@ def run(root: Path, command: str, patch: dict | None = None) -> dict:
         return {"ok": True, **state}
     if not private_path.exists():
         raise ConfigError("尚未初始化统一配置，请先运行安装脚本或 init。")
-    config = validate_input(merge_input(files.read("config/suite.json"), patch or {}))
+    config = validate_saved_config(merge_input(files.read("config/suite.json"), {} if patch is None else patch))
     state = prepare(files, config, True)
     if command == "apply":
         provision_astrbot_key(files, config, commit_files=True)
