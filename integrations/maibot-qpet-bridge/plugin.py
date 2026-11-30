@@ -546,9 +546,22 @@ class QPetBridgePlugin(MaiBotPlugin):
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, RuntimeError) as exc:
             return {"success": False, "error": "Q-PET send acknowledgement unavailable: " + type(exc).__name__}
         receipts = result.get("receipts") or []
+        # Preserve progress even when a later action fails or loses its ACK.
+        # Older Q-PET results expose only receipts; derive the file view without
+        # turning a file id into a message id or accepting it as proof by itself.
+        files = result.get("fileReceipts")
+        if files is None:
+            files = [receipt for receipt in receipts if isinstance(receipt, dict) and
+                     receipt.get("status") == "sent" and receipt.get("action") in {"upload_group_file", "upload_private_file"} and
+                     receipt.get("fileId")] if isinstance(receipts, list) else []
+        metadata = {"qpet_receipts": receipts, "qq_file_receipts": files,
+                    "completed_actions": result.get("completedActions", 0), "total_actions": result.get("totalActions", 0)}
         if result.get("status") != "sent":
             return {"success": False, "error": str(result.get("error") or result.get("status") or "Send not acknowledged."),
-                    "metadata": {"qpet_receipts": receipts}}
+                    "metadata": metadata}
+        if not isinstance(files, list) or any(not isinstance(receipt, dict) or receipt.get("status") != "sent" or
+                receipt.get("action") not in {"upload_group_file", "upload_private_file"} or not receipt.get("fileId") for receipt in files):
+            return {"success": False, "error": "Q-PET returned an invalid file receipt."}
         if not desktop and not result.get("qqMessageId") and not (isinstance(receipts, list) and receipts and all(
                 isinstance(receipt, dict) and receipt.get("status") == "sent" and
                 receipt.get("action") in {"upload_group_file", "upload_private_file"} and receipt.get("fileId") for receipt in receipts)):
@@ -557,7 +570,7 @@ class QPetBridgePlugin(MaiBotPlugin):
         callbacks = [] if external_id is None or external_id == message_id else [{"name": "message_id_echo", "payload": {
             "content": {"type": "echo", "echo": message_id, "actual_id": external_id}}}]
         return {"success": True, "external_message_id": external_id,
-                "metadata": {"adapter_callbacks": callbacks, "qpet_receipts": receipts}}
+                "metadata": {**metadata, "adapter_callbacks": callbacks}}
 
     @MessageGateway(name=QQ_GATEWAY, route_type="duplex", platform="qq", scope=ROUTE_SCOPE,
                     description="Q-PET 统一 QQ 收发网关", timeout_ms=190000)

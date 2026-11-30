@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from smoke_maibot_runtime import diagnostic_excerpt
+from runtime_versions import pinned_versions
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 MODEL = "cn/qpet-cooperative-fixture"
@@ -43,6 +44,7 @@ def free_port() -> int:
 
 
 def inspect_environment(python: Path, package: str, version: str) -> None:
+    versions = pinned_versions()
     script = (
         "import importlib.metadata,json,pathlib; "
         f"d=importlib.metadata.distribution({package!r}); "
@@ -52,10 +54,10 @@ def inspect_environment(python: Path, package: str, version: str) -> None:
     )
     if package == "maibot":
         script += (
-            "assert importlib.metadata.version('maibot-plugin-sdk')=='2.23.0'; "
+            f"assert importlib.metadata.version('maibot-plugin-sdk')=={versions['maiPluginSdk']!r}; "
             "d=importlib.metadata.distribution('maibot-dashboard'); "
             "u=json.loads(d.read_text('direct_url.json') or '{}'); "
-            "assert d.version=='1.10.8' and u.get('url','').startswith('file:') and u.get('url','').endswith('.whl'); "
+            f"assert d.version=={versions['maiDashboard']!r} and u.get('url','').startswith('file:') and u.get('url','').endswith('.whl'); "
         )
     else:
         script += "assert pathlib.Path(d.locate_file('astrbot/dashboard/dist/index.html')).is_file(); "
@@ -93,8 +95,9 @@ def stop_owned(process: subprocess.Popen, graceful: list[str] | None, env: dict,
 
 def run(maibot_python: Path, astrbot_python: Path, qpet_dll: Path, dotnet: str,
         keep: bool = False, prepare_only: bool = False) -> dict:
-    inspect_environment(maibot_python, "maibot", "1.4.8")
-    inspect_environment(astrbot_python, "AstrBot", "4.29.4")
+    versions = pinned_versions()
+    inspect_environment(maibot_python, "maibot", versions["maibot"])
+    inspect_environment(astrbot_python, "AstrBot", versions["astrbot"])
     if not qpet_dll.is_file() or not qpet_dll.with_suffix(".runtimeconfig.json").is_file():
         raise RuntimeError("Q-PET assembly and runtime configuration are missing.")
     host = shutil.which(dotnet)

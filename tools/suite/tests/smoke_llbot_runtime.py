@@ -22,6 +22,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from runtime_versions import pinned_versions
 
 
 def load_generator():
@@ -78,7 +79,7 @@ def main() -> None:
         files.commit()
         config = suite.default_config()
         config["ports"]["llbotWeb"] = port
-        suite.configure_llbot(files, config, "9.0.6")
+        suite.configure_llbot(files, config, pinned_versions()["llbot"])
         files.commit()
         config_path = instance / "data/instances/qpet-suite/plugins.json"
         configured = json.loads(config_path.read_text("utf-8"))

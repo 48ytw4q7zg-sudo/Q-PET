@@ -66,10 +66,15 @@ MaiBot 的入站转换保留文本、@、引用消息 ID、QQ 表情描述、图
 
 - 同一入站消息不会在记账窗口中再次交给 Agent。
 - 同一出站 ID 必须对应相同内容；重复回调返回已有回执。
-- 发送中断或程序在等待回执时退出，记录为 `uncertain`，不会盲目重发。
+- 混合消息按原顺序拆成连续普通消息段及逐个文件动作；每步确认后保存实际 `receipts`、`completedActions` 与 `totalActions`，再执行下一步。
+- 发送中断或程序在等待回执时退出，记录为 `uncertain` 并保留此前已确认部分，不会盲目重发。排队取消且尚未执行任何动作时不制造发送结果。
 - 工具执行开始前先写记录；崩溃后的不确定工具任务不会自动再次执行。
 - 记录采用有界的滚动窗口：入站和出站各最多 4096 项，工具最多 512 项；达到上限时淘汰最早的已完成项，保留运行中和不确定项。窗口以外的历史 ID 不提供无限期去重保证。
 - 统一状态显示 `ingress`、`tool`、`delivery`，区分 `accepted`、`tool_completed` 和带实际消息或文件回执的 `sent`。混合内容按顺序拆成独立动作；部分完成、取消或超时保留逐项回执，不自动重投整批。
+
+回执结构见根目录 `contracts/cooperation-v1.schema.json` 的 `qqActionReceipt`：每项保留 `action`、`status`、可空的 `messageId` / `fileId` 及安全文件名。`receipts` 按尝试顺序保留成功与未确认动作；`fileReceipts` 仅是已确认文件上传项的派生列表，不能替代完整回执。纯文件结果的 `qqMessageId` 与 AstrBot 旧 `receipt` 字段可以为 null；MaiBot 的 `external_message_id` 也为 null，只在元数据保留文件回执与进度，不将文件 ID 或 Host 内部 ID 写进平台消息索引。LLBot 成功回执表示发送动作已确认，不代表对方已下载或阅读。
+
+每个文件动作最多等待 60 秒实际 ACK；含文件的 MaiBot 投递 POST 最多 180 秒，Host MessageGateway 与 AstrBot 延迟 POST 留出 190 秒期限，状态查询仍为 15 秒。超时或取消后按原 deliveryId 查询和去重，不重跑已可能产生副作用的 Agent / 工具。
 
 Q-PET 是受管会话的主动发言调度者。插件收到 `proactive` 事件时调用 `ctx.maisaka.proactive.trigger`，不会把主动任务伪装成一条用户聊天。对 `qpet-cooperation` 会话，本仓库补丁禁止 MaiBot 自己的静默/空等待定时器再次开口，也禁止其他插件绕过 Q-PET 发起主动任务。普通消息、已有消息的接续和 Q-PET 明确请求的主动任务仍进入完整的 MaiBot 流程。其他独立 MaiBot 会话保持上游行为。
 
@@ -82,6 +87,8 @@ python -m unittest discover -s integrations/tests -p 'test_*.py' -v
 ```
 
 CoreChecks 使用真实的本机 HTTP/WebSocket 服务、生产客户端、AstrBot SSE 帧和 OneBot 回执模拟端。Python 测试导入实际固定版本 SDK，通过其装饰器、PluginContext 和能力代理运行真实的 aiohttp 插件监听器；只有 Host RPC 与平台回复是测试端。
+
+文件专项检查覆盖实际群聊／私聊上传动作与字节、纯文件没有虚构消息 ID、受鉴权的 AstrBot 延迟回调、MaiBot Host 短时票据与大小／SHA-256 校验、混合发送的逐步持久回执、排队取消、重启和丢失确认后的查询。
 
 源码安装完成后，还可以运行四个独立的进程测试：
 
@@ -111,3 +118,7 @@ $AstrPython = Join-Path $SuiteRoot 'runtime\uv-tools\astrbot\Scripts\python.exe'
 完整测试需要系统允许 MaiBot 的原生进程通信：Windows 使用命名管道，Linux/macOS 使用 Unix Socket。`smoke_maibot_runtime.py --load-only` 仅验证真实 Host 的插件加载合同；`smoke_cooperative_runtime.py --prepare-only` 仅验证实际包、CLI 初始化与配置生成。这两个选项都会明确输出尚未验证完整运行链路，不能作为完整协作通过的依据。
 
 这些检查证明协议、调用、身份、去重、媒体转换和失败路径。真正 QQ 登录后的发送、供应商模型是否接受当前参数、Windows 桌宠动画与整机自启动，仍应在运行它们的 Windows 电脑上验收；测试端返回的 QQ 消息 ID不会称为真实账号的发送记录。
+
+## 随上游维护
+
+六份源码的实际版本和提交见 [版本锁](../deploy/components.lock.json) 与 [来源记录](../third_party/UPSTREAMS.md)。维护工作流会保留集成补丁，并对候选重新执行源码构建、插件接口、完整运行与迁移验证；有冲突或构建要求变化就停止。自动维护不直接执行本机安装器。更改计划、查看阶段或将已验证源码部署到本机，请按 [UPSTREAM-UPDATES.md](../UPSTREAM-UPDATES.md) 操作。

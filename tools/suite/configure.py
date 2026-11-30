@@ -518,17 +518,34 @@ def upsert(items: list, key: str, value: str, patch: dict) -> dict:
     return merged
 
 
+def configuration_versions(lock: dict) -> dict[str, str]:
+    # New patch/minor releases are admitted only through the upstream workflow's
+    # actual configuration, local-wheel and duplex runtime gates. A new major
+    # still needs an explicit adapter migration rather than a version bump.
+    minimums = {"llbot": (9, 0, 6), "astrbot": (4, 29, 4), "maibot": (1, 4, 8),
+                "maiOneBot": (1, 3, 3), "ntqq": (1, 0, 5), "onebot11": (1, 0, 4)}
+    if not isinstance(lock, dict) or lock.get("schemaVersion") != 1:
+        raise ConfigError("组件版本锁格式不受当前配置生成器支持。")
+    result = {}
+    for name, minimum in minimums.items():
+        spec = lock.get("components", {}).get(name, {})
+        version = spec.get("version", "") if isinstance(spec, dict) else ""
+        if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+            raise ConfigError("组件必须使用已固定的正式版本。")
+        numbers = tuple(int(part) for part in version.split("."))
+        if numbers[0] != minimum[0] or numbers < minimum:
+            raise ConfigError("组件超出当前配置适配器支持的版本系列，需要先迁移适配代码。")
+        if not isinstance(spec.get("sourceCommit"), str) or not re.fullmatch(r"[0-9a-f]{40}", spec["sourceCommit"]):
+            raise ConfigError("组件源码必须固定到完整提交。")
+        result[name] = version
+    return result
+
+
 def llbot_version() -> str:
     path = Path(__file__).resolve().parents[2] / "deploy" / "components.lock.json"
     try:
         lock = read_json_bytes(path.read_bytes())
-        versions = {k: v["version"] for k, v in lock["components"].items()}
-        if any(versions.get(k) != v for k, v in {
-            "llbot": "9.0.6", "astrbot": "4.29.4", "maibot": "1.4.8",
-            "maiOneBot": "1.3.3", "ntqq": "1.0.5", "onebot11": "1.0.4",
-        }.items()):
-            raise ConfigError("组件版本与配置生成器不一致；更新组件时请同时更新配置适配代码。")
-        return versions["llbot"]
+        return configuration_versions(lock)["llbot"]
     except (OSError, KeyError, TypeError):
         raise ConfigError("找不到有效的 deploy/components.lock.json。") from None
 

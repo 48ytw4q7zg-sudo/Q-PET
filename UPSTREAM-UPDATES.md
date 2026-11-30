@@ -1,0 +1,162 @@
+# 上游每周维护与本机更新
+
+Q-PET 的六份上游源码已在同一个仓库，`Install-QPetSuite.cmd` 从这些源码构建并安装。每周维护负责把兼容的稳定版更新带入 GitHub；本机安装器负责把选定源码部署成实际程序。两者分别记录状态。
+
+**默认计划：每周一 03:17 UTC，即新加坡／北京时间每周一 11:17。** GitHub 定时任务可能延后开始；电脑关机不影响仓库端执行。是否已启用、某次检查或候选是否成功，以 Actions、维护报告和精确提交的测试结果为准。
+
+## 1. 自动维护的范围
+
+| 组件 | 项目内源码 | 稳定版本来源 |
+| --- | --- | --- |
+| LLBot 核心 | `vendor/llbot-core` | 上游 GitHub Releases 与对应源码提交 |
+| NTQQ 协议插件 | `vendor/llbot-ntqq` | 上游稳定发布与源码；优先取得对应 npm 包，特定版本返回 404 时使用策略明确允许的官方 Release tgz |
+| OneBot11 插件 | `vendor/llbot-onebot11` | npm 已发布稳定版，并核对唯一对应的 GitHub 源码标签 |
+| AstrBot | `vendor/astrbot` | 上游 GitHub Releases、源码和对应 Python 包 |
+| MaiBot | `vendor/maibot` | 上游 GitHub Releases、源码和对应 Python 包 |
+| MaiBot OneBot 适配器 | `vendor/maibot-onebot` | 上游 GitHub Releases 与固定源码归档 |
+
+实际版本、完整提交、包散列和许可见 [版本锁](deploy/components.lock.json) 与 [来源记录](third_party/UPSTREAMS.md)。快照来源和本地修改摘要在 [upstream-snapshots.json](third_party/upstream-snapshots.json)，集成补丁说明在 [PATCHES.md](third_party/PATCHES.md)。
+
+NTQQ 的后备渠道仅在该版本 npm 请求返回 **404** 且策略明确配置 `releaseFallback` 时使用。它要求官方 Release 的 tgz 和 `github-source.json` 都通过发布资产的 SHA-256 校验，tgz 还需匹配声明中的 SHA-512；包内、源码及声明的名称／版本必须一致，发布标签必须指向选定的 `sourceCommit`。网络故障、鉴权失败或其他错误不会触发这个后备渠道，也不会跳过原生资源校验。
+
+工具链、模型供应商、QQ 登录状态和第三方自装插件不属于这六项源码的自动升级范围。维护任务不会读取使用者电脑的 `.runtime`，模型 API Key、QQ 会话和聊天记录继续保存在本机。
+
+## 2. 从发现版本到合并的实际流程
+
+1. **查询官方来源。** 通过 GitHub API 获取稳定发布／标签及源码提交；OneBot11 同时查询 npm 的实际稳定发布。草稿、预发行、自动降级或已经移动到另一提交的旧版本标签不能直接导入。
+2. **核对源码。** 取得固定提交的归档、Git tree 和必要 blob，校验源码身份与包散列。NTQQ 的 `native/production` 保持单独取得、校验的既有边界。
+3. **保留 Q-PET 补丁。** 以旧上游原版、当前 Q-PET 源码、新上游原版做 Git 三方合并。会保留可合并的宿主上下文、主动调度、附件与延迟回传等集成修改；冲突、主版本、许可或受保护的构建要求变化会阻止自动导入。
+4. **发布候选。** 更新版本锁、来源和校验清单，推送独立的 `automation/upstream-...` 分支并创建 PR；主分支此时不变。
+5. **验证精确候选。** 维护工作流显式调用 `suite.yml`，按候选提交执行完整检查，不能借用旧提交的绿色结果。验证阶段不继承发布阶段的写入凭据。
+6. **按策略合并。** 只有自动合并启用且完整验证成功，才重新核对候选 SHA、tree、PR 身份和原 main。使用同一个已验证 tree 和确定的 base/head 创建普通合并提交，再以 `force: false` 原子更新 main。并发的新 main、权限或分支规则可以拒绝更新；没有强制覆盖或管理员绕过的后备步骤。
+7. **记录结果。** 如果写入确认丢失，只读查询实际 main，不盲目重试写入。main 已到达目标但 GitHub 的 PR 合并索引尚未确认时，单独记录 `main_updated_pending_pr`，不把它混成“还未更新”或“PR 已确认合并”。
+
+完整验证包括 Windows/Linux 基础检查、真实回环 HTTP/WebSocket、生产客户端与插件接口、实际 MaiBot Host，以及 Windows 六份源码构建安装、原生 Git/媒体工具、真实 LLBot/AstrBot/MaiBot、三进程协作和目录移动后重装测试。模型供应商及 QQ 平台使用隔离测试端；这些检查不能替代自己的真实 QQ 登录、供应商兼容性和 Windows 登录重启验收。
+
+实现入口是 [.github/workflows/upstream.yml](.github/workflows/upstream.yml)、[tools/upstream/manage.py](tools/upstream/manage.py) 和 [tools/upstream/workflow.py](tools/upstream/workflow.py)。这些是流程能力说明，不是某个候选已经通过或合并的验收记录。
+
+## 3. 在统一组件页读懂当前阶段
+
+打开 **统一组件 → 上游维护与版本 → 立即检查版本**。该按钮只查询公开元数据，不消耗模型 API、不停止组件、不修改设置或安装程序；短时间重复查询可以使用 15 分钟内的缓存，失败和过期会标出。
+
+| 页面信息 | 具体含义 |
+| --- | --- |
+| 本机已安装 | 安装记录中的组件版本与源码指纹；不是网络上刚发布的版本 |
+| 安装锁版本 | 当前安装控制器携带的锁定版本 |
+| 上游最新稳定版 | 本次公开来源查询结果；较新不代表已兼容 Q-PET。OneBot11 的 GitHub 标签参考以仓库检查报告核对实际发布 |
+| 仓库检查候选 | 自动维护报告发现或准备的候选，不代表已安装 |
+| 本机 Q-PET 来源 | 安装时记录的 Git 提交及是否有修改；ZIP／旧安装没有可信 Git 提交时明确显示未记录 |
+| 当前 main 验证 | 仅使用与当前 main 精确对应的完整 CI 或上游整套验证证明 |
+| 周检工作流／检查报告 | GitHub 的启用状态、最近任务、最后尝试及最近成功；失败不抹掉旧成功，但旧结果不冒充新结果 |
+
+运行报告发布在 `automation/upstream-status` 分支，避免每次只读检查都修改 main 的源码清单。仓库随附的 [报告基线](third_party/upstream-status.json) 不是未来每周任务已成功的证明；页面会区分安装基线和实际维护分支报告。
+
+常见候选阶段：
+
+| 阶段 | 下一步 |
+| --- | --- |
+| `unchanged` | 本次没有源码更新；按需检查本机是否落后于既有 main |
+| `testing` | 候选正在完整验证，等待结果 |
+| `awaiting_review` | 验证通过且自动合并关闭，审核 PR |
+| `validation_failed`／`blocked` | 查看 CI、兼容性或冲突诊断，修复后重新验证 |
+| `merge_blocked` | 查看分支规则、权限或 main 并发变化；不强推覆盖 |
+| `identity_changed`／`needs_revalidation` | 当前身份或内容不再匹配原验证，需要新一轮检查 |
+| `main_updated_pending_pr` | 精确已验证 tree 已写入 main，PR 合并索引仍待 GitHub 确认；本机未更新 |
+| `merged` | 仓库合并已确认；本机仍需重新安装 |
+
+## 4. 立即执行一次仓库检查
+
+1. 打开仓库 **Actions**。
+2. 选择 **Maintain integrated upstream sources**。
+3. 点击 **Run workflow**，分支选 `main`。
+4. `mode=check` 只检查和发布报告；`mode=update` 会对符合条件的新版本准备 PR 并执行完整验证。
+5. 需要人工审核时取消 `auto_merge`。只有本次选择与仓库 `autoMerge` 策略都允许，才会自动合并。
+6. 查看本次运行的 summary、检查报告和实际 PR；不要只根据任务已开始判断结果。
+
+仓库必须允许 Actions 运行并允许任务创建 PR。若 GitHub 仓库策略或分支规则阻止操作，工作流会保留诊断；不要把“存在 workflow 文件”当作任务已经启用。关闭策略 `enabled` 后，即使工作流被触发也只记录停用状态。
+
+## 5. 修改时间、启用状态与自动合并
+
+`tools/upstream/set_schedule.py` 同时修改策略和 workflow 的 UTC cron，避免只改一个文件。支持的时区是 **UTC、Asia/Singapore、Asia/Shanghai**；星期参数使用 `monday` 到 `sunday`，时为 0–23、分为 0–59。跨 UTC 日期时会换算星期。
+
+下面在**已有 Git 工作区且套件安装完成**的项目根目录执行，使用项目内的 Python 和 Git：
+
+```powershell
+if (!(Test-Path -LiteralPath '.git')) {
+    throw '这是 ZIP 副本；修改计划需要在自己的 Git 工作区提交到 GitHub。'
+}
+$QPetInstalled = Get-Content '.\.runtime\suite\state\install.json' -Raw | ConvertFrom-Json
+$QPetPython = $QPetInstalled.paths.python
+$QPetGit = $QPetInstalled.paths.git
+$env:PATH = (Split-Path -Parent $QPetGit) + [IO.Path]::PathSeparator + $env:PATH
+
+# 默认计划：北京时间每周一 11:17，启用检查和验证后自动合并。
+& $QPetPython .\tools\upstream\set_schedule.py `
+    --day monday --hour 11 --minute 17 --timezone Asia/Shanghai `
+    --enabled --auto-merge
+if ($LASTEXITCODE -ne 0) { throw '计划修改失败，请查看上面的错误。' }
+```
+
+例如改为每周二新加坡时间 20:30，并保留人工审核：
+
+```powershell
+& $QPetPython .\tools\upstream\set_schedule.py `
+    --day tuesday --hour 20 --minute 30 --timezone Asia/Singapore `
+    --enabled --no-auto-merge
+```
+
+`--no-enabled` 停用仓库维护；`--enabled` 恢复。每次调用都会设置计划，单独修改开关时也应明确带上要保留的星期与时间；不传时间参数会采用脚本默认的周一 11:17 新加坡时间。
+
+检查差异，只提交此次计划修改和重算后的资源清单：
+
+```powershell
+& $QPetGit diff -- deploy/upstream-policy.json .github/workflows/upstream.yml
+& $QPetGit add -- deploy/upstream-policy.json .github/workflows/upstream.yml
+& $QPetPython .\tools\file-checksums.py --write
+if ($LASTEXITCODE -ne 0) { throw '生成资源清单失败。' }
+& $QPetGit add -- SHA256SUMS.txt
+& $QPetGit diff --cached --check
+if ($LASTEXITCODE -ne 0) { throw '待提交文件检查失败。' }
+& $QPetPython .\tools\file-checksums.py
+if ($LASTEXITCODE -ne 0) { throw '资源校验失败。' }
+& $QPetGit commit -m 'Configure weekly upstream maintenance schedule'
+if ($LASTEXITCODE -ne 0) { throw '提交未完成。' }
+& $QPetGit push
+if ($LASTEXITCODE -ne 0) { throw '推送未完成。' }
+```
+
+运行前检查 `git status` 和已暂存内容，避免把无关改动混入此提交。在功能分支修改时，通过自己的 PR 合入默认分支后才改变周检。脚本只改源码，不直接向 GitHub 写设置，也不会创建 Windows 后台任务。新计划推送到默认分支还会触发工作流自身的配置变更检查。
+
+## 6. 将已验证源码安装到自己的电脑
+
+**先更新源码，再重新安装。** GitHub 合并、`git pull` 或点“立即检查版本”都不会替换运行中的 DLL、wheel、前端和桥接插件。
+
+### 使用 Git
+
+1. 在统一组件页停止全部组件，从托盘退出桌宠。
+2. 在项目目录检查 `git status --short`、当前分支和 origin。个人改动先保留并处理，不能用强制重置删除。
+3. 工作区干净、已经处于自己的 `main` 时，执行 `git pull --ff-only origin main`；失败时按差异处理，不继续安装未知混合版本。
+4. 双击 **`Install-QPetSuite.cmd`**。它构建所选源码，保留 `.runtime` 下的模型设置、QQ 配置、插件数据和聊天历史。
+5. 成功后运行 **`Start-QPetSuite.cmd`**，核对统一页的本机版本、Agent 测试及 QQ 实际状态。
+
+没有全局 Git 时可使用上节 `$QPetGit` 的私有路径。下载的是某个精确提交时，先在 GitHub 核对该提交的整套验证，不将另一个 main 的绿色结果套用过来。
+
+### 使用 ZIP
+
+1. 停止全部组件并退出桌宠，取得所需的完整新源码 ZIP，在另一个短路径完整解压。
+2. 保留旧源码文件夹。旧目录有个人源码改动时，先对照并移入新版本；不要直接用 ZIP 覆盖它们。
+3. 若要沿用同机配置，把旧项目的**整个 `.runtime`** 移到新项目根目录。新位置尚不应有另一套正在使用的 `.runtime`；不要混合两个实例的数据库或虚拟环境。
+4. 在新目录运行 **`Install-QPetSuite.cmd`**。安装器按目录移动流程重建绝对路径相关环境，同时保留实例数据；不要直接启动移动后的旧 Python 入口。
+5. 成功后运行新目录的 **`Start-QPetSuite.cmd`** 并验收；移动详情见 [Windows 指南](INSTALL-WINDOWS.md#34-同一台电脑上移动整个项目文件夹)。
+
+当前没有一个在后台覆盖用户源码的本机自动更新器。ZIP 来源没有记录 Git 提交时，页面会明确显示；源码指纹与实际安装记录仍可用于核对。不要删除 `.runtime` 来“强制升级”，也不要把它提交到 GitHub。
+
+## 7. 更新后验收与故障定位
+
+- **先看来源：** Vendor、源码指纹、buildId 与实际运行路径正确，安装退出码为 0。
+- **再测桌面：** 模型接口返回真实内容，当前 Agent 进入真实 MaiBot／AstrBot 流程，附件、工具和延迟输出正常。
+- **最后测 QQ：** 授权私聊和测试群文字获得实际 `message_id`；普通文件获得实际 `file_id`。混合输出部分失败时保留进度，不重复整批。
+- **候选失败：** 查看自动维护报告及 CI，不改本机凭据来掩盖源码构建或接口问题。
+- **本机安装失败：** 保留具体错误和 `.runtime`，处理对应组件后重跑安装器。返回旧源码也应重新安装；不能假定更换一个版本号就回滚了上游已经迁移的数据。
+
+功能边界见 [CAPABILITIES.md](CAPABILITIES.md)，发送回执与实际测试分层见 [COOPERATION.md](COOPERATION.md)，上游作者与许可见 [CREDITS.md](CREDITS.md)。

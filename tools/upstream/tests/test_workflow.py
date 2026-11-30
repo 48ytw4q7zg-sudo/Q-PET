@@ -1,0 +1,388 @@
+"""Publication gates use actual Git, while GitHub writes remain isolated fixtures."""
+from __future__ import annotations
+
+import base64
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[3]
+spec = importlib.util.spec_from_file_location("qpet_upstream_workflow", ROOT / "tools/upstream/workflow.py")
+workflow = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(workflow)
+
+
+class MergeGateTests(unittest.TestCase):
+    def setUp(self):
+        self.base, self.head, self.tree = "a" * 40, "b" * 40, "c" * 40
+        self.pr = {"state": "open", "draft": False, "body": workflow.MARKER,
+                   "base": {"sha": self.base, "ref": "main", "repo": {"full_name": "48ytw4q7zg-sudo/Q-PET"}},
+                   "head": {"sha": self.head, "ref": "automation/upstream-fixture", "repo": {"full_name": "48ytw4q7zg-sudo/Q-PET"}}}
+
+    def gate(self, pr=None, **changes):
+        values = dict(base=self.base, head=self.head, tree=self.tree,
+                      actual_tree=self.tree, validation="success")
+        values.update(changes)
+        workflow.eligible_for_merge(pr or self.pr, self.base, **values)
+
+    def test_requires_the_exact_successful_candidate_and_base(self):
+        self.gate()
+        for changes in ({"validation": "failure"}, {"validation": "skipped"},
+                        {"head": "d" * 40}, {"base": "e" * 40}, {"actual_tree": "f" * 40}):
+            with self.subTest(changes=changes), self.assertRaises(workflow.WorkflowError):
+                self.gate(**changes)
+        for field, value in (("draft", True), ("state", "closed"), ("body", "User PR")):
+            pr = copy.deepcopy(self.pr)
+            pr[field] = value
+            with self.subTest(field=field), self.assertRaises(workflow.WorkflowError):
+                self.gate(pr)
+        for branch, field, value in (("base", "ref", "other-branch"), ("head", "ref", "feature/unrelated"),
+                                     ("head", "repo", {"full_name": "untrusted/fork"}),
+                                     ("base", "repo", {"full_name": "untrusted/fork"})):
+            pr = copy.deepcopy(self.pr)
+            pr[branch][field] = value
+            with self.subTest(branch=branch, field=field), self.assertRaises(workflow.WorkflowError):
+                self.gate(pr)
+
+    def test_api_write_credentials_never_follow_redirects(self):
+        api = workflow.GitHub("48ytw4q7zg-sudo/Q-PET", "fixture-write-token")
+        requests = []
+        class RedirectFixture(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+            def do_GET(self):
+                requests.append((self.path, self.headers.get("Authorization")))
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/must-not-receive-token")
+                self.end_headers()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectFixture)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = workflow.Request(f"http://127.0.0.1:{server.server_port}/first", headers={"Authorization": "Bearer fixture-write-token"})
+            with self.assertRaises(HTTPError) as caught:
+                api.opener.open(request, timeout=5)
+            self.assertEqual(caught.exception.code, 302)
+            self.assertEqual(requests, [("/first", "Bearer fixture-write-token")])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_review_only_finalization_checks_identity_before_attesting_success(self):
+        owner = self
+        class FinalizeFixture:
+            repository = "48ytw4q7zg-sudo/Q-PET"
+            def __init__(self):
+                self.calls = []
+                self.pr = copy.deepcopy(owner.pr)
+            def request(self, method, path, body=None, **_kwargs):
+                self.calls.append((method, path, body))
+                if path == "/pulls/123":
+                    return self.pr
+                if path == "/git/ref/heads/main":
+                    return {"object": {"sha": owner.base}}
+                if path == "/git/commits/" + owner.head:
+                    return {"tree": {"sha": owner.tree}}
+                return None
+        policy = {"repository": FinalizeFixture.repository, "defaultBranch": "main", "autoMerge": True,
+                  "reportPath": "third_party/upstream-status.json"}
+        for valid in (False, True):
+            api = FinalizeFixture()
+            if not valid:
+                api.pr["head"]["sha"] = "f" * 40
+            with patch.object(workflow, "policy_at", return_value=policy), patch.object(workflow, "GitHub", return_value=api), \
+                 patch.dict(os.environ, {"GITHUB_RUN_ID": "456", "GH_TOKEN": "fixture"}):
+                if valid:
+                    workflow.finalize(ROOT, 123, self.head, self.base, self.tree, "success", False)
+                else:
+                    with self.assertRaises(workflow.WorkflowError):
+                        workflow.finalize(ROOT, 123, self.head, self.base, self.tree, "success", False)
+            statuses = [call for call in api.calls if call[0] == "POST" and call[1].startswith("/statuses/")]
+            self.assertEqual(len(statuses), 1 if valid else 0)
+            self.assertFalse(any(call[0] == "PUT" and call[1].endswith("/merge") for call in api.calls))
+
+    def test_source_updates_cannot_publish_workflows_credentials_or_escape_paths(self):
+        self.assertTrue(workflow.allowed_source_change("vendor/maibot/src/example.py"))
+        self.assertTrue(workflow.allowed_source_change("third_party/upstream-snapshots.json"))
+        for name in (".runtime/suite/config/suite.json", "deploy/suite.json", ".github/workflows/suite.yml",
+                     "vendor/maibot/.git/config", "vendor/astrbot/.venv/key", "vendor/../panel/Program.cs",
+                     "vendor/maibot\\..\\.env", "tools/upstream/workflow.py"):
+            with self.subTest(name=name):
+                self.assertFalse(workflow.allowed_source_change(name))
+
+    def test_weekly_policy_matches_the_actual_workflow_cron(self):
+        policy = json.loads((ROOT / "deploy/upstream-policy.json").read_text())
+        text = (ROOT / ".github/workflows/upstream.yml").read_text()
+        self.assertIn("- cron: '" + policy["schedule"]["cron"] + "'", text)
+        self.assertEqual(policy["schedule"]["timezone"], "UTC")
+        self.assertIn("uses: ./.github/workflows/suite.yml", text)
+        self.assertNotIn("secrets: inherit", text)
+
+
+class FakeGitHub:
+    def __init__(self, base):
+        self.repository = "48ytw4q7zg-sudo/Q-PET"
+        self.token = "isolated-fixture-token"
+        self.base = base
+        self.calls = []
+        self.report = None
+        self.ref = False
+
+    def request(self, method, path, body=None, **_kwargs):
+        self.calls.append((method, path, body))
+        if method == "GET" and path == "/git/ref/heads/main":
+            return {"object": {"sha": self.base}}
+        if path == "/git/ref/heads/automation/upstream-status":
+            return {"object": {"sha": self.base}} if self.ref else None
+        if method == "POST" and path == "/git/refs":
+            self.ref = True
+            return {}
+        if path.startswith("/contents/third_party/upstream-status.json"):
+            if method == "GET":
+                return ({"encoding": "base64", "content": base64.b64encode(json.dumps(self.report).encode()).decode(), "sha": "1" * 40}
+                        if self.report else None)
+            self.report = json.loads(base64.b64decode(body["content"]))
+            return {"commit": {"sha": "2" * 40}}
+        if method == "POST" and path == "/pulls":
+            return {"number": 123, "html_url": "https://github.com/48ytw4q7zg-sudo/Q-PET/pull/123"}
+        raise AssertionError((method, path))
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="qpet-upstream-publish-")
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.repo = self.directory / "repo"
+        self.repo.mkdir()
+        self.run_git("init", "-b", "main")
+        self.run_git("config", "user.name", "Q-PET test")
+        self.run_git("config", "user.email", "qpet-tests@example.invalid")
+        self.run_git("config", "core.autocrlf", "false")
+        for directory in ("vendor/llbot-core", "deploy", "tools", "third_party"):
+            (self.repo / directory).mkdir(parents=True, exist_ok=True)
+        self.policy = {"schemaVersion": 1, "enabled": True, "autoMerge": True,
+                       "repository": "48ytw4q7zg-sudo/Q-PET", "defaultBranch": "main",
+                       "statusBranch": "automation/upstream-status", "reportPath": "third_party/upstream-status.json"}
+        (self.repo / "deploy/upstream-policy.json").write_text(json.dumps(self.policy))
+        (self.repo / "vendor/llbot-core/index.js").write_text("original\n")
+        shutil.copy2(ROOT / "tools/file-checksums.py", self.repo / "tools/file-checksums.py")
+        self.run_git("add", ".")
+        subprocess.run([os.sys.executable, str(self.repo / "tools/file-checksums.py"), "--write"], check=True, capture_output=True)
+        self.run_git("add", "SHA256SUMS.txt")
+        self.run_git("commit", "-m", "fixture base")
+        self.base = self.run_git("rev-parse", "HEAD")
+        self.worktree = self.directory / "candidate"
+        self.branch = "automation/upstream-" + self.base[:12] + "-20261130000000"
+        self.run_git("worktree", "add", "-b", self.branch, str(self.worktree), self.base)
+        (self.worktree / "vendor/llbot-core/index.js").write_text("updated upstream, local patch retained\n")
+        self.report_path = self.directory / "report.json"
+        self.report = {"schemaVersion": 1, "lastAttempt": {"at": "2026-11-30T00:00:00Z", "status": "ok"},
+                       "lastSuccess": {"components": []}, "stage": {"status": "ready", "branch": self.branch,
+                       "baseCommit": self.base, "worktree": str(self.worktree), "componentIds": ["llbot"]}}
+        workflow.save_report(self.report_path, self.report)
+        self.api = FakeGitHub(self.base)
+        self.pushes = []
+
+    def run_git(self, *arguments):
+        return subprocess.check_output(["git", "-C", str(self.repo), *arguments], text=True, stderr=subprocess.DEVNULL).strip()
+
+    def publish(self):
+        real_git = workflow.git
+        def isolated_git(directory, *arguments, env=None):
+            if arguments[0] == "push":
+                self.pushes.append((arguments, env))
+                return ""
+            return real_git(directory, *arguments, env=env)
+        with patch.object(workflow, "GitHub", return_value=self.api), patch.object(workflow, "git", side_effect=isolated_git), \
+             patch.dict(os.environ, {"GITHUB_REPOSITORY": self.policy["repository"], "GH_TOKEN": self.api.token,
+                                    "GITHUB_OUTPUT": str(self.directory / "outputs"), "GITHUB_STEP_SUMMARY": str(self.directory / "summary")}):
+            workflow.publish(self.repo, self.report_path, self.worktree)
+
+    def test_actual_git_candidate_is_committed_before_one_pr_is_published(self):
+        self.publish()
+        self.assertEqual(len(self.pushes), 1)
+        arguments, environment = self.pushes[0]
+        self.assertNotIn(self.api.token, " ".join(arguments))
+        self.assertEqual(environment["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(len([c for c in self.api.calls if c[:2] == ("POST", "/pulls")]), 1)
+        candidate = subprocess.check_output(["git", "-C", str(self.worktree), "rev-parse", "HEAD"], text=True).strip()
+        self.assertNotEqual(candidate, self.base)
+        self.assertEqual(self.api.report["stage"]["candidateCommit"], candidate)
+        self.assertEqual(self.api.report["stage"]["status"], "testing")
+        self.assertEqual(self.run_git("rev-parse", "main"), self.base)
+        subprocess.run([os.sys.executable, str(self.worktree / "tools/file-checksums.py")], capture_output=True, check=True)
+
+    def test_changed_main_or_out_of_scope_files_never_push(self):
+        self.api.base = "f" * 40
+        with self.assertRaises(workflow.WorkflowError):
+            self.publish()
+        self.assertFalse(self.pushes)
+        self.api.base = self.base
+        (self.worktree / "deploy/suite.json").write_text('{"apiKey":"fixture"}')
+        with self.assertRaises(workflow.WorkflowError):
+            self.publish()
+        self.assertFalse(self.pushes)
+
+    def test_real_non_ascii_upstream_filenames_are_published_without_git_quoting(self):
+        path = self.worktree / "vendor/llbot-core/doc/更新日志.txt"
+        path.parent.mkdir()
+        path.write_text("官方更新说明\n", encoding="utf-8")
+        self.publish()
+        self.assertEqual(len(self.pushes), 1)
+        tracked = subprocess.check_output(["git", "-C", str(self.worktree), "show",
+                                           "HEAD:vendor/llbot-core/doc/更新日志.txt"])
+        self.assertEqual(tracked, path.read_bytes())
+
+    def test_hidden_staged_out_of_scope_change_is_rejected(self):
+        path = self.worktree / "deploy/suite.json"
+        path.write_text('{"private":"fixture"}')
+        subprocess.run(["git", "-C", str(self.worktree), "add", "deploy/suite.json"], check=True)
+        path.unlink()  # HEAD-to-worktree diff no longer exposes the staged file.
+        with self.assertRaises(workflow.WorkflowError):
+            self.publish()
+        self.assertFalse(self.pushes)
+
+    def test_failed_check_keeps_previous_success_but_never_creates_a_pr(self):
+        self.report["lastAttempt"]["status"] = "failed"
+        self.report["lastAttempt"]["error"] = "Rate limit"
+        workflow.save_report(self.report_path, self.report)
+        self.publish()
+        self.assertFalse(self.pushes)
+        self.assertEqual(self.api.report["lastAttempt"]["status"], "failed")
+        self.assertIn("lastSuccess", self.api.report)
+        self.assertFalse(any(call[:2] == ("POST", "/pulls") for call in self.api.calls))
+
+
+class AtomicFinalizationTests(unittest.TestCase):
+    """Use an actual Git receive operation to exercise the base-advance race."""
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="qpet-upstream-finalize-")
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.repo = self.directory / "repo"
+        self.repo.mkdir()
+        self.run_git("init", "-b", "main")
+        self.run_git("config", "user.name", "Q-PET test")
+        self.run_git("config", "user.email", "qpet-tests@example.invalid")
+        (self.repo / "source.txt").write_text("base\n")
+        self.run_git("add", ".")
+        self.run_git("commit", "-m", "base")
+        self.base = self.run_git("rev-parse", "HEAD")
+        self.branch = "automation/upstream-fixture"
+        self.run_git("checkout", "-b", self.branch)
+        (self.repo / "source.txt").write_text("verified candidate\n")
+        self.run_git("commit", "-am", "candidate")
+        self.head, self.tree = self.run_git("rev-parse", "HEAD"), self.run_git("rev-parse", "HEAD^{tree}")
+        self.remote = self.directory / "remote.git"
+        self.run_git("clone", "--bare", str(self.repo), str(self.remote))
+        self.policy = {"repository": "48ytw4q7zg-sudo/Q-PET", "defaultBranch": "main", "autoMerge": True,
+                       "reportPath": "third_party/upstream-status.json"}
+        self.pr = {"state": "open", "draft": False, "body": workflow.MARKER,
+                   "base": {"sha": self.base, "ref": "main", "repo": {"full_name": self.policy["repository"]}},
+                   "head": {"sha": self.head, "ref": self.branch, "repo": {"full_name": self.policy["repository"]}}}
+        self.calls, self.stages = [], []
+        self.merged_sha = None
+        self.advance_main = False
+        self.lose_ack = False
+        self.delay_pr = False
+        self.concurrent = None
+
+    def run_git(self, *arguments, directory=None):
+        return subprocess.check_output(["git", "-C", str(directory or self.repo), *arguments], text=True,
+                                       stderr=subprocess.DEVNULL).strip()
+
+    def commit_tree(self, tree, parents, message):
+        command = ["git", "-C", str(self.repo), "commit-tree", tree]
+        for parent in parents:
+            command += ["-p", parent]
+        return subprocess.check_output(command, input=message, text=True).strip()
+
+    def request(self, method, path, body=None, **_kwargs):
+        self.calls.append((method, path, body))
+        if path == "/pulls/123":
+            pr = copy.deepcopy(self.pr)
+            if self.merged_sha and not self.delay_pr and self.run_git("rev-parse", "main", directory=self.remote) == self.merged_sha:
+                pr.update(merged=True, state="closed", merge_commit_sha=self.merged_sha)
+            return pr
+        if path == "/git/ref/heads/main":
+            return {"object": {"sha": self.run_git("rev-parse", "main", directory=self.remote)}}
+        if path == "/git/commits/" + self.head:
+            return {"tree": {"sha": self.tree}}
+        if method == "POST" and path.startswith("/statuses/"):
+            return {}
+        if method == "POST" and path == "/git/commits":
+            self.merged_sha = self.commit_tree(body["tree"], body["parents"], body["message"])
+            return {"sha": self.merged_sha, "tree": {"sha": body["tree"]},
+                    "parents": [{"sha": parent} for parent in body["parents"]]}
+        if method == "PATCH" and path == "/git/refs/heads/main":
+            self.assertFalse(body["force"])
+            if self.advance_main:
+                self.concurrent = self.commit_tree(self.run_git("rev-parse", self.base + "^{tree}"),
+                                                   [self.base], "unrelated concurrent user change")
+                self.run_git("push", str(self.remote), self.concurrent + ":refs/heads/main")
+            result = subprocess.run(["git", "-C", str(self.repo), "push", str(self.remote),
+                                     body["sha"] + ":refs/heads/main"], capture_output=True, text=True)
+            if result.returncode:
+                raise workflow.WorkflowError("GitHub ref update rejected a non-fast-forward merge.")
+            if self.lose_ack:
+                raise workflow.WorkflowError("The ref update acknowledgement was lost.")
+            return {"object": {"sha": body["sha"]}}
+        raise AssertionError((method, path))
+
+    def finalize(self, result="success"):
+        with patch.object(workflow, "policy_at", return_value=self.policy), \
+             patch.object(workflow, "GitHub", return_value=self), \
+             patch.object(workflow, "update_stage_report", side_effect=lambda *_a, **kw: self.stages.append(kw)), \
+             patch.object(workflow.time, "sleep"), \
+             patch.dict(os.environ, {"GITHUB_RUN_ID": "456", "GH_TOKEN": "fixture"}):
+            workflow.finalize(self.repo, 123, self.head, self.base, self.tree, result, True)
+
+    def test_exact_tested_tree_is_merged_with_both_parents_and_pr_confirmed(self):
+        self.finalize()
+        self.assertEqual(self.run_git("rev-parse", "main", directory=self.remote), self.merged_sha)
+        self.assertEqual(self.run_git("show", "-s", "--format=%T %P", self.merged_sha),
+                         self.tree + " " + self.base + " " + self.head)
+        self.assertEqual(self.stages[-1]["status"], "merged")
+        self.assertFalse(any(method == "PUT" and path.endswith("/merge") for method, path, _ in self.calls))
+
+    def test_concurrent_base_commit_is_atomically_preserved_without_force_or_retry(self):
+        self.advance_main = True
+        with self.assertRaisesRegex(workflow.WorkflowError, "non-fast-forward"):
+            self.finalize()
+        self.assertEqual(self.run_git("rev-parse", "main", directory=self.remote), self.concurrent)
+        self.assertEqual(self.stages[-1]["status"], "merge_blocked")
+        self.assertEqual(sum(path == "/git/refs/heads/main" for _, path, _ in self.calls), 1)
+
+    def test_lost_write_ack_is_resolved_by_reading_the_ref_without_resending(self):
+        self.lose_ack = True
+        self.finalize()
+        self.assertEqual(self.stages[-1]["status"], "merged")
+        self.assertEqual(sum(path == "/git/refs/heads/main" for _, path, _ in self.calls), 1)
+
+    def test_pr_index_delay_does_not_hide_successful_main_update(self):
+        self.delay_pr = True
+        self.finalize()
+        self.assertEqual(self.stages[-1]["status"], "main_updated_pending_pr")
+        self.assertEqual(self.run_git("rev-parse", "main", directory=self.remote), self.merged_sha)
+
+    def test_failed_validation_never_creates_or_updates_a_merge_ref(self):
+        with self.assertRaises(workflow.WorkflowError):
+            self.finalize("failure")
+        self.assertIsNone(self.merged_sha)
+        self.assertEqual(self.run_git("rev-parse", "main", directory=self.remote), self.base)
+
+
+if __name__ == "__main__":
+    unittest.main()

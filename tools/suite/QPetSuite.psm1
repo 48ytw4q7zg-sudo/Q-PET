@@ -348,11 +348,31 @@ function Invoke-QPetSuiteNative {
     if ($LASTEXITCODE -ne 0) { throw "Command failed (exit $LASTEXITCODE): $([IO.Path]::GetFileName($Executable))" }
 }
 
+function Get-QPetSuiteSourceProvenance {
+    param([string]$Repository, [string]$Git)
+    $unknown = [pscustomobject]@{ commit = ''; dirty = $null }
+    # A ZIP directory can sit inside another checkout. Never attribute the
+    # enclosing repository's HEAD to that ZIP or trust a loose version file.
+    if (!(Test-Path -LiteralPath (Join-Path $Repository '.git')) -or
+        !(Test-Path -LiteralPath $Git -PathType Leaf)) { return $unknown }
+    try {
+        $top = (& $Git -C $Repository rev-parse --show-toplevel 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($top) -or
+            [IO.Path]::GetFullPath($top).TrimEnd('\', '/') -ine [IO.Path]::GetFullPath($Repository).TrimEnd('\', '/')) { return $unknown }
+        $commit = (& $Git -C $Repository rev-parse HEAD 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[a-f0-9]{40}$') { return $unknown }
+        $changes = (& $Git -C $Repository status --porcelain --untracked-files=normal 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { return $unknown }
+        return [pscustomobject]@{ commit = $commit; dirty = ![string]::IsNullOrWhiteSpace($changes) }
+    } catch { return $unknown }
+}
+
 function Copy-QPetSuiteController {
     param([string]$Root, [string]$Repository)
     $controller = Join-Path $Root 'control'
     $files = @('tools/Install-QPetSuite.ps1', 'tools/Start-QPetSuite.ps1', 'tools/Stop-QPetSuite.ps1',
-        'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'deploy/components.lock.json', 'deploy/suite.example.json')
+        'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'deploy/components.lock.json', 'deploy/suite.example.json',
+        'deploy/upstream-policy.json')
     # Keep deploy/local, deploy/suite.json, caches and runtime data out of the
     # installed controller even when they exist in the developer checkout.
     foreach ($path in @(Get-ChildItem -LiteralPath (Join-Path $Repository 'tools/suite') -File -Force)) {

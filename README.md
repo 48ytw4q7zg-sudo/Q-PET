@@ -2,7 +2,7 @@
 
 **一个仓库、一份源码、一个安装入口。** Q-PET 包含 LLBot、AstrBot、MaiBot 及配套适配器的固定源码，构建后由 Q-PET 统一配置、启动和调用。默认把主要程序、独立运行环境和数据放在项目里的 `.runtime/`；换电脑时下载这个仓库并执行同一个安装器即可。
 
-[下载完整源码 ZIP](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [逐步安装指南](INSTALL-WINDOWS.md) · [制作新版发行包](RELEASE-PACKAGE.md) · [安装后能做什么](CAPABILITIES.md) · [实际协作协议与验收](COOPERATION.md) · [上游致谢](CREDITS.md) · [来源、版本与许可证](third_party/UPSTREAMS.md)
+[下载完整源码 ZIP](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [逐步安装指南](INSTALL-WINDOWS.md) · [制作新版发行包](RELEASE-PACKAGE.md) · [安装后能做什么](CAPABILITIES.md) · [实际协作协议与验收](COOPERATION.md) · [每周上游维护与本机更新](UPSTREAM-UPDATES.md) · [上游致谢](CREDITS.md) · [来源、版本与许可证](third_party/UPSTREAMS.md)
 
 ## 第一次使用
 
@@ -17,7 +17,7 @@
 
 **统一页面还可选择视觉、语音识别、语音合成和 embedding 模型，编辑共用角色，并选择 AstrBot 原生 Agent 配置。** 这些可选能力默认保留原生设置；选择“使用统一接口”时只填写该能力的实际模型 ID，共用已保存的 API 地址与 Key。不会把文字模型冒充语音或向量模型。
 
-桌面和主面板可以直接选择附件；回复中的图片可查看、语音和视频可手动播放、文件可下载。MaiBot 可把查询任务交给 AstrBot，内置 `qpet_read_url` 可读取明确给出的公开网址，无需额外搜索服务 Key。AstrBot 的延迟任务结果也能回到原来的 Q-PET 会话。点击 **测试当前 Agent** 验证实际协作入口；“测试所选模型”只验证模型接口，两者分别显示结果。
+桌面和主面板可以直接选择附件；回复中的图片可查看、语音和视频可手动播放、文件可下载。QQ 群聊和主人私聊也支持普通文件输出，保存实际 `file_id`；文字与文件混合投递时逐项记录回执，失败不会抹掉已经完成的部分。媒体单个最大 4 MiB、合计 5 MiB。MaiBot 可把查询任务交给 AstrBot，内置 `qpet_read_url` 可读取明确给出的公开网址，无需额外搜索服务 Key。AstrBot 的延迟任务结果也能回到原来的 Q-PET 会话。点击 **测试当前 Agent** 验证实际协作入口；“测试所选模型”只验证模型接口，两者分别显示结果。
 
 安装后保留上游管理页、插件市场、知识库和原生 Agent 配置。已配置的第三方服务、平台专属插件、知识库资料、QQ 登录仍有自己的输入条件；可查看 [能力与配置对照表](CAPABILITIES.md)。协作使用 AstrBot WebChat Agent，不会把这类会话假装成原生 QQ 事件；需要原生 QQ 事件的插件可在独立群分工模式中使用。
 
@@ -25,12 +25,14 @@
 
 ## 一、实际怎样协作
 
-| 组件 | 固定版本 | 负责什么 |
+| 组件 | 仓库内源码 | 负责什么 |
 | --- | --- | --- |
-| Q-PET | 当前提交 | 桌面角色、统一设置、会话授权、调度、消息去重、最终发送与真实 QQ 回执 |
-| [LLBot](https://github.com/LuckyLilliaDev/LuckyLilliaBot) | 9.0.6 | QQ 登录及 OneBot；配套 NTQQ 1.0.5、OneBot11 1.0.4 |
-| [AstrBot](https://github.com/AstrBotDevs/AstrBot) | 4.29.4 | 完整 Agent、已启用插件和工具、知识库及原生管理页 |
-| [MaiBot](https://github.com/Mai-with-u/MaiBot) | 1.4.8 | 原生会话、人格、自然接话与主动交流；配套 OneBot 适配器源码 1.3.3 |
+| Q-PET | `panel/`、`desktop/` | 桌面角色、统一设置、会话授权、调度、消息去重、最终发送与真实 QQ 回执 |
+| [LLBot](https://github.com/LuckyLilliaDev/LuckyLilliaBot) | `vendor/llbot-core`、`llbot-ntqq`、`llbot-onebot11` | QQ 登录、协议插件和 OneBot 收发 |
+| [AstrBot](https://github.com/AstrBotDevs/AstrBot) | `vendor/astrbot` | 完整 Agent、已启用插件和工具、知识库及原生管理页 |
+| [MaiBot](https://github.com/Mai-with-u/MaiBot) | `vendor/maibot`、`maibot-onebot` | 原生会话、人格、自然接话与主动交流，保留原生 OneBot 适配器 |
+
+六份上游源码的当前版本、完整提交和下载校验值以 [版本锁](deploy/components.lock.json) 与 [来源记录](third_party/UPSTREAMS.md) 为准；本机已安装版本另见统一组件页。
 
 ```mermaid
 flowchart TD
@@ -77,6 +79,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Get-QPetSuiteSta
 ```
 
 `.runtime/` 已被 Git 忽略；不要使用 `git add -f` 上传它。GitHub 同步的是可重建的源码与安装流程，账号和聊天数据留在本机。腾讯 QQ、LLBot 授权、模型账号及 Live2D 专有 Core 由使用者准备；首次使用上游程序时按其界面完成设置。素材署名与原有授权说明保持有效。
+
+## 每周上游维护与本机更新
+
+仓库配置了每周一 **03:17 UTC（新加坡／北京时间 11:17）** 的 GitHub Actions 维护任务。它查询稳定发布及对应源码，核对来源，在三方合并中保留 Q-PET 的宿主补丁和本地集成代码，创建可审核的更新 PR，再对精确候选执行完整 Windows/Linux、源码安装和实际组件运行验证。策略允许且全部验证成功时，才以非强制、原子的引用更新合入同一份已验证源码；冲突、许可或构建要求变化、分支规则阻止都保留诊断，不强行覆盖。
+
+**统一组件 → 上游维护与版本** 分别显示本机安装、安装锁、上游稳定版、候选 PR、维护阶段和精确 main 的验证状态。点 **立即检查版本** 只查询公开元数据，不消耗模型 API，不安装软件。GitHub 源码更新后，在本机更新项目并重新运行 `Install-QPetSuite.cmd`，新源码才会进入运行程序；没有本机热更新或自动迁移个人数据。
+
+时间和启用／自动合并策略可用 `tools/upstream/set_schedule.py` 设置，提交并推送后才改变仓库任务。详细步骤、手动检查、失败状态与本机更新方法见 [UPSTREAM-UPDATES.md](UPSTREAM-UPDATES.md)。
 
 ## 验证说明
 

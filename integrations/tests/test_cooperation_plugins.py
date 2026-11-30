@@ -68,6 +68,7 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
         self.delivery_status = "sent"
         self.delivery_message_id: int | None = 812345
         self.delivery_receipts: list[dict[str, Any]] | None = None
+        self.delivery_progress: dict[str, Any] = {}
         self.host_bytes = b"Host-owned attachment fixture"
         self.host_etag = '"' + hashlib.sha256(self.host_bytes).hexdigest() + '"'
         self.host_redirect = False
@@ -139,7 +140,7 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
         if path == "deliveries":
             return web.json_response({"status": self.delivery_status,
                 "qqMessageId": self.delivery_message_id if self.delivery_status == "sent" else None,
-                "receipts": self.delivery_receipts})
+                "receipts": self.delivery_receipts, **self.delivery_progress})
         if path == "tools/astrbot":
             # Deliberately chunk the JSON: the client must consume the entire
             # bounded response rather than assuming StreamReader.read(n) is full.
@@ -319,6 +320,7 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result["external_message_id"])
         self.assertEqual(result["metadata"]["adapter_callbacks"], [])
         self.assertEqual(result["metadata"]["qpet_receipts"], self.delivery_receipts)
+        self.assertEqual(result["metadata"]["qq_file_receipts"], self.delivery_receipts)
         body = [body for path, body in self.qpet_calls if path == "deliveries"][-1]
         self.assertNotIn("receipts", body)
         self.assertNotIn("qqMessageId", body)
@@ -326,6 +328,38 @@ class PluginContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.plugin.send_qq(message, {"scope": PLUGIN.ROUTE_SCOPE}))["success"])
         self.delivery_status = "uncertain"
         self.assertFalse((await self.plugin.send_qq(message, {"scope": PLUGIN.ROUTE_SCOPE}))["success"])
+
+    async def test_file_partial_delivery_retains_progress_without_a_fake_echo(self) -> None:
+        self.delivery_status = "uncertain"
+        self.delivery_message_id = None
+        confirmed = {"action": "upload_group_file", "status": "sent", "fileId": "confirmed-first-file", "name": "report.txt"}
+        self.delivery_receipts = [confirmed, {"action": "send_group_msg", "status": "unknown"}]
+        self.delivery_progress = {"fileReceipts": [confirmed], "completedActions": 1, "totalActions": 3}
+        result = await self.plugin.send_qq({"session_id": "actual-host-stream-12001", "message_id": "partial-file",
+            "raw_message": [{"type": "file", "data": {"base64": base64.b64encode(b"fixture").decode()}},
+                            {"type": "text", "data": "caption"},
+                            {"type": "file", "data": {"base64": base64.b64encode(b"later").decode()}}]}, {"scope": PLUGIN.ROUTE_SCOPE})
+        self.assertFalse(result["success"])
+        self.assertNotIn("external_message_id", result)
+        self.assertEqual(result["metadata"]["qpet_receipts"], self.delivery_receipts)
+        self.assertEqual(result["metadata"]["qq_file_receipts"], [confirmed])
+        self.assertEqual(result["metadata"]["completed_actions"], 1)
+        self.assertEqual(result["metadata"]["total_actions"], 3)
+        self.assertEqual(len([body for path, body in self.qpet_calls if path == "deliveries"]), 1)
+
+    async def test_qq_success_requires_primary_message_or_action_receipts(self) -> None:
+        self.delivery_message_id = None
+        message = {"session_id": "actual-host-stream-12001", "message_id": "internal-only",
+                   "raw_message": [{"type": "text", "data": "fixture"}]}
+        result = await self.plugin.send_qq(message, {"scope": PLUGIN.ROUTE_SCOPE})
+        self.assertFalse(result["success"])
+        self.assertNotIn("external_message_id", result)
+        # A derived file view must not replace the canonical action evidence.
+        self.delivery_progress = {"fileReceipts": [{"action": "upload_group_file", "status": "sent", "fileId": "orphan"}],
+                                  "completedActions": 1, "totalActions": 1}
+        result = await self.plugin.send_qq(message, {"scope": PLUGIN.ROUTE_SCOPE})
+        self.assertFalse(result["success"])
+        self.assertNotIn("external_message_id", result)
 
     async def test_host_file_uses_only_current_session_ticket_and_preserves_content(self) -> None:
         await self.post(self.event())

@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 1,
+  "verifiedAt": "2026-11-30T06:36:24Z",
+  "baseCommit": "2ec4529b796e1c811c0d820aaf2628859b30d365",
+  "components": {
+    "llbot": {
+      "repository": "LuckyLilliaDev/LuckyLilliaBot",
+      "directory": "vendor/llbot-core",
+      "version": "9.0.6",
+      "sourceCommit": "e10ba3e728693fbe8bbfacb1044c425fbd90f07f",
+      "upstreamGitTree": "57789a2cbd6f06fb425d92e90d83ccba91a31d5c",
+      "sourceArchiveUrl": "https://codeload.github.com/LuckyLilliaDev/LuckyLilliaBot/zip/e10ba3e728693fbe8bbfacb1044c425fbd90f07f",
+      "sourceArchiveSha256": "cb2fe6c6415227b5a3eecd168e055c7b964046e2129369f5e2404954a8018e77",
+      "upstreamTreeSha256": "206e958d0be924220b53792002f49ce61ba7af536fff9d33f469accd878dfd6a",
+      "files": 593,
+      "excludedPaths": [],
+      "localTreeSha256": "206e958d0be924220b53792002f49ce61ba7af536fff9d33f469accd878dfd6a",
+      "localChanges": []
+    },
+    "ntqq": {
+      "repository": "LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol",
+      "directory": "vendor/llbot-ntqq",
+      "version": "1.0.5",
+      "sourceCommit": "8a06b90e81357214e31d8b77f91431b51cde3b85",
+      "upstreamGitTree": "44e8ffbdb6da04cce3cf58eafab3f4e5c89923e0",
+      "sourceArchiveUrl": "https://codeload.github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/zip/8a06b90e81357214e31d8b77f91431b51cde3b85",
+      "sourceArchiveSha256": "046c4a052e116faf2d5ff8da5166131b0105aa4527856effd2f16504099b8542",
+      "upstreamTreeSha256": "0b2b13e67d6a0e38e4367db3a0bf526ddef953e9209dc30ef4880e023f88903f",
+      "files": 395,
+      "excludedPaths": [
+        "native/production"
+      ],
+      "localTreeSha256": "0b2b13e67d6a0e38e4367db3a0bf526ddef953e9209dc30ef4880e023f88903f",
+      "localChanges": []
+    },
+    "onebot11": {
+      "repository": "LuckyLilliaDev/lucky-lillia-plugin-onebot11",
+      "directory": "vendor/llbot-onebot11",
+      "version": "1.0.4",
+      "sourceCommit": "e2b5d593071ab93a6e0a9494306f63b1ace5202d",
+      "upstreamGitTree": "e2910bfac20e1b6836a767ef01f8f13c844f8902",
+      "sourceArchiveUrl": "https://codeload.github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/zip/e2b5d593071ab93a6e0a9494306f63b1ace5202d",
+      "sourceArchiveSha256": "35e8f3bdff17d3b510b50f6ccbd4ea7a5cb30c7ad4d891bdd556e3e0a0b1e282",
+      "upstreamTreeSha256": "97816afd0050766b090cbf0d7dc0105a9038632bf47213349e860933c927132e",
+      "files": 185,
+      "excludedPaths": [],
+      "localTreeSha256": "97816afd0050766b090cbf0d7dc0105a9038632bf47213349e860933c927132e",
+      "localChanges": []
+    },
+    "astrbot": {
+      "repository": "AstrBotDevs/AstrBot",
+      "directory": "vendor/astrbot",
+      "version": "4.29.4",
+      "sourceCommit": "61335414433db721b3f7ecc93f90deafe0a59d78",
+      "upstreamGitTree": "dc0c2b9904afb6e921e83671deb0c8e0843bfef7",
+      "sourceArchiveUrl": "https://codeload.github.com/AstrBotDevs/AstrBot/zip/61335414433db721b3f7ecc93f90deafe0a59d78",
+      "sourceArchiveSha256": "9d698bf65b80249cca48d68fcfd1f96b24e7d5b8c5d31d2909eb704f3308d097",
+      "upstreamTreeSha256": "fa1f9677ea0fec3cabb92fb61330f29240733e45a8a81d6cfb6b3a0714f5d9c7",
+      "files": 1896,
+      "excludedPaths": [],
+      "localTreeSha256": "77d25a146148152f3de547aaf61964a88f5992f5e9c3eaae82ec25e07e80b88a",
+      "localChanges": [
+        {
+          "path": "astrbot/core/platform/sources/webchat/webchat_adapter.py",
+          "change": "modified"
+        },
+        {
+          "path": "astrbot/core/star/filter/command.py",
+          "change": "modified"
+        },
+        {
+          "path": "astrbot/core/star/filter/command_group.py",
+          "change": "modified"
+        },
+        {
+          "path": "docs/public/install.sh",
+          "change": "modified"
+        },
+        {
+          "path": "docs/scripts/upload-doc-images-to-r2.sh",
+          "change": "modified"
+        },
+        {
+          "path": "docs/scripts/upload_doc_images_to_r2.py",
+          "change": "modified"
+        },
+        {
+          "path": "scripts/pr_test_env.sh",
+          "change": "modified"
+        },
+        {
+          "path": "scripts/start-with-neo.sh",
+          "change": "modified"
+        }
+      ]
+    },
+    "maibot": {
+      "repository": "Mai-with-u/MaiBot",
+      "directory": "vendor/maibot",
+      "version": "1.4.8",
+      "sourceCommit": "edf42446f123149c57fc79765dd5a8b004b8524c",
+      "upstreamGitTree": "04b6eddc54874f52c547d5d75e8e1223aac953b4",
+      "sourceArchiveUrl": "https://codeload.github.com/Mai-with-u/MaiBot/zip/edf42446f123149c57fc79765dd5a8b004b8524c",
+      "sourceArchiveSha256": "dabce0fd903cb93aa40ee676daed7dc9bd7e2ea106ba73a84030adac046af51a",
+      "upstreamTreeSha256": "cb65e4be1cb836465d0c7bc1afebe62229c489164f3cfc22521b3eda760350c4",
+      "files": 2648,
+      "excludedPaths": [],
+      "localTreeSha256": "de2d44d5f7b8169a03f80b802185e537fa51bdf384179f2b9ac2f9fe670e0a87",
+      "localChanges": [
+        {
+          "path": "CLAUDE.md",
+          "change": "modified"
+        },
+        {
+          "path": "scripts/run.sh",
+          "change": "modified"
+        },
+        {
+          "path": "scripts/sync_a_memorix_subtree.sh",
+          "change": "modified"
+        },
+        {
+          "path": "scripts/verify_a_memorix_webui.sh",
+          "change": "modified"
+        },
+        {
+          "path": "src/A_memorix/.gitattributes",
+          "change": "modified"
+        },
+        {
+          "path": "src/llm_models/model_client/openai_client.py",
+          "change": "modified"
+        },
+        {
+          "path": "src/maisaka/chat_loop_service.py",
+          "change": "modified"
+        },
+        {
+          "path": "src/maisaka/reasoning_engine.py",
+          "change": "modified"
+        },
+        {
+          "path": "src/platform_io/drivers/plugin_driver.py",
+          "change": "modified"
+        },
+        {
+          "path": "src/plugin_runtime/capabilities/core.py",
+          "change": "modified"
+        },
+        {
+          "path": "src/plugin_runtime/component_query.py",
+          "change": "modified"
+        }
+      ]
+    },
+    "maiOneBot": {
+      "repository": "Mai-with-u/MaiBot-SnowLuma-Adapter",
+      "directory": "vendor/maibot-onebot",
+      "version": "1.3.3",
+      "sourceCommit": "bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
+      "upstreamGitTree": "a5eec1c96b9b668f3236edf1f2b32ca168ed585d",
+      "sourceArchiveUrl": "https://codeload.github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/zip/bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
+      "sourceArchiveSha256": "d34dcdca585d6432a0d3c713d84296f5f970912a83058f6c68bd1a86bc28fc86",
+      "upstreamTreeSha256": "571db11f2c0d97464a7a5d6af7a52459eeebd6cc337fa68128505dd67d9146eb",
+      "files": 67,
+      "excludedPaths": [],
+      "localTreeSha256": "571db11f2c0d97464a7a5d6af7a52459eeebd6cc337fa68128505dd67d9146eb",
+      "localChanges": []
+    }
+  }
+}

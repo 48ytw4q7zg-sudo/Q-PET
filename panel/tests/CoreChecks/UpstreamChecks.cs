@@ -1,0 +1,271 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using QPet;
+
+internal static class UpstreamChecks
+{
+    internal static async Task RunAsync(string temporaryRoot, Action<bool, string> check)
+    {
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var root = Path.Combine(temporaryRoot, "upstream-maintenance");
+        var repository = Path.Combine(root, "repository");
+        var stateDirectory = Path.Combine(root, "state");
+        Directory.CreateDirectory(Path.Combine(repository, "deploy"));
+        Directory.CreateDirectory(Path.Combine(repository, "third_party"));
+        Directory.CreateDirectory(Path.Combine(root, "config"));
+        Directory.CreateDirectory(stateDirectory);
+        var repositories = new Dictionary<string, string>
+        {
+            ["llbot"] = "LuckyLilliaDev/LuckyLilliaBot",
+            ["ntqq"] = "LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol",
+            ["onebot11"] = "LuckyLilliaDev/lucky-lillia-plugin-onebot11",
+            ["astrbot"] = "AstrBotDevs/AstrBot", ["maibot"] = "Mai-with-u/MaiBot",
+            ["maiOneBot"] = "Mai-with-u/MaiBot-SnowLuma-Adapter",
+        };
+        const string project = "48ytw4q7zg-sudo/Q-PET";
+        var installedSha = new string('c', 40); var mainSha = new string('a', 40); var oldSha = new string('b', 40);
+        var advancedSha = new string('e', 40);
+        var installFile = Path.Combine(stateDirectory, "install.json");
+        File.WriteAllText(installFile, JsonSerializer.Serialize(new
+        {
+            repository, repositoryCommit = installedSha, repositoryDirty = true, installedAt = "2026-11-29T03:17:00Z",
+            versions = repositories.Keys.ToDictionary(id => id, _ => "1.0.0"),
+            sourceBuild = new { buildId = new string('d', 64), sources = repositories.Keys.ToDictionary(id => id, _ => new { upstreamCommit = installedSha }) },
+            privateSecret = "private-install-fixture"
+        }));
+        File.WriteAllText(Path.Combine(root, "config", "suite.json"), "not-json: private-provider-api-key-fixture");
+        var policyFile = Path.Combine(repository, "deploy", "upstream-policy.json");
+        File.WriteAllText(policyFile, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1, enabled = true, autoMerge = true, repository = project, defaultBranch = "main", channel = "stable",
+            workflow = "suite.yml", statusBranch = "automation/upstream-status", reportPath = "third_party/upstream-status.json",
+            schedule = new { cron = "17 3 * * 1", timezone = "UTC" },
+            components = repositories.ToDictionary(item => item.Key, item => new
+                { repository = item.Value, strategy = item.Key == "onebot11" ? "npm-tags" : "github-releases" }),
+            privateExtra = "private-policy-fixture"
+        }));
+        File.WriteAllText(Path.Combine(repository, "deploy", "components.lock.json"), JsonSerializer.Serialize(new
+        {
+            components = repositories.ToDictionary(item => item.Key, item => new
+                { repository = "https://github.com/" + item.Value, version = "1.1.0", sourceCommit = oldSha })
+        }));
+        var reportStage = "blocked";
+        object Report(string status) => new
+        {
+            schemaVersion = 1,
+            lastAttempt = new { at = "2026-11-30T03:17:00Z", status, error = "private-report-error-fixture" },
+            lastSuccess = new { checkedAt = "2026-11-29T03:17:00Z", baseCommit = oldSha,
+                components = repositories.Keys.Select(id => new { id, currentVersion = "1.1.0", currentCommit = oldSha,
+                    candidateVersion = "1.2.0", candidateCommit = mainSha, status = "available", privateSecret = "private-report-field" }).ToArray() },
+            stage = new { status = reportStage }
+        };
+        File.WriteAllText(Path.Combine(repository, "third_party", "upstream-status.json"), JsonSerializer.Serialize(Report("ok")));
+        var calls = new ConcurrentQueue<string>();
+        var originalRequests = new ConcurrentQueue<(string Host, string Scheme, bool Credentials)>();
+        var phase = "initial";
+        var clock = DateTimeOffset.Parse("2026-11-30T04:00:00Z");
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        await using var server = builder.Build();
+        server.MapGet("/repos/{**path}", (HttpContext context) =>
+        {
+            var path = context.Request.Path.Value!;
+            calls.Enqueue(path + context.Request.QueryString);
+            if (phase == "denied") return Results.Json(new { error = "private-github-error-fixture" }, statusCode: 403);
+            if (phase == "redirect") return Results.Redirect("https://untrusted.example.invalid/secret");
+            if (path.EndsWith("/releases")) return Results.Json(new[]
+            {
+                new { tag_name = "v9.9.9-beta.4", prerelease = false, draft = false, target_commitish = "main" },
+                new { tag_name = "1.4.0+build", prerelease = false, draft = false, target_commitish = "main" },
+                new { tag_name = "v1.2.0", prerelease = false, draft = false, target_commitish = mainSha },
+                new { tag_name = "v1.3.0", prerelease = true, draft = false, target_commitish = mainSha },
+                new { tag_name = "v1.5.0", prerelease = false, draft = true, target_commitish = mainSha },
+            });
+            if (path.EndsWith("/tags")) return Results.Json(new[]
+            {
+                new { name = "v1.3.0", commit = new { sha = mainSha } },
+                new { name = "v2.0.0-rc.1", commit = new { sha = oldSha } },
+            });
+            if (path.EndsWith("/commits/main")) return Results.Json(new { sha = phase == "main-advanced-workflow-failed" ? advancedSha : mainSha });
+            if (path.EndsWith("/status"))
+            {
+                var statuses = new JsonArray();
+                if (phase.StartsWith("commit-status", StringComparison.Ordinal))
+                {
+                    var url = phase switch
+                    {
+                        "commit-status-wrong-target" => "https://github.com/untrusted/other/actions/runs/104",
+                        "commit-status-lookalike" => "https://github.com.evil.invalid/" + project + "/actions/runs/104",
+                        "commit-status-credentials" => "https://private@github.com/" + project + "/actions/runs/104",
+                        _ => "https://github.com/" + project + "/actions/runs/104",
+                    };
+                    statuses.Add(new JsonObject
+                    {
+                        ["context"] = phase == "commit-status-other-context" ? "unrelated/green-check" : "qpet/upstream-integration",
+                        ["state"] = phase == "commit-status-failed-first" ? "failure" : "success",
+                        ["target_url"] = url, ["updated_at"] = "2026-11-30T04:02:00Z",
+                    });
+                    if (phase == "commit-status-failed-first") statuses.Add(new JsonObject
+                    {
+                        ["context"] = "qpet/upstream-integration", ["state"] = "success", ["target_url"] = url,
+                        ["updated_at"] = "2026-11-29T04:02:00Z",
+                    });
+                }
+                return Results.Json(new { sha = phase == "commit-status-old-sha" ? oldSha : mainSha, state = "success", statuses });
+            }
+            if (phase == "main-advanced-workflow-failed" && path.EndsWith("/actions/workflows/suite.yml/runs"))
+                return Results.Json(new { error = "private-workflow-error-fixture" }, statusCode: 503);
+            if (path.EndsWith("/actions/workflows/suite.yml/runs")) return Results.Json(new { workflow_runs = new[]
+            {
+                new { id = 102, head_branch = "main", head_sha = mainSha, status = phase == "initial" || phase.StartsWith("commit-status", StringComparison.Ordinal) ? "in_progress" : "completed",
+                    conclusion = phase == "initial" || phase.StartsWith("commit-status", StringComparison.Ordinal) ? "" : "success", updated_at = "2026-11-30T04:01:00Z" },
+                new { id = 101, head_branch = "main", head_sha = oldSha, status = "completed", conclusion = "success", updated_at = "2026-11-29T04:01:00Z" },
+            } });
+            if (path.EndsWith("/contents/third_party/upstream-status.json"))
+            {
+                if (phase == "initial" && context.Request.Query["ref"] == "automation/upstream-status") return Results.NotFound();
+                return Results.Json(new { encoding = "base64", content = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(Report("failed")))) });
+            }
+            if (path.EndsWith("/actions/workflows/upstream.yml")) return Results.Json(new { state = phase == "initial" ? "active" : "disabled_manually" });
+            if (path.EndsWith("/actions/workflows/upstream.yml/runs")) return Results.Json(new { workflow_runs = new[]
+            {
+                new { id = 103, head_sha = oldSha, status = "completed", conclusion = "failure", updated_at = "2026-11-30T03:17:30Z" }
+            } });
+            if (path.EndsWith("/pulls")) return Results.Json(new[]
+            {
+                new { number = 7, html_url = "https://private.example.invalid/", head = new { @ref = "automation/upstream-deadbeef", sha = mainSha, repo = new { full_name = project } } },
+                new { number = 8, html_url = "https://private.example.invalid/", head = new { @ref = "automation/upstream-foreign", sha = mainSha, repo = new { full_name = "untrusted/fork" } } },
+                new { number = 9, html_url = "https://private.example.invalid/", head = new { @ref = "feature/unrelated", sha = mainSha, repo = new { full_name = project } } },
+            });
+            return Results.NotFound();
+        });
+        await server.StartAsync();
+        try
+        {
+            var address = server.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            using var service = new UpstreamMaintenance(root, new ForwardHandler(new Uri(address), originalRequests), () => clock);
+            var baseline = service.Get();
+            check(baseline.Available && calls.IsEmpty && baseline.Components.Length == 6 && baseline.Report?.Source == "installed-seed",
+                "maintenance reads the real installation and bundled policy without silently doing network requests");
+            check(baseline.InstalledCommit == installedSha && baseline.InstalledDirty == true && baseline.Components.All(row =>
+                row.InstalledVersion == "1.0.0" && row.BundledVersion == "1.1.0" && row.InstalledCommit == installedSha),
+                "maintenance separates installed source provenance from the lock-file version");
+            var first = await service.CheckAsync(CancellationToken.None);
+            check(first.LastAttemptStatus == "ok" && !first.Stale && first.Components.Where(row => row.Id != "onebot11").All(row => row.LatestVersion == "1.2.0"),
+                "real GitHub-shaped HTTP responses use strict stable tags even when a beta is incorrectly marked non-prerelease");
+            check(first.Components.Single(row => row.Id == "onebot11").CandidateSource == "github-tag-reference" &&
+                first.Components.Single(row => row.Id == "onebot11").LatestVersion == "1.3.0" &&
+                first.Components.Single(row => row.Id == "onebot11").ReportCandidateVersion == "1.2.0",
+                "npm-backed components label GitHub tags as references separately from recorded release candidates");
+            check(first.MainCommit == mainSha && first.MainCheck?.Status == "in_progress" && first.LatestTestedCommit == oldSha,
+                "an older successful CI run does not certify the current Q-PET main commit");
+            check(first.Report?.Source == "main-seed" && calls.Any(path => path.Contains("ref=" + mainSha)) &&
+                first.UpdatePullRequests.Length == 1 && first.UpdatePullRequests[0].Url == "https://github.com/" + project + "/pull/7",
+                "missing automation report falls back to an explicitly labelled main baseline and PR links are reconstructed from trusted IDs");
+            check(originalRequests.All(item => item.Host == "api.github.com" && item.Scheme == "https" && !item.Credentials) &&
+                !JsonSerializer.Serialize(first, json).Contains("private-"),
+                "maintenance only addresses fixed public GitHub sources and never reads or returns provider secrets or raw error bodies");
+            var before = calls.Count;
+            var cached = await service.CheckAsync(CancellationToken.None);
+            check(cached.FromCache && calls.Count == before && cached.NextCheckAt == clock.AddMinutes(15),
+                "check-now reuses fifteen-minute metadata to respect the public GitHub rate limit");
+            var installed = JsonNode.Parse(File.ReadAllText(installFile))!.AsObject();
+            installed["versions"]!["llbot"] = "1.2.0";
+            File.WriteAllText(installFile, installed.ToJsonString());
+            check(service.Get().Components.Single(row => row.Id == "llbot").Status == "current" && calls.Count == before,
+                "cached upstream data is compared against current installation metadata after reinstall");
+
+            clock = clock.AddMinutes(16); phase = "report-failed";
+            var second = await service.CheckAsync(CancellationToken.None);
+            check(second.LastAttemptStatus == "ok" && second.Report is { AttemptStatus: "failed", Source: "automation-status-branch" } &&
+                second.AutomationState == "disabled_manually" && second.AutomationRun?.Conclusion == "failure",
+                "successful metadata retrieval still exposes failed weekly checks and disabled GitHub automation");
+            check(second.MainCheck is { Status: "completed", Conclusion: "success" } && second.LatestTestedCommit == mainSha,
+                "only the exact successful current main run becomes the current tested version");
+            clock = clock.AddMinutes(16); phase = "commit-status-valid";
+            var attested = await service.CheckAsync(CancellationToken.None);
+            check(attested.LastAttemptStatus == "ok" && attested.MainValidationSource == "upstream-integration" &&
+                attested.MainCheck is { Status: "completed", Conclusion: "success" } && attested.MainCheck.Commit == mainSha &&
+                attested.MainCheck.Url == "https://github.com/" + project + "/actions/runs/104" && attested.LatestTestedCommit == mainSha,
+                "an exact-main upstream-integration attestation can prove reusable validation with a same-repository Actions URL");
+            clock = clock.AddMinutes(16); phase = "main-advanced-workflow-failed";
+            var advanced = await service.CheckAsync(CancellationToken.None);
+            check(advanced.LastAttemptStatus == "failed" && advanced.Stale && advanced.MainCommit == advancedSha &&
+                advanced.MainCheck is null && advanced.MainValidationSource.Length == 0 &&
+                advanced.LatestTestedCommit == mainSha && advanced.LatestTestedUrl == attested.LatestTestedUrl &&
+                advanced.LastSuccessAt == attested.LastSuccessAt,
+                "main advancing before a failed workflow request clears old proof while preserving historical validation");
+            before = calls.Count;
+            var advancedCached = await service.CheckAsync(CancellationToken.None);
+            check(advancedCached.FromCache && calls.Count == before && advancedCached.MainCommit == advancedSha &&
+                advancedCached.LastAttemptStatus == "failed" && advancedCached.Stale && advancedCached.MainCheck is null &&
+                advancedCached.MainValidationSource.Length == 0 && advancedCached.LatestTestedCommit == mainSha,
+                "persisted failure cache cannot restore the previous main's successful proof or bypass the check interval");
+            foreach (var rejectedPhase in new[] { "commit-status-old-sha", "commit-status-wrong-target", "commit-status-lookalike",
+                "commit-status-credentials", "commit-status-other-context", "commit-status-failed-first" })
+            {
+                clock = clock.AddMinutes(16); phase = rejectedPhase;
+                var rejected = await service.CheckAsync(CancellationToken.None);
+                check(rejected.MainValidationSource != "upstream-integration" && rejected.MainCheck?.Conclusion != "success" &&
+                    rejected.LatestTestedCommit == oldSha && (rejectedPhase != "commit-status-old-sha" || rejected.LastAttemptStatus == "failed"),
+                    "upstream validation refuses misleading combined status: " + rejectedPhase);
+            }
+            var beforeDenialSuccess = service.Get().LastSuccessAt;
+            clock = clock.AddMinutes(16); phase = "denied";
+            var failure = await service.CheckAsync(CancellationToken.None);
+            check(failure.LastAttemptStatus == "failed" && failure.Stale && failure.LastSuccessAt == beforeDenialSuccess &&
+                failure.Components.All(row => row.Status == "failed") && failure.Error.Contains("限流") &&
+                !JsonSerializer.Serialize(failure, json).Contains("private-github-error"),
+                "rate-limit failures preserve the previous successful timestamp while marking every unrefreshed component stale");
+            check(service.Get().LastAttemptStatus == "failed", "failure status survives panel refresh and cannot revert to an old green success");
+            clock = clock.AddMinutes(16); phase = "redirect";
+            var redirected = await service.CheckAsync(CancellationToken.None);
+            check(redirected.LastAttemptStatus == "failed" && redirected.Error.Contains("跳转"),
+                "GitHub redirects are refused instead of following an untrusted metadata endpoint");
+            var originalPolicy = File.ReadAllText(policyFile);
+            File.WriteAllText(policyFile, originalPolicy.Replace(project, "attacker/other"));
+            before = calls.Count;
+            var invalid = await service.CheckAsync(CancellationToken.None);
+            check(!invalid.Available && calls.Count == before,
+                "a modified maintenance policy cannot redirect public checks to arbitrary repositories");
+            File.WriteAllText(policyFile, originalPolicy);
+            installed.Remove("repositoryCommit"); installed.Remove("repositoryDirty");
+            File.WriteAllText(installFile, installed.ToJsonString());
+            check(service.Get().InstalledCommit.Length == 0 && service.Get().InstalledDirty is null,
+                "older or ZIP installations retain unknown commit provenance rather than borrowing current main");
+            File.Delete(Path.Combine(stateDirectory, "upstream-check.json"));
+            foreach (var stage in new[] { "testing", "merged", "awaiting_review", "validation_failed", "merge_blocked", "identity_changed", "main_updated_pending_pr" })
+            {
+                reportStage = stage;
+                File.WriteAllText(Path.Combine(repository, "third_party", "upstream-status.json"), JsonSerializer.Serialize(Report("ok")));
+                check(service.Get().Report?.Stage == stage, "maintenance preserves the real publish/validation phase: " + stage);
+            }
+        }
+        finally { await server.StopAsync(); }
+    }
+
+    private sealed class ForwardHandler(Uri target, ConcurrentQueue<(string Host, string Scheme, bool Credentials)> requests) : HttpMessageHandler
+    {
+        private readonly HttpMessageInvoker transport = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            requests.Enqueue((request.RequestUri!.Host, request.RequestUri.Scheme,
+                request.Headers.Authorization is not null || request.Headers.Contains("Cookie")));
+            using var forwarded = new HttpRequestMessage(request.Method, new Uri(target, request.RequestUri.PathAndQuery));
+            foreach (var header in request.Headers) forwarded.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            return await transport.SendAsync(forwarded, cancellationToken);
+        }
+        protected override void Dispose(bool disposing) { if (disposing) transport.Dispose(); base.Dispose(disposing); }
+    }
+}

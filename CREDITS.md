@@ -51,20 +51,22 @@ Q-PET 使用 Real-ESRGAN AnimeVideo V3 离线处理自有姿势。推理网络�
 
 ## 一体化运行组件与致谢
 
-本版纳入固定上游源码，并实现源码构建、统一目录、集中模型配置和实际的双向协作调用。以下核心能力由上游实现；Q-PET 的协作层保留原项目结构、许可证与管理功能，安装器默认构建本仓库中的源码。固定来源见 [components.lock.json](deploy/components.lock.json)。
+本版纳入六份固定上游源码，并实现源码构建、统一目录、集中模型配置和实际的双向协作调用。以下核心能力由上游实现；Q-PET 的协作层保留原项目结构、许可证与管理功能，安装器默认构建本仓库中的源码。实际版本、完整提交、运行工具版本及下载校验值以 [components.lock.json](deploy/components.lock.json) 和 [UPSTREAMS.md](third_party/UPSTREAMS.md) 为准。
 
-| 上游与维护团队 | 固定版本 | 整合方式与许可记录 |
-| --- | --- | --- |
-| [LuckyLilliaBot / LuckyLilliaDev](https://github.com/LuckyLilliaDev/LuckyLilliaBot) | 9.0.6 | 默认构建核心源码，以受管 Node 运行，GPL-2.0；可选 Release 模式才使用官方 Desktop 包，其独立许可边界另行保留 |
-| [NTQQ 协议插件 / LuckyLilliaDev](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol) | 1.0.5 | 原生 / 直连协议插件，GPL-2.0；Auth Token 与原生组件要求由上游决定 |
-| [OneBot11 插件 / LuckyLilliaDev](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11) | 1.0.4 | 正向与反向 OneBot v11 WebSocket，GPL-2.0 |
-| [AstrBot / AstrBotDevs](https://github.com/AstrBotDevs/AstrBot) | 4.29.4 | 在独立 Python 3.12 工具环境运行原项目，AGPL-3.0-or-later |
-| [MaiBot / Mai-with-u](https://github.com/Mai-with-u/MaiBot) | 1.4.8 | 在独立 Python 3.13 工具环境运行原项目，GPL-3.0 |
-| [MaiBot-SnowLuma-Adapter / MaiBot 团队](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter) | 1.3.3 / 固定提交 | 安装为 MaiBot 官方 OneBot 插件；其 `_manifest.json` 声明 GPL-v3.0-or-later，声明原文随本仓库保留 |
-| [uv / Astral](https://github.com/astral-sh/uv) | 0.13.10 | 取得和隔离 Python 工具环境，MIT / Apache-2.0 |
-| [Git for Windows](https://github.com/git-for-windows/git) | MinGit 2.56.1 | 私有 Git 运行环境，用于源码构建与上游插件安装；保留官方包完整许可文件 |
-| [FFmpeg](https://ffmpeg.org/) / [Gyan builds](https://github.com/GyanD/codexffmpeg) | 9.1 essentials | 私有 FFmpeg/ffprobe，供实际音视频转换与探测；来源及原许可副本在 third_party |
+| 上游与维护团队 | 整合方式与许可记录 |
+| --- | --- |
+| [LuckyLilliaBot / LuckyLilliaDev](https://github.com/LuckyLilliaDev/LuckyLilliaBot) | 默认构建核心源码，以受管 Node 运行，GPL-2.0；可选 Release 模式才使用官方 Desktop 包，其独立许可边界另行保留 |
+| [NTQQ 协议插件 / LuckyLilliaDev](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol) | 原生 / 直连协议插件与文件上传动作，GPL-2.0；Auth Token 与原生组件要求由上游决定 |
+| [OneBot11 插件 / LuckyLilliaDev](https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11) | 正向与反向 OneBot v11 WebSocket，GPL-2.0 |
+| [AstrBot / AstrBotDevs](https://github.com/AstrBotDevs/AstrBot) | 完整 Agent、插件、WebChat、附件及延迟输出，在独立 Python 3.12 工具环境运行，AGPL-3.0-or-later |
+| [MaiBot / Mai-with-u](https://github.com/Mai-with-u/MaiBot) | 原生会话、人格、MessageGateway、工具与文件服务，在独立 Python 3.13 工具环境运行，GPL-3.0 |
+| [MaiBot-SnowLuma-Adapter / MaiBot 团队](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter) | 安装为 MaiBot 官方 OneBot 插件；其 `_manifest.json` 声明 GPL-v3.0-or-later，声明原文随本仓库保留 |
+| [uv / Astral](https://github.com/astral-sh/uv) | 取得和隔离 Python 工具环境，MIT / Apache-2.0 |
+| [Git for Windows](https://github.com/git-for-windows/git) | 私有 MinGit 运行环境，用于源码构建与上游插件安装；保留官方包完整许可文件 |
+| [FFmpeg](https://ffmpeg.org/) / [Gyan builds](https://github.com/GyanD/codexffmpeg) | 私有 FFmpeg/ffprobe，供实际音视频转换与探测；来源及原许可副本在 third_party |
 
 感谢这些维护者提供 QQ 协议适配、插件生态、群聊人格、运行环境和文档，也感谢 [OneBot](https://github.com/botuniverse/onebot-11)、[Node.js](https://nodejs.org/)、[.NET](https://dotnet.microsoft.com/)、[Python](https://www.python.org/) 与 [Electron](https://www.electronjs.org/) 社区。统一目录和进程管理之外，MaiBot 的 MessageGateway 与 Tool、AstrBot 完整 Agent API 和 Q-PET 受限工具组成实际调用链。各组件保持独立运行环境与数据库；上游项目没有因此成为 Q-PET 原创代码。
+
+每周维护会核对固定上游来源、保留 Q-PET 的集成补丁与原有署名，并将许可变化交由人工审核。维护报告、版本锁、源码快照记录和补丁说明共同区分上游原版与本项目修改；自动合并不改变上游的许可或作者归属。流程见 [UPSTREAM-UPDATES.md](UPSTREAM-UPDATES.md)，集成改动见 [third_party/PATCHES.md](third_party/PATCHES.md)。
 
 固定提交、原许可证链接、逐包 SHA-256、保存的许可证副本和 Desktop 包授权边界详见 [third_party/UPSTREAMS.md](third_party/UPSTREAMS.md)。本仓库没有重新托管腾讯 QQ、LLBot Desktop 二进制、Live2D 专有 Core 或使用者的密钥、登录态和聊天记录；安装器按来源取得所需组件。将来若制作离线整包或修改上游代码分发，需另行满足对应许可的源码提供、署名和其他条件。

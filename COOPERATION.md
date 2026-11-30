@@ -57,7 +57,7 @@ AstrBot 插件注册 `qpet_get_state`、`qpet_suggest_action` 与 `qpet_read_url
 
 协作记忆保存在 Q-PET 数据目录的 `social/cooperation`，按上述完整会话身份区分。旧版本人卡和群档案保留在原处，不自动导入新的协作上下文；更换主人 QQ 或机器人账号不会把旧账号记忆交给新会话。已授权的协作桌面、主人私聊和群记忆可在「连接与记忆」的记忆范围选择器中查看和遗忘。发送失败或回执不确定的内容不会记成已发送回复。
 
-出站采用发送前落盘，相同 deliveryId 和相同内容返回既有结果；同 ID 改内容会拒绝。逐项回执一同持久化，重启后仍可查询文件 ID。崩溃时的 sending 恢复为 uncertain。事件与已完成结果使用有上限的滚动记录，未确认/进行中的记录不随意重发；这是有限窗口去重，不宣称无限历史全局幂等。
+出站采用发送前落盘，相同 deliveryId 和相同内容返回既有结果；同 ID 改内容会拒绝。整批附件通过规范化与限额校验后，逐动作持久保存 `receipts`、`completedActions` 和 `totalActions`，保存确认结果后才发送下一项。崩溃时的 sending 恢复为 uncertain，已确认的文件 ID 和进度仍可查询。事件与已完成结果使用有上限的滚动记录，未确认/进行中的记录不随意重发；这是有限窗口去重，不宣称无限历史全局幂等。
 
 Q-PET 的主动发言调度检查时段、空闲、冷却和该会话近期意图；MaiBot 模式通过原生 `ctx.maisaka.proactive.trigger` 接收主动意图。不要在同范围另建重复上游发送定时器。协作模式关闭旧 AstrBot 反向 QQ 入口和 MaiBot 原 OneBot 直连，保留这些源码和非协作群分工模式供兼容。
 
@@ -87,8 +87,14 @@ python -m unittest discover -s .\integrations\tests -p "test_*.py" -v
 
 CoreChecks 使用真实生产协调器和独立 HTTP/WebSocket 对端测试完整协议、消息/文件回执、群聊/主人私聊、混合动作顺序、SSE、延迟投递、重启去重、失败、取消和权限；Python 测试导入真实固定 SDK 和真实 aiohttp 服务，验证 Host 文件票据、字节与校验值、禁止重定向、大小限制及回执传播，宿主 RPC 对端使用可控测试实例。
 
+`QqFileChecks` 另外通过真实 WebSocket 客户端验证群／私聊文件动作、文件字节、实际 typed `file_id`、延迟回调、混合投递的部分进度、排队取消、丢失回执和重复请求。OneBot 响应来自测试端，不能当作真实账号已经上传的证明。
+
 Windows 完整安装任务还执行四个运行测试：未配置 QQ 账号的实际 LLBot 管理页和本地插件、实际安装的 AstrBot Agent、实际安装的 MaiBot Host，以及 `tools/suite/tests/smoke_cooperative_runtime.py` 的三进程桌面链路。最后一项只用本机服务模拟模型供应商，Q-PET、MaiBot、AstrBot、内部接口、会话绑定和出站记录均为实际实现；从 `/api/talk` 输入，要求查询工具经过 AstrBot 返回 MaiBot，最终写入真实桌面气泡和发送记录。命令及分层测试范围见 [integrations/README.md](integrations/README.md)。
 
 独立的 Ubuntu 任务提前验证实际 MaiBot 后端、Host 与 SDK 调用，避免等所有前端构建完才发现工具参数不匹配。该任务构建本地后端 wheel，并使用固定版本的已发布 Dashboard；完整 Windows 安装任务仍负责验证本地 Dashboard 的构建与安装。
 
 这些测试不使用 QQ 登录态，不证明维护者账号已发送消息，也不替代你的真实供应商与 Windows 登录重启验收。`--load-only` 和 `--prepare-only` 只检查加载或准备步骤，不代表完整运行链已通过。
+
+## 上游更新怎样保持协作
+
+每周维护以固定的旧上游源码、当前 Q-PET 源码及新稳定源码做三方合并，保留 MaiBot 可信工具上下文、主动调度及 AstrBot 延迟回传等补丁。发生冲突或许可／构建要求变化时停止自动导入；候选必须通过同一套完整源码安装和实际运行测试。合并成功只更新 GitHub 源码，本机需重新运行安装器。计划、维护报告与操作步骤见 [UPSTREAM-UPDATES.md](UPSTREAM-UPDATES.md)。

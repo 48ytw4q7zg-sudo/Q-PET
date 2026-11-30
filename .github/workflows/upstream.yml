@@ -1,0 +1,130 @@
+name: Maintain integrated upstream sources
+
+on:
+  schedule:
+    # UTC schedule; tools/upstream/set_schedule.py also updates the policy.
+    # Scheduled Actions may start later under load.
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Check only, or import compatible stable source updates
+        type: choice
+        options: [check, update]
+        default: update
+      auto_merge:
+        description: Merge only after all source, install and runtime gates succeed
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/upstream.yml'
+      - 'deploy/upstream-policy.json'
+      - 'tools/upstream/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qpet-upstream-maintenance-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+
+jobs:
+  prepare:
+    name: Check sources and prepare a reviewable update
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      candidate_sha: ${{ steps.publish.outputs.candidate_sha }}
+      candidate_tree: ${{ steps.publish.outputs.candidate_tree }}
+      base_sha: ${{ steps.publish.outputs.base_sha }}
+      pr_number: ${{ steps.publish.outputs.pr_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Discover stable releases and preserve integration patches
+        id: import
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_MODE: ${{ inputs.mode || 'update' }}
+        run: >-
+          python tools/upstream/workflow.py prepare
+          --repo "$GITHUB_WORKSPACE"
+          --report "$RUNNER_TEMP/qpet-upstream-report.json"
+          --worktree "$RUNNER_TEMP/qpet-upstream-candidate"
+          --mode "$UPSTREAM_MODE"
+      - name: Publish the report and source update PR
+        id: publish
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          python tools/upstream/workflow.py publish
+          --repo "$GITHUB_WORKSPACE"
+          --report "$RUNNER_TEMP/qpet-upstream-report.json"
+          --worktree "$RUNNER_TEMP/qpet-upstream-candidate"
+      - name: Keep blocked or failed imports visible
+        if: ${{ !cancelled() && steps.import.outcome != 'success' }}
+        run: |
+          echo 'The upstream check/import did not complete. The observations branch and job summary contain the outcome; existing main was not replaced.'
+          exit 1
+
+  validate:
+    name: Validate the exact source update
+    needs: prepare
+    if: ${{ needs.prepare.outputs.candidate_sha != '' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/suite.yml
+    with:
+      checkout_ref: ${{ needs.prepare.outputs.candidate_sha }}
+    # No secrets are inherited. GITHUB_TOKEN-created PRs may require workflow
+    # approval, so this explicit reusable run is the actual integration gate.
+
+  finalize:
+    name: Merge a verified source update
+    needs: [prepare, validate]
+    if: ${{ always() && !cancelled() && needs.prepare.outputs.candidate_sha != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Only the trusted pre-import helper receives a write token.
+          ref: ${{ needs.prepare.outputs.base_sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Check candidate, base, policy and validation before merging
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANDIDATE: ${{ needs.prepare.outputs.candidate_sha }}
+          CANDIDATE_TREE: ${{ needs.prepare.outputs.candidate_tree }}
+          BASE: ${{ needs.prepare.outputs.base_sha }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          VALIDATION: ${{ needs.validate.result }}
+          AUTO_MERGE: ${{ github.event_name != 'workflow_dispatch' || inputs.auto_merge }}
+        run: >-
+          python tools/upstream/workflow.py finalize
+          --repo "$GITHUB_WORKSPACE" --pr "$PR_NUMBER"
+          --head "$CANDIDATE" --tree "$CANDIDATE_TREE" --base "$BASE"
+          --validation "$VALIDATION" --auto-merge "$AUTO_MERGE"

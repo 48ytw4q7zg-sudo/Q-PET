@@ -308,7 +308,7 @@ internal static class MediaChecks
         using (var response = await http.PostAsJsonAsync("bridge/v1/astrbot/deliveries", alteredFile))
             check(response.StatusCode == HttpStatusCode.BadRequest && sent.Count == 3,
                 "a delayed file delivery id cannot be reused with different document bytes");
-        foreach (var field in new[] { "status", "qqMessageId", "fileId", "qqFileId", "receipt", "receipts" })
+        foreach (var field in new[] { "status", "qqMessageId", "fileId", "qqFileId", "receipt", "receipts", "fileReceipts", "completedActions", "totalActions" })
         {
             var forged = (JsonObject)fileDelivery.DeepClone();
             forged["deliveryId"] = "forged-" + field;
@@ -339,7 +339,7 @@ internal static class MediaChecks
         calls = peer.ChatCalls;
         tool = await orchestrator.RunAstrToolAsync(toolBody, CancellationToken.None);
         check(tool.Ok && sent.Count == 5 && peer.ChatCalls == calls, "replaying an ordinary file tool reuses both its execution and delivery result");
-        foreach (var field in new[] { "fileId", "qqFileId", "receipt", "receipts" })
+        foreach (var field in new[] { "fileId", "qqFileId", "receipt", "receipts", "fileReceipts", "completedActions", "totalActions" })
         {
             var forged = new JsonObject { ["streamId"] = "mai-file-stream", ["deliveryId"] = "mai-forged-" + field,
                 ["segments"] = new JsonArray(Media("file", Encoding.UTF8.GetBytes("fixture"), "report.txt")), [field] = "claimed-success" };

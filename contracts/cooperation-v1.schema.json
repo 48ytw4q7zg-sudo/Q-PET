@@ -62,21 +62,34 @@
     "astrDeliveryReceipt": {
       "type": "object", "required": ["ok", "status"], "additionalProperties": false,
       "properties": {"ok": {"type": "boolean"}, "status": {"enum": ["sent", "failed", "uncertain", "not_found", "pending"]},
-        "receipt": {"type": ["integer", "null"]}, "receipts": {"$ref": "#/$defs/actionReceipts"}, "error": {"type": ["string", "null"]}}
+        "receipt": {"type": ["integer", "null"]}, "receipts": {"$ref": "#/$defs/actionReceipts"}, "error": {"type": ["string", "null"]},
+        "fileReceipts": {"$ref": "#/$defs/fileReceipts"},
+        "completedActions": {"type": "integer", "minimum": 0, "maximum": 64},
+        "totalActions": {"type": "integer", "minimum": 0, "maximum": 64}}
     },
     "actionReceipts": {
       "type": ["array", "null"], "maxItems": 64,
       "description": "Ordered actual OneBot action receipts. File IDs are never QQ message IDs; a partial or uncertain batch must not be replayed.",
-      "items": {
-        "type": "object", "required": ["action", "status"], "additionalProperties": false,
-        "properties": {
-          "action": {"enum": ["send_group_msg", "send_private_msg", "upload_group_file", "upload_private_file"]},
-          "status": {"enum": ["sent", "failed", "unknown"]},
-          "messageId": {"type": ["string", "null"]},
-          "fileId": {"type": ["string", "null"], "maxLength": 512},
-          "name": {"type": ["string", "null"], "maxLength": 120}
-        }
+      "items": {"$ref": "#/$defs/qqActionReceipt"}
+    },
+    "qqActionReceipt": {
+      "type": "object", "required": ["action", "status"], "additionalProperties": false,
+      "properties": {
+        "action": {"enum": ["send_group_msg", "send_private_msg", "upload_group_file", "upload_private_file"]},
+        "status": {"enum": ["sent", "failed", "unknown"]},
+        "messageId": {"type": ["string", "null"]},
+        "fileId": {"type": ["string", "null"], "maxLength": 512},
+        "name": {"type": ["string", "null"], "maxLength": 120}
       }
+    },
+    "fileReceipts": {
+      "type": "array", "maxItems": 64,
+      "description": "Derived view of confirmed upload actions only; canonical ordered evidence remains in receipts.",
+      "items": {"allOf": [
+        {"$ref": "#/$defs/qqActionReceipt"},
+        {"properties": {"action": {"enum": ["upload_group_file", "upload_private_file"]}, "status": {"const": "sent"},
+          "messageId": {"type": "null"}, "fileId": {"type": "string", "minLength": 1}}, "required": ["fileId"]}
+      ]}
     },
     "action": {
       "type": "object", "required": ["protocol", "sessionId", "action"], "additionalProperties": false,
@@ -86,7 +99,10 @@
     "deliveryReceipt": {
       "type": "object", "required": ["status"], "additionalProperties": false,
       "properties": {"status": {"enum": ["sent", "failed", "uncertain", "unknown", "sending"]},
-        "qqMessageId": {"type": ["integer", "null"]}, "receipts": {"$ref": "#/$defs/actionReceipts"}, "error": {"type": ["string", "null"]}}
+        "qqMessageId": {"type": ["integer", "null"]}, "receipts": {"$ref": "#/$defs/actionReceipts"}, "error": {"type": ["string", "null"]},
+        "fileReceipts": {"$ref": "#/$defs/fileReceipts"},
+        "completedActions": {"type": "integer", "minimum": 0, "maximum": 64},
+        "totalActions": {"type": "integer", "minimum": 0, "maximum": 64}}
     }
   }
 }

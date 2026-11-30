@@ -1,0 +1,417 @@
+"""Publish upstream maintenance reports and merge only an exactly tested PR.
+
+Source discovery and three-way import live in manage.py. This module does not
+execute upstream code. Write credentials are used only in the publication and
+finalization jobs, never passed to the reusable build/runtime test workflow.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+
+SHA = re.compile(r"^[0-9a-f]{40}$")
+REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
+COMPONENT_DIRECTORIES = ("llbot-core", "llbot-ntqq", "llbot-onebot11", "astrbot", "maibot", "maibot-onebot")
+MARKER = "<!-- qpet-upstream-maintenance:v1 -->"
+
+
+class WorkflowError(RuntimeError):
+    pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Publication carries a repository write token. Redirect targets must
+        # never receive that header, even if an API response supplies one.
+        return None
+
+
+class GitHub:
+    def __init__(self, repository: str, token: str):
+        if not REPOSITORY.fullmatch(repository) or not token:
+            raise WorkflowError("A valid repository and GitHub Actions token are required.")
+        self.repository, self.token = repository, token
+        self.opener = build_opener(ProxyHandler({}), HTTPSHandler(), NoRedirect())
+
+    def request(self, method: str, path: str, body=None, *, missing=False):
+        if not path.startswith("/") or ".." in path or "\r" in path or "\n" in path:
+            raise WorkflowError("Invalid GitHub API path.")
+        data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+        request = Request("https://api.github.com/repos/" + self.repository + path, data=data, method=method,
+                          headers={"Authorization": "Bearer " + self.token,
+                                   "Accept": "application/vnd.github+json", "Content-Type": "application/json",
+                                   "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "Q-PET-upstream-maintenance"})
+        try:
+            with self.opener.open(request, timeout=45) as response:
+                payload = response.read(8 * 1024 * 1024 + 1)
+                if len(payload) > 8 * 1024 * 1024:
+                    raise WorkflowError("GitHub API response exceeded the maintenance limit.")
+                return json.loads(payload) if payload else None
+        except HTTPError as error:
+            if missing and error.code == 404:
+                return None
+            # Do not print request headers, tokens, or arbitrary response bodies.
+            raise WorkflowError(f"GitHub API returned HTTP {error.code} for {method} {path.split('?')[0]}.") from None
+        except OSError:
+            raise WorkflowError(f"GitHub API did not confirm {method} {path.split('?')[0]} because the connection failed.") from None
+
+
+def git(directory: Path, *arguments: str, env=None) -> str:
+    result = subprocess.run(["git", "-C", str(directory), *arguments], capture_output=True,
+                            text=True, encoding="utf-8", errors="replace", timeout=180,
+                            env=env, check=False)
+    if result.returncode:
+        raise WorkflowError("Git maintenance step failed: " + " ".join(arguments[:2]) +
+                            "; " + result.stderr[-1500:])
+    return result.stdout.strip()
+
+
+def policy_at(root: Path) -> dict:
+    policy = json.loads((root / "deploy/upstream-policy.json").read_text("utf-8-sig"))
+    if policy.get("schemaVersion") != 1 or not REPOSITORY.fullmatch(policy.get("repository", "")):
+        raise WorkflowError("Unsupported upstream policy.")
+    expected = os.environ.get("GITHUB_REPOSITORY")
+    if expected and policy["repository"] != expected:
+        raise WorkflowError("Set upstream-policy.json repository to this fork before enabling its maintenance.")
+    return policy
+
+
+def output(**values) -> None:
+    path = os.environ.get("GITHUB_OUTPUT")
+    if not path:
+        print(json.dumps(values, ensure_ascii=False))
+        return
+    with open(path, "a", encoding="utf-8", newline="\n") as stream:
+        for name, value in values.items():
+            text = str(value).lower() if isinstance(value, bool) else str(value)
+            if not re.fullmatch(r"[a-z_]+", name) or "\n" in text or "\r" in text:
+                raise WorkflowError("Unsafe workflow output.")
+            stream.write(name + "=" + text + "\n")
+
+
+def allowed_source_change(name: str) -> bool:
+    if "\\" in name or ".." in name.split("/") or name.startswith("/"):
+        return False
+    if any(name.startswith("vendor/" + directory + "/") for directory in COMPONENT_DIRECTORIES):
+        return not any(part in {".git", ".runtime", "node_modules", ".venv"} for part in name.split("/"))
+    return name in {"deploy/components.lock.json", "third_party/UPSTREAMS.md",
+                    "third_party/upstream-status.json", "third_party/upstream-snapshots.json",
+                    "third_party/licenses/MaiBot-OneBot-manifest.json", "SHA256SUMS.txt"}
+
+
+def load_report(path: Path) -> dict:
+    if path.stat().st_size > 1024 * 1024:
+        raise WorkflowError("Upstream report is too large.")
+    value = json.loads(path.read_text("utf-8"))
+    if value.get("schemaVersion") != 1 or not isinstance(value.get("lastAttempt"), dict):
+        raise WorkflowError("Upstream report format is invalid.")
+    return value
+
+
+def save_report(path: Path, report: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def restore_report(api: GitHub, policy: dict, path: Path) -> None:
+    branch = policy.get("statusBranch", "automation/upstream-status")
+    remote = api.request("GET", "/contents/" + policy["reportPath"] + "?ref=" + quote(branch, safe=""), missing=True)
+    if remote and remote.get("encoding") == "base64":
+        payload = base64.b64decode(remote["content"], validate=False)
+        if len(payload) <= 1024 * 1024:
+            value = json.loads(payload)
+            if value.get("schemaVersion") == 1:
+                save_report(path, value)
+
+
+def publish_report(api: GitHub, policy: dict, report: dict) -> None:
+    """An observations-only branch records checks even when no update exists."""
+    branch = policy.get("statusBranch", "automation/upstream-status")
+    if not re.fullmatch(r"automation/[a-z0-9-]+", branch):
+        raise WorkflowError("The report branch must use the reserved automation namespace.")
+    ref = api.request("GET", "/git/ref/heads/" + branch, missing=True)
+    payload = {"message": "Record Q-PET upstream maintenance result", "branch": branch,
+               "content": base64.b64encode((json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode()).decode()}
+    if ref is None:
+        parent = api.request("GET", "/git/ref/heads/" + policy["defaultBranch"])["object"]["sha"]
+        api.request("POST", "/git/refs", {"ref": "refs/heads/" + branch, "sha": parent})
+    current = api.request("GET", "/contents/" + policy["reportPath"] + "?ref=" + quote(branch, safe=""), missing=True)
+    if current:
+        payload["sha"] = current["sha"]
+    api.request("PUT", "/contents/" + policy["reportPath"], payload)
+
+
+def update_stage_report(api: GitHub, policy: dict, number: int, head: str, **changes) -> None:
+    branch = policy.get("statusBranch", "automation/upstream-status")
+    remote = api.request("GET", "/contents/" + policy["reportPath"] + "?ref=" + quote(branch, safe=""), missing=True)
+    if not remote or remote.get("encoding") != "base64":
+        return
+    report = json.loads(base64.b64decode(remote["content"]))
+    stage = report.get("stage", {})
+    if stage.get("prNumber") != number or stage.get("candidateCommit") != head:
+        return
+    stage.update(changes)
+    stage["completedAt"] = dt.datetime.now(dt.timezone.utc).isoformat()
+    publish_report(api, policy, report)
+
+
+def summary(report: dict, extra: str = "") -> None:
+    target = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not target:
+        return
+    attempt = report.get("lastAttempt", {})
+    lines = ["## Q-PET upstream maintenance", "", "Last attempt: **" + str(attempt.get("status", "unknown")) + "**", ""]
+    if attempt.get("error"):
+        lines += [str(attempt["error"])[:2000].replace("<", "&lt;"), ""]
+    lines += ["| Component | Current | Candidate | Result |", "| --- | --- | --- | --- |"]
+    for item in report.get("lastSuccess", {}).get("components", []):
+        values = [str(item.get(name, "—")).replace("|", "\\|").replace("\n", " ")
+                  for name in ("id", "currentVersion", "candidateVersion", "status")]
+        lines.append("| " + " | ".join(values) + " |")
+    lines += ["", extra]
+    with open(target, "a", encoding="utf-8") as stream:
+        stream.write("\n".join(lines) + "\n")
+
+
+def prepare(root: Path, report_path: Path, worktree: Path, mode: str) -> int:
+    policy = policy_at(root)
+    base = git(root, "rev-parse", "HEAD")
+    if not SHA.fullmatch(base):
+        raise WorkflowError("Invalid base commit.")
+    output(base_sha=base, ready=False, policy_auto_merge=bool(policy.get("autoMerge")))
+    if not policy.get("enabled"):
+        save_report(report_path, {"schemaVersion": 1, "lastAttempt": {
+            "at": dt.datetime.now(dt.timezone.utc).isoformat(), "status": "disabled"}})
+        return 0
+    token = os.environ.get("GH_TOKEN")
+    if token:
+        restore_report(GitHub(policy["repository"], token), policy, report_path)
+    command = [sys.executable, str(root / "tools/upstream/manage.py"), "check", "--repo", str(root), "--report", str(report_path)]
+    result = subprocess.run(command, check=False)
+    if result.returncode:
+        report = load_report(report_path) if report_path.is_file() else {"schemaVersion": 1}
+        if report.get("lastAttempt", {}).get("status") not in {"failed", "blocked"}:
+            report["lastAttempt"] = {"at": dt.datetime.now(dt.timezone.utc).isoformat(), "status": "failed",
+                                     "error": "The upstream checker stopped before completing a fresh result."}
+        report.pop("stage", None)
+        save_report(report_path, report)
+        return result.returncode
+    report = load_report(report_path)
+    available = [item for item in report.get("lastSuccess", {}).get("components", []) if item.get("status") == "available"]
+    if mode == "check" or not available:
+        summary(report, "Read-only check; no source update was installed or merged.")
+        return 0
+    branch = "automation/upstream-" + base[:12] + "-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d%H%M%S")
+    result = subprocess.run([sys.executable, str(root / "tools/upstream/manage.py"), "apply", "--repo", str(root),
+                             "--report", str(report_path), "--worktree", str(worktree), "--branch", branch], check=False)
+    if result.returncode:
+        return result.returncode
+    report = load_report(report_path)
+    if report.get("stage", {}).get("status") == "ready":
+        output(ready=True, branch=branch)
+    return 0
+
+
+def publish(root: Path, report_path: Path, worktree: Path) -> None:
+    policy = policy_at(root)
+    api = GitHub(policy["repository"], os.environ.get("GH_TOKEN", ""))
+    report = load_report(report_path)
+    stage = report.get("stage", {})
+    if stage.get("status") != "ready" or report["lastAttempt"].get("status") not in {"ok", "success"}:
+        publish_report(api, policy, report)
+        summary(report, "No candidate PR was published. Existing source remains unchanged.")
+        output(candidate_sha="", pr_number="")
+        return
+    base, branch = stage.get("baseCommit", ""), stage.get("branch", "")
+    if not SHA.fullmatch(base) or not re.fullmatch(r"automation/upstream-[a-z0-9-]+", branch):
+        raise WorkflowError("Candidate provenance is invalid.")
+    if git(worktree, "rev-parse", "HEAD") != base or git(worktree, "branch", "--show-current") != branch:
+        raise WorkflowError("The prepared worktree no longer matches its report.")
+    if api.request("GET", "/git/ref/heads/" + policy["defaultBranch"])["object"]["sha"] != base:
+        raise WorkflowError("The default branch changed during preparation; rerun the update from its new head.")
+    # NUL-delimited output preserves Chinese paths without Git C-quoting.
+    # Inspect the index independently: a restored worktree can hide an already
+    # staged change from a HEAD-to-worktree diff.
+    changed = [name for name in git(worktree, "diff", "--name-only", "-z", "HEAD", "--").split("\0") if name]
+    changed += [name for name in git(worktree, "diff", "--cached", "--name-only", "-z", "--").split("\0") if name]
+    changed += [name for name in git(worktree, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if name]
+    if not changed or any(not allowed_source_change(name) for name in changed):
+        raise WorkflowError("The candidate includes files outside vendored sources and provenance records.")
+    git(worktree, "add", "--all", "--", *sorted(set(changed)))
+    subprocess.run([sys.executable, str(worktree / "tools/file-checksums.py"), "--write"], cwd=worktree, check=True)
+    git(worktree, "add", "--", "SHA256SUMS.txt")
+    # Preserve verified upstream bytes, including upstream whitespace style.
+    # Apply our formatting gate to the integration metadata we generate.
+    git(worktree, "diff", "--cached", "--check", "--", "deploy/components.lock.json",
+        "third_party/UPSTREAMS.md", "third_party/upstream-status.json", "third_party/upstream-snapshots.json",
+        "third_party/licenses/MaiBot-OneBot-manifest.json", "SHA256SUMS.txt")
+    git(worktree, "-c", "user.name=Q-PET upstream maintenance", "-c",
+        "user.email=41898282+github-actions[bot]@users.noreply.github.com", "commit", "-m", "Update pinned upstream sources with Q-PET integration patches")
+    candidate, tree = git(worktree, "rev-parse", "HEAD"), git(worktree, "rev-parse", "HEAD^{tree}")
+    environment = os.environ.copy()
+    auth = base64.b64encode(("x-access-token:" + api.token).encode()).decode()
+    environment.update({"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2",
+                        "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth,
+                        "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": ""})
+    git(worktree, "push", "https://github.com/" + policy["repository"] + ".git", "HEAD:refs/heads/" + branch, env=environment)
+    body = MARKER + "\n\n## Upstream source update\n\n"
+    body += "Pinned stable upstream sources were three-way merged with the current Q-PET vendor tree. Local integration changes are preserved; conflicts and contract/license changes stop the import.\n\n"
+    body += f"Base: `{base}`\nCandidate: `{candidate}`\n\n"
+    body += "The weekly workflow will validate this exact commit using the complete Windows/Linux, actual runtime and full source-install gates before merging. Runtime credentials and chat data are excluded.\n"
+    pr = api.request("POST", "/pulls", {"title": "Update compatible upstream sources", "head": branch,
+                                       "base": policy["defaultBranch"], "body": body})
+    report["stage"].update({"candidateCommit": candidate, "candidateTree": tree, "prNumber": pr["number"],
+                            "prUrl": pr["html_url"], "status": "testing"})
+    save_report(report_path, report)
+    publish_report(api, policy, report)
+    summary(report, "Candidate PR: " + pr["html_url"] + ". Installation has not changed.")
+    output(candidate_sha=candidate, candidate_tree=tree, base_sha=base, pr_number=pr["number"])
+
+
+def verify_candidate_identity(pr: dict, current_main: str, *, base: str, head: str, tree: str,
+                              actual_tree: str, repository: str, default_branch: str) -> None:
+    if not all(SHA.fullmatch(item) for item in (base, head, tree, actual_tree, current_main)):
+        raise WorkflowError("Invalid validation identity.")
+    if (pr.get("base", {}).get("ref") != default_branch or
+            pr.get("base", {}).get("repo", {}).get("full_name") != repository or
+            pr.get("head", {}).get("repo", {}).get("full_name") != repository or
+            not re.fullmatch(r"automation/upstream-[a-z0-9-]+", pr.get("head", {}).get("ref", ""))):
+        raise WorkflowError("The PR does not belong to the expected maintenance repository and branches.")
+    if current_main != base or pr.get("base", {}).get("sha") != base:
+        raise WorkflowError("The base branch changed after validation; the PR remains open for a fresh run.")
+    if pr.get("head", {}).get("sha") != head or actual_tree != tree:
+        raise WorkflowError("The PR content changed after validation.")
+    if pr.get("state") != "open" or pr.get("draft") or MARKER not in (pr.get("body") or ""):
+        raise WorkflowError("This is not an open Q-PET maintenance candidate.")
+
+
+def eligible_for_merge(pr: dict, current_main: str, *, base: str, head: str, tree: str,
+                       actual_tree: str, validation: str, repository: str = "48ytw4q7zg-sudo/Q-PET",
+                       default_branch: str = "main") -> None:
+    if validation != "success":
+        raise WorkflowError("Full reusable validation did not succeed.")
+    verify_candidate_identity(pr, current_main, base=base, head=head, tree=tree, actual_tree=actual_tree,
+                              repository=repository, default_branch=default_branch)
+
+
+def finalize(root: Path, number: int, head: str, base: str, tree: str, validation: str, auto_merge: bool) -> None:
+    policy = policy_at(root)
+    api = GitHub(policy["repository"], os.environ.get("GH_TOKEN", ""))
+    pr = api.request("GET", f"/pulls/{number}")
+    main = api.request("GET", "/git/ref/heads/" + policy["defaultBranch"])["object"]["sha"]
+    actual_tree = api.request("GET", "/git/commits/" + head)["tree"]["sha"]
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    if not re.fullmatch(r"[0-9]+", run_id) or validation not in {"success", "failure", "cancelled", "skipped"}:
+        raise WorkflowError("The workflow run identity or validation result is invalid.")
+    # Identity is required before posting any success proof, even if the user
+    # chose review-only mode. A changed PR cannot borrow another commit's CI.
+    try:
+        verify_candidate_identity(pr, main, base=base, head=head, tree=tree, actual_tree=actual_tree,
+                                  repository=policy["repository"], default_branch=policy["defaultBranch"])
+    except WorkflowError as error:
+        update_stage_report(api, policy, number, head, status="identity_changed", validation=validation, error=str(error))
+        raise
+    run_url = "https://github.com/" + policy["repository"] + "/actions/runs/" + run_id
+    note = "\n\n## Full integration validation\n\nResult: **" + validation + "**. " + run_url + "\n"
+    api.request("PATCH", f"/pulls/{number}", {"body": (pr.get("body") or "") + note})
+    status = {"state": "success" if validation == "success" else "failure",
+              "context": "qpet/upstream-integration", "target_url": run_url,
+              "description": "Full source-install and cooperative runtime validation: " + validation}
+    api.request("POST", "/statuses/" + head, status)
+    if not auto_merge or not policy.get("autoMerge"):
+        update_stage_report(api, policy, number, head,
+                            status="awaiting_review" if validation == "success" else "validation_failed", validation=validation)
+        print("Automatic merge is disabled; the candidate and its validation result remain available for review.")
+        return
+    try:
+        eligible_for_merge(pr, main, base=base, head=head, tree=tree, actual_tree=actual_tree, validation=validation,
+                           repository=policy["repository"], default_branch=policy["defaultBranch"])
+    except WorkflowError as error:
+        update_stage_report(api, policy, number, head, status="validation_failed", validation=validation, error=str(error))
+        raise
+    # Build an ordinary no-ff merge with the exact tested tree. A non-forced
+    # ref update is atomic in Git: if main advances outside these ancestors,
+    # GitHub rejects the update instead of silently merging untested changes.
+    # Repository protections still apply; no force or administrator fallback
+    # is attempted when the ref update is denied.
+    merged = api.request("POST", "/git/commits", {
+        "message": f"Merge pull request #{number} from {policy['repository'].split('/')[0]}/{pr['head']['ref']}\n\nUpdate verified upstream sources",
+        "tree": tree, "parents": [base, head]})
+    merged_sha = merged.get("sha", "")
+    if (not SHA.fullmatch(merged_sha) or merged.get("tree", {}).get("sha") != tree or
+            [parent.get("sha") for parent in merged.get("parents", [])] != [base, head]):
+        raise WorkflowError("The proposed merge does not contain the exact validated tree and parents.")
+    api.request("POST", "/statuses/" + merged_sha, status)
+    try:
+        result = api.request("PATCH", "/git/refs/heads/" + policy["defaultBranch"],
+                             {"sha": merged_sha, "force": False})
+        if result.get("object", {}).get("sha") != merged_sha:
+            raise WorkflowError("GitHub did not confirm the exact merge ref update.")
+    except WorkflowError as error:
+        # A failed acknowledgement is not evidence that the write failed.
+        # Resolve the exact ref before reporting a block; never retry the write.
+        observed = api.request("GET", "/git/ref/heads/" + policy["defaultBranch"])["object"]["sha"]
+        if observed != merged_sha:
+            update_stage_report(api, policy, number, head, status="merge_blocked", validation=validation, error=str(error))
+            raise
+    # GitHub also closes PRs merged through an ordinary Git merge. Its PR
+    # index can lag the ref, so describe an unconfirmed PR separately while
+    # preserving the fact that the exact tested tree already reached main.
+    confirmed = False
+    for attempt in range(4):
+        if attempt:
+            time.sleep(1)
+        current_pr = api.request("GET", f"/pulls/{number}")
+        if current_pr.get("merged") and current_pr.get("merge_commit_sha") == merged_sha:
+            confirmed = True
+            break
+    update_stage_report(api, policy, number, head,
+                        status="merged" if confirmed else "main_updated_pending_pr", validation=validation,
+                        mergeCommit=merged_sha)
+    print(json.dumps({"mainUpdated": True, "merged": confirmed, "commit": merged_sha, "pr": number}))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("prepare", "publish", "finalize"))
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--worktree", type=Path)
+    parser.add_argument("--mode", choices=("check", "update"), default="check")
+    parser.add_argument("--pr", type=int)
+    parser.add_argument("--head", default="")
+    parser.add_argument("--base", default="")
+    parser.add_argument("--tree", default="")
+    parser.add_argument("--validation", default="failure")
+    parser.add_argument("--auto-merge", choices=("true", "false"), default="false")
+    args = parser.parse_args()
+    try:
+        if args.command in {"prepare", "publish"} and (args.report is None or args.worktree is None):
+            raise WorkflowError("The report and isolated worktree paths are required.")
+        if args.command == "prepare":
+            return prepare(args.repo.resolve(), args.report, args.worktree, args.mode)
+        if args.command == "publish":
+            publish(args.repo.resolve(), args.report, args.worktree)
+        else:
+            if not args.pr or args.pr < 1:
+                raise WorkflowError("A positive pull request number is required.")
+            finalize(args.repo.resolve(), args.pr, args.head, args.base, args.tree, args.validation, args.auto_merge == "true")
+        return 0
+    except (OSError, ValueError, WorkflowError, subprocess.SubprocessError) as error:
+        print("Maintenance stopped: " + str(error), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -121,6 +121,7 @@ class DelayedOutboxTests(unittest.IsolatedAsyncioTestCase):
         self.post_http = 200
         self.delivery_status = "sent"
         self.action_receipts = None
+        self.receipt_progress = {}
         self.key_id = "fixture-key"
         app = web.Application()
         app.router.add_post("/bridge/v1/astrbot/deliveries", self.post)
@@ -150,7 +151,7 @@ class DelayedOutboxTests(unittest.IsolatedAsyncioTestCase):
         self.posts.append(body)
         self.assertEqual(body["sessionId"], SESSION)
         self.receipts[body["deliveryId"]] = {"ok": True, "status": self.delivery_status,
-            "receipt": None, "receipts": self.action_receipts}
+            "receipt": None, "receipts": self.action_receipts, **self.receipt_progress}
         return web.json_response(self.receipts[body["deliveryId"]], status=self.post_http)
 
     async def get(self, request):
@@ -189,6 +190,7 @@ class DelayedOutboxTests(unittest.IsolatedAsyncioTestCase):
         segments = [{"type": "file", "data": {"file": "base64://cmVwb3J0", "name": "report.txt"}}]
         self.action_receipts = [{"action": "upload_private_file", "status": "sent",
             "fileId": "private-file-fixture", "messageId": None, "name": "report.txt"}]
+        self.receipt_progress = {"fileReceipts": self.action_receipts, "completedActions": 1, "totalActions": 1}
         await self.outbox.enqueue(SESSION, self.key_id, DELIVERY, segments)
         self.post_http = 503
         await self.outbox._attempt(self.outbox.entries[DELIVERY])
@@ -199,8 +201,36 @@ class DelayedOutboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored["status"], "sent")
         self.assertIsNone(restored["receipt"]["receipt"])
         self.assertEqual(restored["receipt"]["receipts"], self.action_receipts)
+        self.assertEqual(restored["receipt"]["fileReceipts"], self.action_receipts)
+        self.assertEqual(restored["receipt"]["completedActions"], 1)
+        self.assertEqual(restored["receipt"]["totalActions"], 1)
         self.assertEqual(len(self.posts), 1)
         self.assertEqual(self.posts[0]["segments"], segments)
+        self.assertNotIn("body", restored)
+        self.outbox = await self.open_box()
+        self.assertEqual(self.outbox.entries[DELIVERY]["receipt"]["receipts"], self.action_receipts)
+
+    async def test_partial_file_progress_remains_terminal_after_restart(self):
+        confirmed = {"action": "upload_private_file", "status": "sent", "fileId": "confirmed-part", "name": "report.txt"}
+        self.action_receipts = [confirmed, {"action": "send_private_msg", "status": "unknown"}]
+        self.receipt_progress = {"fileReceipts": [confirmed], "completedActions": 1, "totalActions": 3}
+        self.delivery_status = "uncertain"
+        await self.outbox.enqueue(SESSION, self.key_id, DELIVERY, [
+            {"type": "file", "data": {"file": "base64://cmVwb3J0", "name": "report.txt"}},
+            {"type": "text", "data": {"text": "caption"}},
+            {"type": "file", "data": {"file": "base64://bGF0ZXI=", "name": "later.txt"}},
+        ])
+        entry = self.outbox.entries[DELIVERY]
+        await self.outbox._attempt(entry)
+        self.assertEqual(entry["status"], "uncertain")
+        self.outbox = await self.open_box()
+        restored = self.outbox.entries[DELIVERY]
+        await self.outbox._attempt(restored)
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(restored["receipt"]["receipts"], self.action_receipts)
+        self.assertEqual(restored["receipt"]["fileReceipts"], [confirmed])
+        self.assertEqual(restored["receipt"]["completedActions"], 1)
+        self.assertEqual(restored["receipt"]["totalActions"], 3)
         self.assertNotIn("body", restored)
 
     async def test_uncertain_is_terminal_and_owner_rotation_cannot_redirect(self):

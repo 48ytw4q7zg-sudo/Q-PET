@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "enabled": true,
+  "channel": "stable",
+  "autoMerge": true,
+  "repository": "48ytw4q7zg-sudo/Q-PET",
+  "defaultBranch": "main",
+  "workflow": "suite.yml",
+  "statusBranch": "automation/upstream-status",
+  "schedule": {
+    "cron": "17 3 * * 1",
+    "timezone": "UTC"
+  },
+  "reportPath": "third_party/upstream-status.json",
+  "snapshotPath": "third_party/upstream-snapshots.json",
+  "guards": {
+    "rejectMajorChanges": true,
+    "rejectLicenseChanges": true,
+    "rejectBuildContractChanges": true
+  },
+  "components": {
+    "llbot": {
+      "directory": "vendor/llbot-core",
+      "repository": "LuckyLilliaDev/LuckyLilliaBot",
+      "strategy": "github-releases",
+      "allowedMajor": 9,
+      "excludedPaths": [],
+      "artifactStrategy": "github-asset",
+      "assetName": "LuckyLillia-Desktop-win-x64.zip"
+    },
+    "ntqq": {
+      "directory": "vendor/llbot-ntqq",
+      "repository": "LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol",
+      "strategy": "github-releases",
+      "allowedMajor": 1,
+      "excludedPaths": [
+        "native/production"
+      ],
+      "artifactStrategy": "npm",
+      "package": "@luckylillia-dev/plugin-nt-protocol",
+      "releaseFallback": {
+        "assetNameTemplate": "luckylillia-dev-plugin-nt-protocol-{version}.tgz",
+        "sourceManifestAsset": "github-source.json"
+      }
+    },
+    "onebot11": {
+      "directory": "vendor/llbot-onebot11",
+      "repository": "LuckyLilliaDev/lucky-lillia-plugin-onebot11",
+      "strategy": "npm-tags",
+      "allowedMajor": 1,
+      "excludedPaths": [],
+      "artifactStrategy": "npm",
+      "package": "@luckylillia-dev/plugin-onebot11"
+    },
+    "astrbot": {
+      "directory": "vendor/astrbot",
+      "repository": "AstrBotDevs/AstrBot",
+      "strategy": "github-releases",
+      "allowedMajor": 4,
+      "excludedPaths": [],
+      "artifactStrategy": "pypi",
+      "package": "astrbot",
+      "python": "3.12"
+    },
+    "maibot": {
+      "directory": "vendor/maibot",
+      "repository": "Mai-with-u/MaiBot",
+      "strategy": "github-releases",
+      "allowedMajor": 1,
+      "excludedPaths": [],
+      "artifactStrategy": "pypi",
+      "package": "maibot",
+      "python": "3.13"
+    },
+    "maiOneBot": {
+      "directory": "vendor/maibot-onebot",
+      "repository": "Mai-with-u/MaiBot-SnowLuma-Adapter",
+      "strategy": "github-releases",
+      "allowedMajor": 1,
+      "excludedPaths": [],
+      "artifactStrategy": "source-archive"
+    }
+  }
+}
