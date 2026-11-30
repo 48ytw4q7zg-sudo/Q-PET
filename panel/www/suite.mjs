@@ -286,8 +286,8 @@ export function initSuite() {
         <div id="suite-review-report"></div>
       </section>
       <section class="suite-maintenance-section" aria-labelledby="suite-update-title">
-        <h3 id="suite-update-title">本机源码与组件更新</h3>
-        <p class="suite-private-note">更新六个上游组件及配套控制源码，使用同一份个人数据目录；Q-PET 面板与桌宠程序本体仍由安装入口更新。先预览版本、风险与文件清单，确认后才构建、备份并切换组件。个人设置、登录会话、插件数据与历史会保留；冲突或验证失败停止切换，切换失败自动回退。构建需要时间和额外磁盘空间。</p>
+        <h3 id="suite-update-title">本机整套与组件更新</h3>
+        <p class="suite-private-note">可选择只更新组件，或连同 Q-PET 面板和桌宠一起更新。先预览版本、范围、风险与文件清单，确认后才构建、备份并切换。个人设置、登录会话、插件数据与历史会保留；冲突或验证失败停止切换，切换失败自动回退。构建需要时间和额外磁盘空间。</p>
         <label>更新来源<select id="suite-update-mode"><option value="stable">组件稳定 · Q-PET main 已通过完整 CI 的源码</option><option value="whole">整套稳定 · main 完整 CI 通过的 Q-PET 与全部组件</option><option value="whole-release">整套发布版 · 已发布并通过完整 CI 的安装包</option><option value="advanced">组件高级 · 拉取上游最新稳定版并在本机验证</option></select></label>
         <div class="suite-toolbar"><button type="button" data-suite-action="update-start">检查并预览更新</button><button type="button" data-suite-action="update-rollback">回退到保留版本</button><button type="button" data-suite-action="update-recover" hidden>恢复中断更新</button></div>
         <p id="suite-update-status" class="suite-status" role="status" aria-live="polite"></p>
@@ -299,7 +299,7 @@ export function initSuite() {
           <p id="suite-update-plan-validation" class="suite-upstream-links"></p>
           <details><summary id="suite-update-plan-file-count">源码文件变更</summary><ul id="suite-update-plan-files"></ul></details>
           <label id="suite-update-advanced-choice" class="suite-check" hidden><input id="suite-update-confirm-advanced" type="checkbox">再次确认：此高级候选尚未通过仓库整套 CI，将从上游源码构建；本机测试全部通过才切换。</label>
-          <button type="button" data-suite-action="update-apply">确认这份计划并更新组件</button>
+          <button type="button" data-suite-action="update-apply">确认这份计划并更新</button>
         </div>
       </section>
     </details>

@@ -279,6 +279,67 @@ internal sealed class LocalUpstreamUpdate
             (!requireWhole || Regex.IsMatch(code, @"^WHOLE_SUITE_PROTOCOL[ \t]*=[ \t]*1[ \t]*(?:#[^\r\n]*)?\r?$", RegexOptions.Multiline | RegexOptions.CultureInvariant));
     }
 
+    private bool MaintenanceRequiresWhole(string action, string activeRoot)
+    {
+        if (action is not ("recover" or "rollback")) return false;
+        try
+        {
+            if (!SamePath(ResolveActive(anchor), activeRoot)) throw new SuiteOperationException(InvalidInstallation);
+            var required = false;
+            void IncludeInstallation(string root)
+            {
+                if (!SamePath(root, anchor))
+                    ValidateGeneration(anchor, root, Path.GetFileName(Path.GetDirectoryName(root)) ?? "", home);
+                var installed = Read(Path.Combine(root, "state", "install.json"));
+                if (installed is null || !Schema(installed) || !SamePath(DirectoryPath(installed["root"]), root) ||
+                    !SamePath(DirectoryPath(installed["qpetHome"]), home))
+                    throw new SuiteOperationException(InvalidInstallation);
+                if (installed.ContainsKey("wholeSuiteProgram"))
+                {
+                    if (!JobIdPattern.IsMatch(Text(installed["wholeSuiteProgram"])))
+                        throw new SuiteOperationException(InvalidInstallation);
+                    required = true;
+                }
+            }
+            IncludeInstallation(activeRoot);
+            var pointer = Read(Path.Combine(StateDirectory, "local-upstream-active.json"));
+            if (pointer is not null)
+            {
+                if (!Schema(pointer) || !SamePath(DirectoryPath(pointer["anchorRoot"]), anchor) ||
+                    !SamePath(DirectoryPath(pointer["qpetHome"]), home) || !SamePath(DirectoryPath(pointer["activeRoot"]), activeRoot))
+                    throw new SuiteOperationException(InvalidInstallation);
+                IncludeInstallation(DirectoryPath(pointer["previousRoot"]));
+            }
+            // The first program switch can die before publishing an active
+            // pointer. Its durable journal is still authoritative for which
+            // recovery protocol is needed; a report mode alone is insufficient.
+            var journal = Read(Path.Combine(StateDirectory, "local-upstream-transaction.json"));
+            if (journal is not null)
+            {
+                if (!Schema(journal) || !JobIdPattern.IsMatch(Text(journal["jobId"])) ||
+                    !SamePath(DirectoryPath(journal["qpetHome"]), home) || Text(journal["phase"]) is not
+                        ("quiescing" or "copying" or "activating" or "published" or "verified" or "completed" or "recovered"))
+                    throw new SuiteOperationException(InvalidInstallation);
+                var oldRoot = DirectoryPath(journal["oldRoot"]);
+                var nextRoot = DirectoryPath(journal["nextRoot"]);
+                if (!SamePath(activeRoot, oldRoot) && !SamePath(activeRoot, nextRoot))
+                    throw new SuiteOperationException(InvalidInstallation);
+                IncludeInstallation(oldRoot);
+                IncludeInstallation(nextRoot);
+                if (journal["oldProgram"] is not null || journal["nextProgram"] is not null)
+                {
+                    foreach (var key in new[] { "oldProgram", "nextProgram" })
+                        if (Text(journal[key]) != "legacy" && !JobIdPattern.IsMatch(Text(journal[key])))
+                            throw new SuiteOperationException(InvalidInstallation);
+                    required = true;
+                }
+            }
+            return required;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException)
+        { throw new SuiteOperationException(InvalidInstallation); }
+    }
+
     private Job? ReadJob()
     {
         var value = Read(JobFile, 32 * 1024);
@@ -579,7 +640,8 @@ internal sealed class LocalUpstreamUpdate
                 throw new SuiteOperationException("当前没有经过确认的可回滚版本。");
             var installation = Binding();
             if (action == "update") mode = ValidateConfirmation(planId, planHash, confirmAdvanced, installation.ActiveRoot);
-            if (mode is "whole" or "whole-release") installation = Binding(requireWhole: true);
+            if (mode is "whole" or "whole-release" || MaintenanceRequiresWhole(action, installation.ActiveRoot))
+                installation = Binding(requireWhole: true);
             var lockPath = Path.Combine(StateDirectory, "local-upstream-update-panel.lock");
             NoLinks(lockPath);
             FileStream starter;
@@ -600,8 +662,9 @@ internal sealed class LocalUpstreamUpdate
                 if (action == "update")
                 {
                     mode = ValidateConfirmation(planId, planHash, confirmAdvanced, installation.ActiveRoot);
-                    if (mode is "whole" or "whole-release") installation = Binding(requireWhole: true);
                 }
+                if (mode is "whole" or "whole-release" || MaintenanceRequiresWhole(action, installation.ActiveRoot))
+                    installation = Binding(requireWhole: true);
                 var job = new Job(Guid.NewGuid().ToString("N"), action, anchor, home, at, at + JobLimit, Mode: mode, PlanId: planId, PlanHash: planHash);
                 Save(job);
                 // Once accepted, browser cancellation or panel shutdown must not

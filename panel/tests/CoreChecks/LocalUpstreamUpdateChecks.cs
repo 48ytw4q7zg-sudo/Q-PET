@@ -504,5 +504,102 @@ internal static class LocalUpstreamUpdateChecks
         File.Delete(Path.Combine(retainedTools, "upstream", "local_update.py"));
         check(compatible.Get() is { Available: false, ErrorCode: "updater_unsupported" },
             "when both historical and retained controllers are old, the UI requires installer repair instead of invoking an immediate legacy update");
+
+        (LocalUpstreamUpdate Controller, List<ProcessStartInfo> Starts, string Anchor, string Journal,
+            string SourceScript, string RetainedScript) MaintenanceFixture(string name, string action, string marker, bool retainedWhole)
+        {
+            var maintenanceAnchor = Path.Combine(root, "maintenance-" + name);
+            var maintenanceRepository = Path.Combine(maintenanceAnchor, "repository");
+            var currentGeneration = new string('d', 32);
+            var previousGeneration = new string('e', 32);
+            var nextGeneration = new string('f', 32);
+            var maintenanceActive = action == "recover" && marker == "journal" ? maintenanceAnchor :
+                Path.Combine(maintenanceAnchor, "updates", currentGeneration, "suite");
+            var maintenancePrevious = Path.Combine(maintenanceAnchor, "updates", previousGeneration, "suite");
+            var maintenanceNext = Path.Combine(maintenanceAnchor, "updates", nextGeneration, "suite");
+            foreach (var directory in new[] { maintenanceAnchor, maintenanceActive, maintenancePrevious, maintenanceNext }.Distinct())
+            {
+                var metadata = Installation(directory, directory == maintenanceAnchor ? null : maintenanceAnchor);
+                metadata["repository"] = maintenanceRepository;
+                if (marker == "active" && directory == maintenanceActive || marker == "previous" && directory == maintenancePrevious)
+                    metadata["wholeSuiteProgram"] = directory == maintenanceActive ? currentGeneration : previousGeneration;
+                Write(Path.Combine(directory, "state", "install.json"), metadata);
+                Owner(directory);
+                if (directory != maintenanceAnchor)
+                    Write(Path.Combine(directory, "state", "local-upstream-owner.json"), new()
+                    { ["schemaVersion"] = 1, ["anchorRoot"] = maintenanceAnchor, ["generation"] = Path.GetFileName(Path.GetDirectoryName(directory)) });
+            }
+            if (maintenanceActive != maintenanceAnchor)
+                Write(Path.Combine(maintenanceAnchor, "state", "local-upstream-active.json"), new()
+                {
+                    ["schemaVersion"] = 1, ["anchorRoot"] = maintenanceAnchor, ["activeRoot"] = maintenanceActive,
+                    ["previousRoot"] = maintenancePrevious, ["qpetHome"] = home, ["generation"] = currentGeneration,
+                    ["activatedAt"] = at.ToString("O"), ["sourceCommit"] = sha
+                });
+            var journal = Path.Combine(maintenanceAnchor, "state", "local-upstream-transaction.json");
+            Write(journal, new()
+            {
+                ["schemaVersion"] = 1, ["jobId"] = planId, ["phase"] = action == "recover" ? "quiescing" : "completed",
+                ["qpetHome"] = home, ["oldRoot"] = action == "recover" ? maintenanceActive : maintenancePrevious,
+                ["nextRoot"] = action == "recover" ? maintenanceNext : maintenanceActive,
+                ["oldProgram"] = marker == "journal" ? "legacy" : null,
+                ["nextProgram"] = marker == "journal" ? nextGeneration : null
+            });
+            var report = Report(new() { JobId = planId, Action = "update", StartedAt = at }, action == "recover" ? "failed" : "completed", "done");
+            report["errorCode"] = action == "recover" ? "rollback_failed" : "";
+            report["recoveryRequired"] = action == "recover";
+            report["rollbackAvailable"] = action == "rollback";
+            report["activated"] = true; report["healthVerified"] = true;
+            Write(Path.Combine(maintenanceAnchor, "state", "local-upstream-update.json"), report);
+            var sourceScript = Path.Combine(maintenanceRepository, "tools", "Update-QPetSuite.ps1");
+            var retainedScript = Path.Combine(maintenanceAnchor, "control", "tools", "Update-QPetSuite.ps1");
+            foreach (var script in new[] { sourceScript, retainedScript })
+            {
+                var tools = Path.GetDirectoryName(script)!;
+                Directory.CreateDirectory(Path.Combine(tools, "upstream"));
+                File.WriteAllText(script, "# Maintenance protocol fixture; never executed.");
+                File.WriteAllText(Path.Combine(tools, "upstream", "local_update.py"), "PLAN_PROTOCOL = 1\n" +
+                    (script == retainedScript && retainedWhole ? "WHOLE_SUITE_PROTOCOL = 1\n" : ""));
+            }
+            var maintenanceStarts = new List<ProcessStartInfo>();
+            var maintenance = new LocalUpstreamUpdate(maintenanceAnchor, home, start =>
+            {
+                maintenanceStarts.Add(start);
+                return Task.FromResult(new LocalUpstreamUpdate.WorkerIdentity(9201, at, start.FileName));
+            }, _ => LocalUpstreamUpdate.WorkerState.Gone, () => at, true);
+            return (maintenance, maintenanceStarts, maintenanceAnchor, journal, sourceScript, retainedScript);
+        }
+        foreach (var action in new[] { "recover", "rollback" })
+        {
+            foreach (var marker in new[] { "journal", "active", "previous", "component" })
+            foreach (var supportedWhole in marker == "component" ? new[] { false } : new[] { true, false })
+            {
+                var fixture = MaintenanceFixture(action + "-" + marker + "-" + supportedWhole, action, marker, supportedWhole);
+                var refused = false;
+                try
+                {
+                    if (action == "recover") await fixture.Controller.RecoverAsync(CancellationToken.None);
+                    else await fixture.Controller.RollbackAsync(CancellationToken.None);
+                }
+                catch (SuiteOperationException) { refused = true; }
+                var needsWhole = marker != "component";
+                check(needsWhole && !supportedWhole ? refused && fixture.Starts.Count == 0 :
+                    !refused && fixture.Starts.Count == 1 && fixture.Starts[0].ArgumentList.Contains(needsWhole ? fixture.RetainedScript : fixture.SourceScript),
+                    action + " uses the required controller capability for " + marker + " metadata; retained whole support=" + supportedWhole);
+            }
+        }
+        foreach (var malformed in new[] { "home", "generation", "program" })
+        {
+            var fixture = MaintenanceFixture("invalid-" + malformed, "recover", "journal", true);
+            var journal = JsonNode.Parse(File.ReadAllBytes(fixture.Journal))!.AsObject();
+            if (malformed == "home") journal["qpetHome"] = Path.Combine(root, "different-private-home");
+            else if (malformed == "generation") journal["nextRoot"] = Path.Combine(root, "unowned-generation");
+            else journal["oldProgram"] = true;
+            Write(fixture.Journal, journal);
+            var refused = false;
+            try { await fixture.Controller.RecoverAsync(CancellationToken.None); }
+            catch (SuiteOperationException) { refused = true; }
+            check(refused && fixture.Starts.Count == 0, "malformed " + malformed + " transaction evidence cannot select a recovery worker");
+        }
     }
 }

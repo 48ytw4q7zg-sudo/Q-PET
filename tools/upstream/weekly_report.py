@@ -560,7 +560,7 @@ def _history_text(text, week):
         body = text
     if "<" in body or ">" in body or "![" in body or "\0" in body:
         raise EvidenceError("Historical weekly Markdown contains unsafe active markup.")
-    for match in re.finditer(r"\]\(([^)]+)\)", body):
+    for match in re.finditer(r"\]\(", body):
         preceding = match.start() - 1
         while preceding >= 0 and body[preceding] == "\\":
             preceding -= 1
@@ -569,7 +569,10 @@ def _history_text(text, week):
         # Even runs leave an active bracket and still require an approved URL.
         if (match.start() - 1 - preceding) % 2:
             continue
-        if not _official_url(match.group(1)):
+        # Inspect every delimiter so a quoted outer destination cannot consume
+        # an active nested link before its own URL receives the allowlist check.
+        closing = body.find(")", match.end())
+        if closing >= 0 and not _official_url(body[match.end():closing]):
             raise EvidenceError("Historical weekly Markdown contains an unreviewed link.")
 
 

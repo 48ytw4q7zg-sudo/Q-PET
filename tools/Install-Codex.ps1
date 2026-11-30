@@ -73,7 +73,7 @@ if ($hadRegistration) {
 if (!(Test-Path -LiteralPath $dll)) {
     [IO.Directory]::CreateDirectory($builds) | Out-Null
     $staging = Join-Path $builds ('stage-'+[Guid]::NewGuid().ToString('N'))
-    & $dotnet publish (Join-Path $repo 'panel\QPet.Panel.csproj') -c Release --no-self-contained -p:UseAppHost=false -o $staging --nologo -v quiet
+    & $dotnet publish (Join-Path $repo 'panel\QPet.Panel.csproj') -c Release --no-self-contained -p:UseAppHost=false --disable-build-servers -p:UseSharedCompilation=false -o $staging --nologo -v quiet
     if ($LASTEXITCODE -ne 0) {throw 'Q-PET panel build failed.'}
     if (!(Test-Path -LiteralPath (Join-Path $staging 'model\q-pet.moc3'))) {throw 'Q-PET model missing from build.'}
     [IO.Directory]::Move($staging,$app)

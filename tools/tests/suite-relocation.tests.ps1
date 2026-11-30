@@ -24,6 +24,48 @@ function Assert-Relocation([bool]$Condition, [string]$Message) {
     if (!$Condition) { throw ('Relocation regression: ' + $Message) }
 }
 
+function Move-QPetRelocationDirectory {
+    param([Parameter(Mandatory = $true)][string]$Source,
+          [Parameter(Mandatory = $true)][string]$Destination)
+    $comparison = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        [StringComparison]::OrdinalIgnoreCase
+    } else { [StringComparison]::Ordinal }
+    $paths = @()
+    foreach ($value in @($Source, $Destination)) {
+        if ([string]::IsNullOrWhiteSpace($value) -or $value -match '[\x00\r\n]' -or ![IO.Path]::IsPathRooted($value)) {
+            throw 'Relocation requires absolute directory paths.'
+        }
+        $full = [IO.Path]::GetFullPath($value)
+        $root = [IO.Path]::GetPathRoot($full)
+        # Windows PowerShell's framework lacks IsPathFullyQualified. Requiring
+        # the resolved root prefix also rejects drive-relative and rooted-only paths.
+        if (!$value.Replace([IO.Path]::AltDirectorySeparatorChar, [IO.Path]::DirectorySeparatorChar).StartsWith($root, $comparison)) {
+            throw 'Relocation requires fully qualified directory paths.'
+        }
+        $paths += $full.TrimEnd('\', '/')
+    }
+    $sourcePath, $targetPath = $paths
+    $parent = [IO.Path]::GetDirectoryName($sourcePath)
+    if (!$parent -or ![string]::Equals($parent, [IO.Path]::GetDirectoryName($targetPath), $comparison) -or
+        !(Test-Path -LiteralPath $sourcePath -PathType Container) -or
+        (Get-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue)) {
+        throw 'Relocation requires a real source directory and an absent sibling destination.'
+    }
+    $cursor = $sourcePath
+    while ($cursor) {
+        $entry = Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
+        if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Relocation paths must not contain links or junctions.'
+        }
+        $next = [IO.Path]::GetDirectoryName($cursor)
+        if ($next -eq $cursor) { break }
+        $cursor = $next
+    }
+    # This is one same-parent rename. A sharing violation remains fatal;
+    # never copy children, change their attributes or merge a destination.
+    [IO.Directory]::Move($sourcePath, $targetPath)
+}
+
 function Private-Identity($Configuration) {
     # Compare in memory; never print credentials or fixture account fields.
     return [ordered]@{
@@ -64,7 +106,7 @@ try {
     # Set-Location only changes the PowerShell provider location. Windows also
     # holds the native process current directory open against rename/move.
     [Environment]::CurrentDirectory = $parent
-    Move-Item -LiteralPath $original -Destination $moved
+    Move-QPetRelocationDirectory -Source $original -Destination $moved
     $didMove = $true
     Set-Location -LiteralPath $moved
     Assert-Relocation (!(Test-Path -LiteralPath $original)) 'the old path must be absent throughout the test'
@@ -139,7 +181,7 @@ try {
         }
         Set-Location -LiteralPath $parent
         [Environment]::CurrentDirectory = $parent
-        Move-Item -LiteralPath $moved -Destination $original
+        Move-QPetRelocationDirectory -Source $moved -Destination $original
         Set-Location -LiteralPath $original
     }
     [Environment]::CurrentDirectory = $processDirectory

@@ -554,6 +554,7 @@ try {
         Assert-That (!($status.components | Where-Object id -eq 'astrbot').running) 'Stop must terminate the managed wrapper.'
     }
     & (Join-Path $PSScriptRoot 'local-update-runtime.tests.ps1')
+    & (Join-Path $PSScriptRoot 'relocation-boundary.tests.ps1')
     Write-Host 'Q-PET suite installer boundary tests passed.'
 } finally {
     if (Test-Path -LiteralPath $testRoot) { Remove-Item -LiteralPath $testRoot -Recurse -Force }
