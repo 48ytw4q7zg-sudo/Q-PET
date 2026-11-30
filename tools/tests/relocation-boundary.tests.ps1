@@ -25,6 +25,13 @@ function Assert-BlockedMove([string]$Source, [string]$Destination, [string]$Sent
     Assert-Boundary $denied 'The invalid rename was accepted.'
     Assert-Boundary ([IO.File]::Exists($Sentinel) -and [IO.File]::ReadAllText($Sentinel) -ceq 'preserve fixture bytes') 'Rejected relocation changed the source.'
 }
+function Remove-FixtureDirectoryLink([string]$Path, [string]$Sentinel) {
+    Assert-Boundary (([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0) 'Fixture cleanup requires the link itself.'
+    # Bypass the Windows PowerShell 5.1 provider's junction-removal path.
+    # Nonrecursive .NET deletion removes this link without walking its target.
+    [IO.Directory]::Delete($Path, $false)
+    Assert-Boundary ([IO.File]::Exists($Sentinel) -and [IO.File]::ReadAllText($Sentinel) -ceq 'preserve fixture bytes') 'Removing the fixture link changed its target.'
+}
 $root = Join-Path ([IO.Path]::GetTempPath()) ('qpet-relocation-boundary-' + [guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($root) | Out-Null
 $failures = [Collections.Generic.List[string]]::new()
@@ -85,14 +92,15 @@ try {
         $link = Join-Path $case 'linked-source'
         $kind = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'Junction' } else { 'SymbolicLink' }
         New-Item -ItemType $kind -Path $link -Target $source | Out-Null
-        Assert-BlockedMove $link $destination $sentinel
+        try { Assert-BlockedMove $link $destination $sentinel }
+        finally { Remove-FixtureDirectoryLink $link $sentinel }
     }
     Check-Rename 'a linked ancestor cannot redirect a sibling rename' {
         $link = Join-Path $root ('linked-parent-' + [guid]::NewGuid().ToString('N'))
         $kind = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'Junction' } else { 'SymbolicLink' }
         New-Item -ItemType $kind -Path $link -Target $case | Out-Null
         try { Assert-BlockedMove (Join-Path $link ([IO.Path]::GetFileName($source))) (Join-Path $link 'moved') $sentinel }
-        finally { Remove-Item -LiteralPath $link -Force }
+        finally { Remove-FixtureDirectoryLink $link $sentinel }
     }
     if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         Check-Rename 'a sharing violation preserves all original children without a recursive fallback' {
