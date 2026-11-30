@@ -261,7 +261,7 @@ class PublicationTests(unittest.TestCase):
     def test_unstaged_upstream_deletion_and_literal_path_are_published(self):
         (self.worktree / "vendor/llbot-core/index.js").unlink()
         name = "vendor/llbot-core/[entry].js"
-        (self.worktree / name).write_text("literal filename\n", encoding="utf-8")
+        (self.worktree / name).write_bytes(b"literal filename\n")
         self.publish()
         self.assertEqual(len(self.pushes), 1)
         content = subprocess.check_output(["git", "-C", str(self.worktree), "show", "HEAD:" + name])
