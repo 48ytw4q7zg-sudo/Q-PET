@@ -2,6 +2,7 @@
 import { createStage } from '/renderer.mjs';
 import { bindTaskCards } from '/task-cards.mjs';
 import { renderAttachments, fileSegments } from '/media-view.mjs';
+import { maintenanceBubble } from '/maintenance-notice.mjs';
 
 const $ = (id) => document.getElementById(id);
 const hostApi = () => window.qPetDesktop || {};
@@ -11,6 +12,7 @@ const state = {
   pinned: true,
   snapshot: null,
   lastBubbleId: null,
+  lastMaintenanceId: '',
   voice: 'idle', // idle | recording | processing | review | error
   voiceToken: 0,
   pollTimer: null,
@@ -170,6 +172,15 @@ async function pollMaintenance() {
     if (!response.ok) return;
     const review = await response.json();
     $('maintenanceNotice').hidden = review.unread !== true;
+    const notice = maintenanceBubble(review, state.lastMaintenanceId, !$('miniBubble').hidden);
+    if (notice) {
+      state.lastMaintenanceId = notice.id;
+      setLine('miniText', notice.text);
+      $('miniAttachments').replaceChildren();
+      $('miniBubble').hidden = false;
+      clearTimeout(state.dismissBubble);
+      state.dismissBubble = setTimeout(() => { $('miniBubble').hidden = true; }, 12000);
+    }
   } catch { /* Keep the last notice until a successful status refresh. */ }
 }
 $('maintenanceNotice').addEventListener('click', () => {

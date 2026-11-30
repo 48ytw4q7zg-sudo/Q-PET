@@ -102,7 +102,6 @@ internal sealed class CompanionSuite(string dataDirectory) : IDisposable
         {
             RequireInstalled();
             RequireNoUpdate();
-            if (!ReviewModelReady()) throw new SuiteOperationException("请先启用并保存有效的模型 API，再分析上游变更。");
             return Reviews().Start(manual: true, lifetimeToken);
         }
         finally { operation.Release(); }

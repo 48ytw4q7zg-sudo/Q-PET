@@ -373,6 +373,7 @@ internal static class Program
             ["hit-test.mjs"] = "text/javascript",
             ["provider-ui.mjs"] = "text/javascript",
             ["suite.mjs"] = "text/javascript", ["suite.css"] = "text/css", ["media-view.mjs"] = "text/javascript",
+            ["maintenance-notice.mjs"] = "text/javascript",
             ["assets/spritesheet.webp"] = "image/webp",
             ["assets/gestures.webp"] = "image/webp",
             ["vendor/pixi.min.js"] = "text/javascript",
