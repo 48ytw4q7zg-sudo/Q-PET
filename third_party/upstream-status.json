@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "lastAttempt": {
-    "at": "2026-11-30T17:43:04Z",
+    "at": "2026-11-30T17:52:50Z",
     "status": "ok"
   },
   "lastSuccess": {
-    "checkedAt": "2026-11-30T17:43:04Z",
+    "checkedAt": "2026-11-30T17:52:50Z",
     "baseCommit": "ef2f40c2019b8a1703d8ae8e21b9f042a6ef30b2",
     "components": [
       {
@@ -90,7 +90,7 @@
   "weekly": {
     "schemaVersion": 1,
     "week": "2026-W49",
-    "generatedAt": "2026-11-30T17:43:05.039528+00:00",
+    "generatedAt": "2026-11-30T17:52:51.189377+00:00",
     "baseCommit": "ef2f40c2019b8a1703d8ae8e21b9f042a6ef30b2",
     "modelAssisted": false,
     "potentialImpact": true,
