@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "repository": "48ytw4q7zg-sudo/Q-PET",
+  "baseMain": "1198a8dc1ab4092e06f3324ebcc3d69d6bb47ba0",
+  "purpose": "Read-only pre-integration inventory; not deletion approval",
+  "branches": [
+    {
+      "branch": "feat/weekly-upstream-archives",
+      "sha": "5e42a239924d1630599418c93f6d4da1755f74e6",
+      "ahead": 1,
+      "behind": 4,
+      "uniquePatchCommits": 1,
+      "lastCommit": "2026-11-30T23:43:47+08:00 feat: archive weekly source and documentation impact reports"
+    },
+    {
+      "branch": "feature/astrbot-authorized-events",
+      "sha": "f8b2f0a31032f7063493ea19d857a3b4ef4c89b3",
+      "ahead": 1,
+      "behind": 6,
+      "uniquePatchCommits": 1,
+      "lastCommit": "2026-11-30T23:27:21+08:00 feat: bridge authorized AstrBot native QQ plugin events"
+    },
+    {
+      "branch": "feature/whole-suite-upgrade",
+      "sha": "8612757374436d3b06eee129140cb494b4b5b668",
+      "ahead": 2,
+      "behind": 6,
+      "uniquePatchCommits": 1,
+      "lastCommit": "2026-11-30T23:26:38+08:00 Merge remote-tracking branch 'origin/main' into cooperate/whole-suite-merge-pr20"
+    },
+    {
+      "branch": "fix/audit-and-branch-retention",
+      "sha": "cc518eca9f33a216ab5f3133681769a701ab4ecd",
+      "ahead": 0,
+      "behind": 7,
+      "uniquePatchCommits": 0,
+      "lastCommit": "2026-11-30T22:58:19+08:00 fix: retain merged branches pending archive and explicit confirmation"
+    },
+    {
+      "branch": "fix/confirmed-branch-archives",
+      "sha": "57e399c0effea98d8da2aaf6d2942dc98d416987",
+      "ahead": 1,
+      "behind": 8,
+      "uniquePatchCommits": 1,
+      "lastCommit": "2026-11-30T23:02:13+08:00 fix: require archived exact-SHA confirmation before branch cleanup"
+    },
+    {
+      "branch": "fix/preserve-personal-settings",
+      "sha": "a207be7c572005af3f8f48ab9b5fef5de37de7f4",
+      "ahead": 0,
+      "behind": 5,
+      "uniquePatchCommits": 0,
+      "lastCommit": "2026-11-30T23:10:24+08:00 fix: retain personal JSON extensions through real application restarts"
+    },
+    {
+      "branch": "fix/preserve-suite-extensions",
+      "sha": "26ff120f6476b3abce10d762bc691b032f08a82b",
+      "ahead": 0,
+      "behind": 6,
+      "uniquePatchCommits": 0,
+      "lastCommit": "2026-11-30T23:04:29+08:00 fix: preserve saved configuration extensions across suite updates"
+    },
+    {
+      "branch": "fix/rule-only-upstream-reports",
+      "sha": "04176c69bc44ccf276a1a53a01f4e23372171023",
+      "ahead": 3,
+      "behind": 4,
+      "uniquePatchCommits": 2,
+      "lastCommit": "2026-11-30T23:46:26+08:00 merge: preserve complementary report and personal-settings safeguards"
+    },
+    {
+      "branch": "fix/rules-first-weekly-review",
+      "sha": "7133959566ecb9ffcb908e26ad23591b324864fd",
+      "ahead": 0,
+      "behind": 4,
+      "uniquePatchCommits": 0,
+      "lastCommit": "2026-11-30T23:18:31+08:00 fix: generate rules-first weekly reports without a model API key"
+    },
+    {
+      "branch": "fix/upstream-finalize-retains-candidate",
+      "sha": "d5f15e343229882463838f2c51688886d5c2c753",
+      "ahead": 1,
+      "behind": 8,
+      "uniquePatchCommits": 1,
+      "lastCommit": "2026-11-30T23:08:17+08:00 fix: keep upstream candidates until archived and explicitly confirmed"
+    },
+    {
+      "branch": "fix/weekly-maintenance-governance",
+      "sha": "0c021a40d5febe03d0dd738cd4d948bc3441f3db",
+      "ahead": 3,
+      "behind": 7,
+      "uniquePatchCommits": 2,
+      "lastCommit": "2026-11-30T23:33:43+08:00 fix: archive bounded weekly upstream evidence and notify exact reports"
+    },
+    {
+      "branch": "main",
+      "sha": "1198a8dc1ab4092e06f3324ebcc3d69d6bb47ba0",
+      "ahead": 0,
+      "behind": 0,
+      "uniquePatchCommits": 0,
+      "lastCommit": "2026-11-30T23:59:19+08:00 Merge pull request #18 from 48ytw4q7zg-sudo/fix/rules-first-weekly-review"
+    }
+  ]
+}

@@ -31,16 +31,24 @@ try {
     Assert-That ($plan.sourceMode -ceq 'Vendor') 'A fresh install must use local vendored source by default.'
     $candidatePlan = (& $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $planRoot -Plan -NoStart -SkipQPet -NoBind | Out-String) | ConvertFrom-Json
     Assert-That ($LASTEXITCODE -eq 0 -and !$candidatePlan.qpet -and !$candidatePlan.startAfterInstall) 'A staged candidate must disable Q-PET publication and process start.'
-    $savedErrorPreference = $ErrorActionPreference
-    try {
-        # Windows PowerShell turns native stderr into error records before the
-        # expected nonzero exit can be asserted. Limit that behavior to this call.
-        $ErrorActionPreference = 'Continue'
-        $noBindFailureText = (& $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $planRoot -Plan -NoBind 2>&1 | Out-String)
-        $noBindExitCode = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $savedErrorPreference }
-    Assert-That ($noBindExitCode -ne 0 -and $noBindFailureText.Contains('-NoBind requires -SkipQPet and -NoStart.') -and
-        !(Test-Path -LiteralPath $planRoot)) 'NoBind must reject any installer that can publish or start Q-PET.'
+    $stagedPlan = (& $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $planRoot -Plan -NoStart -StageQPet -NoBind | Out-String) | ConvertFrom-Json
+    Assert-That ($LASTEXITCODE -eq 0 -and $stagedPlan.qpet -and $stagedPlan.stageQPet -and !$stagedPlan.bindsQPet -and !$stagedPlan.startAfterInstall -and
+        !$stagedPlan.modifiesFiles -and !$stagedPlan.performsDownloads -and !(Test-Path -LiteralPath $planRoot)) 'Whole-suite staging must build Q-PET without binding, starting or changing the live home.'
+    $invalidModes = @(
+        @('-NoBind'), @('-NoBind', '-NoStart'), @('-NoBind', '-SkipQPet'),
+        @('-StageQPet'), @('-StageQPet', '-NoStart'), @('-StageQPet', '-NoBind'),
+        @('-StageQPet', '-NoBind', '-NoStart', '-SkipQPet'))
+    foreach ($invalidMode in $invalidModes) {
+        $savedErrorPreference = $ErrorActionPreference
+        try {
+            # Native stderr is expected, but every invalid mode must fail
+            # before creating an installation or touching personal data.
+            $ErrorActionPreference = 'Continue'
+            $rejection = (& $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $planRoot -Plan @invalidMode 2>&1 | Out-String)
+            $rejectedExitCode = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $savedErrorPreference }
+        Assert-That ($rejectedExitCode -ne 0 -and $rejection.Length -gt 0 -and !(Test-Path -LiteralPath $planRoot)) ('Unsafe staging arguments must fail without side effects: ' + ($invalidMode -join ' '))
+    }
     $buildPlan = (& $shell -NoProfile -File (Join-Path $repo 'tools/Build-QPetSources.ps1') -Root $planRoot -Plan | Out-String) | ConvertFrom-Json
     Assert-That (!$buildPlan.modifiesFiles -and !$buildPlan.performsDownloads -and !(Test-Path -LiteralPath $planRoot)) 'Build planning must not create files or download tools.'
 
@@ -77,7 +85,7 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
     $copySource = Join-Path $testRoot 'controller source'
     foreach ($relative in @('tools/Install-QPetSuite.ps1', 'tools/Start-QPetSuite.ps1', 'tools/Stop-QPetSuite.ps1',
         'tools/Get-QPetSuiteStatus.ps1', 'tools/Set-QPetSuiteStartup.ps1', 'tools/suite/configure.py', 'tools/Update-QPetSuite.ps1',
-        'tools/upstream/local_update.py', 'tools/upstream/local_runtime.ps1', 'tools/upstream/__pycache__/private.pyc',
+        'tools/upstream/local_update.py', 'tools/upstream/local_runtime.ps1', 'tools/upstream/__pycache__/private.pyc', 'tools/release_request.py',
         'deploy/components.lock.json', 'deploy/suite.example.json', 'deploy/upstream-policy.json',
         'third_party/upstream-status.json', 'deploy/local/secret.txt', 'deploy/suite.json',
         'tools/suite/__pycache__/private.pyc', 'integrations/bridge/plugin.py', 'integrations/bridge/__pycache__/private.pyc')) {

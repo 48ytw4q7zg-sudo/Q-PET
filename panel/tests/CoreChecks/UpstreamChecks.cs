@@ -61,9 +61,11 @@ internal static class UpstreamChecks
                 { repository = "https://github.com/" + item.Value, version = "1.1.0", sourceCommit = oldSha })
         }));
         var reportStage = "blocked";
+        JsonObject? weekly = null;
         object Report(string status) => new
         {
             schemaVersion = 1,
+            weekly,
             lastAttempt = new { at = "2026-11-30T03:17:00Z", status, error = "private-report-error-fixture" },
             lastSuccess = new { checkedAt = "2026-11-29T03:17:00Z", baseCommit = oldSha,
                 components = repositories.Keys.Select(id => new { id, currentVersion = "1.1.0", currentCommit = oldSha,
@@ -215,6 +217,65 @@ internal static class UpstreamChecks
             check(second.MainCheck is { Status: "completed", Conclusion: "success" } && second.LatestTestedCommit == mainSha,
                 "only the exact successful current main run becomes the current tested version");
 
+            foreach (var rulesVersion in new int?[] { null, 1, 2 })
+            {
+                weekly = WeeklyFixture("maibot-docs", "high", rulesVersion);
+                clock = clock.AddMinutes(16); phase = "weekly-report";
+                var weeklyState = await service.CheckAsync(CancellationToken.None);
+                var view = JsonSerializer.SerializeToNode(weeklyState, json)?["report"]?["weekly"];
+                check(weeklyState.LastAttemptStatus == "ok" && view?["potentialImpact"]?.GetValue<bool>() == true &&
+                    view?["rulesVersion"]?.GetValue<int>() == (rulesVersion ?? 1) && view?["sources"]?.AsArray().Count == 8 &&
+                    view?["url"]?.GetValue<string>() == "https://github.com/" + project + "/blob/" + reportSha + "/docs/upstream-reports/2026-W49.md" &&
+                    !JsonSerializer.Serialize(weeklyState, json).Contains("private-untrusted-weekly"),
+                    "immutable eight-source weekly metadata preserves supported assessment versions and excludes untrusted prose: " + rulesVersion);
+                var count = calls.Count;
+                var cachedWeekly = JsonSerializer.SerializeToNode(service.Get(), json)?["report"]?["weekly"];
+                check(cachedWeekly?.ToJsonString() == view?.ToJsonString() && calls.Count == count,
+                    "weekly version and immutable link survive the existing metadata cache without another request: " + rulesVersion);
+            }
+            var cacheFile = Path.Combine(stateDirectory, "upstream-check.json");
+            var validWeeklyCache = File.ReadAllText(cacheFile);
+            foreach (var field in new[] { "reportCommit", "modelAssisted", "schemaVersion", "rulesVersion", "week" })
+            {
+                var forged = JsonNode.Parse(validWeeklyCache)!;
+                forged["report"]!["weekly"]![field] = field switch
+                {
+                    "modelAssisted" => JsonValue.Create(true), "schemaVersion" => JsonValue.Create(2),
+                    "rulesVersion" => JsonValue.Create(3), "week" => JsonValue.Create("2026-W99"),
+                    _ => JsonValue.Create("https://untrusted.example.invalid/weekly"),
+                };
+                File.WriteAllText(cacheFile, forged.ToJsonString());
+                check(service.Get().Error.Contains("缓存") && !JsonSerializer.Serialize(service.Get(), json).Contains("untrusted.example.invalid"),
+                    "cached weekly provenance and assessment versions cannot be forged: " + field);
+            }
+            File.WriteAllText(cacheFile, validWeeklyCache);
+            foreach (var weeklyProblem in new[] { "week", "future", "repository", "head", "base", "head-newline", "base-newline", "duplicate", "aggregate", "model", "url", "rules-bool", "rules-new" })
+            {
+                weekly = WeeklyFixture("maibot-docs", "high");
+                switch (weeklyProblem)
+                {
+                    case "week": weekly["week"] = "2026-W99"; break;
+                    case "future": weekly["generatedAt"] = "2026-12-07T03:17:00Z"; weekly["week"] = "2026-W50"; break;
+                    case "repository": weekly["sources"]![7]!["repository"] = "attacker/docs"; break;
+                    case "head": weekly["sources"]![7]!["headCommit"] = "../main"; break;
+                    case "base": weekly["baseCommit"] = "main"; break;
+                    case "head-newline": weekly["sources"]![7]!["headCommit"] = mainSha + "\n"; break;
+                    case "base-newline": weekly["baseCommit"] = mainSha + "\n"; break;
+                    case "duplicate": weekly["sources"]![7]!["id"] = "llbot-docs"; break;
+                    case "aggregate": weekly["potentialImpact"] = false; break;
+                    case "model": weekly["modelAssisted"] = true; break;
+                    case "url": weekly["url"] = "https://untrusted.example.invalid/weekly"; break;
+                    case "rules-bool": weekly["rulesVersion"] = true; break;
+                    case "rules-new": weekly["rulesVersion"] = 3; break;
+                }
+                clock = clock.AddMinutes(16);
+                var rejected = await service.CheckAsync(CancellationToken.None);
+                check(rejected.LastAttemptStatus == "failed" && rejected.Stale &&
+                    !JsonSerializer.Serialize(rejected, json).Contains("untrusted.example.invalid"),
+                    "raw weekly metadata rejects unknown rules, forged sources, timestamps and immutable identities: " + weeklyProblem);
+            }
+            weekly = null;
+
             clock = clock.AddMinutes(16); phase = "legacy-report";
             var legacy = await service.CheckAsync(CancellationToken.None);
             check(legacy.LastAttemptStatus == "ok" && legacy.Report is { AttemptStatus: "failed", Source: "automation-status-branch", Commit: "" } &&
@@ -311,6 +372,36 @@ internal static class UpstreamChecks
             }
         }
         finally { await server.StopAsync(); }
+    }
+
+    internal static JsonObject WeeklyFixture(string affected = "", string risk = "low", int? rulesVersion = 2)
+    {
+        var sources = new[]
+        {
+            ("llbot", "LLBot", "LuckyLilliaDev/LuckyLilliaBot", "component"),
+            ("ntqq", "LLBot NTQQ", "LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol", "component"),
+            ("onebot11", "LLBot OneBot11", "LuckyLilliaDev/lucky-lillia-plugin-onebot11", "component"),
+            ("astrbot", "AstrBot", "AstrBotDevs/AstrBot", "component"),
+            ("maibot", "MaiBot", "Mai-with-u/MaiBot", "component"),
+            ("maiOneBot", "MaiBot OneBot adapter", "Mai-with-u/MaiBot-SnowLuma-Adapter", "component"),
+            ("llbot-docs", "LLBot 独立文档", "LuckyLilliaDev/LuckyLilliaDoc", "documentation"),
+            ("maibot-docs", "MaiBot 独立文档", "Mai-with-u/docs", "documentation"),
+        };
+        var value = JsonSerializer.SerializeToNode(new
+        {
+            schemaVersion = 1, week = "2026-W49", generatedAt = "2026-11-30T03:17:00Z", baseCommit = new string('a', 40),
+            modelAssisted = false, potentialImpact = affected.Length > 0, risk = affected.Length > 0 ? risk : "low", complete = true,
+            sources = sources.Select(item => new
+            {
+                id = item.Item1, name = item.Item2, repository = item.Item3, kind = item.Item4,
+                headCommit = new string('b', 40), potentialImpact = item.Item1 == affected,
+                risk = item.Item1 == affected ? risk : "low", uncertainty = Array.Empty<string>(),
+                summary = "private-untrusted-weekly-prose-fixture",
+                links = new[] { new { url = "https://untrusted.example.invalid/never-follow" } },
+            }).ToArray()
+        })!.AsObject();
+        if (rulesVersion.HasValue) value["rulesVersion"] = rulesVersion.Value;
+        return value;
     }
 
     private sealed class ForwardHandler(Uri target, ConcurrentQueue<(string Host, string Scheme, bool Credentials)> requests) : HttpMessageHandler

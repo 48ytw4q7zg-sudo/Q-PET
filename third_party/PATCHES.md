@@ -35,6 +35,11 @@
 - 媒体：只提交限量内联数据。公开媒体经逐次 DNS/重定向校验下载，本地媒体必须位于受管 attachments、webchat/imgs 或 temp 目录，禁止借助上游任意路径转换函数读取配置；停用语音输出时明确记录失败。文件能否最终送达由 Q-PET 所在渠道决定，不能把无发送回执的操作记成成功。
 - 验证：`integrations/tests/astrbot_runtime_checks.py` 使用实际 AstrBot Context、CronJobManager、CronMessageEvent、WebChatAdapter、FunctionTool 与 SQLite，验证 SSE 关闭后定时结果返回、活动 SSE 不重复回调、其他身份不受影响、被动订阅与受限媒体；`test_astrbot_services.py` 验证真实 HTTP 回执丢失、重启、相同 ID、未知与不确定结果。
 
+## AstrBot 原生 QQ 插件桥接的 Agent 隔离
+
+- 文件：`vendor/astrbot/astrbot/core/pipeline/process_stage/stage.py`。仅由本地受限桥接创建的原生事件声明 `qpet_native_plugins_only`；这些事件执行原生插件处理器，不进入第二条默认或插件触发的 Agent 流程。正常 WebChat / 单独 AstrBot 入口不受影响。
+- 验证：真实 pinned Python 运行时测试检查 AIOCQHTTP 筛选、事件类型、原生处理流水线和禁止跨会话/管理动作；Q-PET 借助独立测试端验证授权与发送回执。
+
 ## MaiBot 的标准 OpenAI 兼容语音模型
 
 - 文件：`vendor/maibot/src/llm_models/model_client/openai_client.py`。
@@ -61,3 +66,15 @@
 - 默认不使用 LLBot Desktop 启动器，使用受管 Node 运行本地核心；旧 Release 模式为单独兼容路径，不支持依赖本地宿主补丁的完整协作模式。
 
 新增桥接插件由 Q-PET 集成维护；其声明保留各自适用许可。后续修改上游业务代码时在本文件追加文件、原因及对应验证，不要把改动后的源码继续称为未修改上游。
+
+
+## Credential-free distribution defaults
+
+The maintenance audit removed a credential-like `defaultApiKey` from the MaiBot dashboard provider template. New configurations require the user's own locally saved key; existing personal configuration files are untouched. AstrBot's recorded KOOK webhook fixtures now use the explicit synthetic value `fixture-token-00`. No original credential was exercised or copied into a report.
+
+Regression: `python -m unittest discover -s tools/upstream/tests -p test_no_bundled_credentials.py`. These changes are local source patches retained by the existing snapshot/diff replay mechanism. Earlier public history is preserved; this cleanup does not claim to revoke any historical upstream credential.
+
+## AstrBot 原生 QQ 桥接的纯文本响应
+
+- 文件：`vendor/astrbot/astrbot/core/pipeline/result_decorate/stage.py`、`respond/stage.py`。仅对 `qpet_native_plugins_only` 事件保留内容安全、插件装饰 hooks 与文本前缀，跳过会产生媒体、转发、提及、引用的内置装饰，并将纯文本链一次发送。原生桥接的流式结果使用实际平台适配器的缓冲合并模式，避免实时分句先发送部分回复、再触发单次回执限制。普通 AstrBot 事件及全局用户配置不变；桥接的 2000 字上限、CQ 拒绝与单次回执约束继续生效。
+- 验证：`integrations/tests/astrbot_runtime_checks.py` 通过真实 `ResultDecorateStage` → `RespondStage` → 本机 HTTP bridge 验证默认长文本阈值、提及、引用、分段、前缀、长度边界、多 Plain 合并、流式缓冲、文字转图片绕过、hooks 与内容安全；媒体装饰 hook 仍执行但被发送边界拒绝，普通原生事件继续按保存偏好装饰，全局配置与偏好文件未被改写。

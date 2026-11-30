@@ -109,12 +109,13 @@ internal sealed class SocialEngine : IAsyncDisposable
         config=Load("settings.json",new SocialSettings{ModelEnabled=catalog.Available,ModelId=catalog.DefaultModel});
         Validate(config,catalog,loading:true);
         delivery=Load("delivery.json",new Delivery(new(),null,null,new()));
-        var suite=new CompanionSuite(directory);
+        var suite=new CompanionSuite(directory,AppPaths.Home);
         suiteConfigFile=()=>Path.Combine(suite.Root,"config","suite.json");
         Cooperation=new(Path.Combine(root,"cooperation"),()=>CooperationOptions.Load(suiteConfigFile()),
-            SendCooperationAsync,CooperationState,RequestCooperationAction);
+            SendCooperationAsync,CooperationState,RequestCooperationAction,guardedSend:SendCooperationAsync);
         qq=new(()=>config,ReceiveQqAsync,WasSelf,RememberSent,CommitRound,qqCredential.Read,
-            confirmed:RememberConfirmed,scopedWasSelf:WasScopedSelf);
+            confirmed:RememberConfirmed,scopedWasSelf:WasScopedSelf,
+            nativeEvent:(raw,cfg,ct,live)=>Cooperation.NativeEvents.Offer(raw,cfg,ct,isConnectionReady:live));
         RefreshSuite();
     }
 
@@ -288,9 +289,11 @@ internal sealed class SocialEngine : IAsyncDisposable
         return true;
     }
     internal PetAction? Action(){lock(meta)return requestedAction;}
-    private async Task<OutboxResult> SendCooperationAsync(CooperationScope scope,JsonArray segments,CancellationToken ct)
+    private Task<OutboxResult> SendCooperationAsync(CooperationScope scope,JsonArray segments,CancellationToken ct)
+        =>SendCooperationAsync(scope,segments,ct,()=>true);
+    private async Task<OutboxResult> SendCooperationAsync(CooperationScope scope,JsonArray segments,CancellationToken ct,Func<bool> stillAuthorized)
     {
-        if(!CooperationOptions.Load(suiteConfigFile()).Allows(scope))return new("failed",Error:"此会话已撤销授权。");
+        if(!stillAuthorized()||!CooperationOptions.Load(suiteConfigFile()).Allows(scope))return new("failed",Error:"此会话已撤销授权。");
         if(scope.Kind=="desktop"){
             var text=string.Concat(segments.Select(s=>s?["type"]?.GetValue<string>()=="text"?s?["data"]?["text"]?.ToString():
                 s?["type"]?.GetValue<string>() switch{"image"=>"[图片]","record"=>"[语音]","video"=>"[视频]","file"=>"[文件]",_=>""}));
@@ -305,7 +308,7 @@ internal sealed class SocialEngine : IAsyncDisposable
         var hasRecord=segments.Any(s=>s?["type"]?.ToString()=="record");
         var result=await qq.SendSegmentsAsync(SocialScope(scope),segments,scope.BotQq,ct,scope.Id,()=>{
             var current=CooperationOptions.Load(suiteConfigFile());
-            return current.Allows(scope)&&(!hasRecord||current.TtsEnabled);
+            return stillAuthorized()&&current.Allows(scope)&&(!hasRecord||current.TtsEnabled);
         });
         if(result.Sent&&(result.MessageId??result.Receipts?.LastOrDefault(r=>r.FileId is not null)?.FileId) is {Length:>0} sentId){
             var text=string.Concat(segments.Select(s=>s?["type"]?.GetValue<string>()=="text"?s?["data"]?["text"]?.ToString():"["+s?["type"]?.GetValue<string>()+"]"));

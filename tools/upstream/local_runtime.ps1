@@ -16,10 +16,10 @@ $env:Q_PET_HOME = $QPetHome
 $env:Q_PET_SUITE_ROOT = $AnchorRoot
 $desktopPath = Join-Path $QPetHome 'desktop'
 $electron = Join-Path $desktopPath 'node_modules/electron/dist/electron.exe'
-$desktopState = Read-QPetSuiteJson (Join-Path $QPetHome 'desktop-status.json')
 $runtime = Read-QPetSuiteJson (Join-Path $desktopPath 'runtime.json')
 
 function Get-UpdateDesktop {
+    $desktopState = Read-QPetSuiteJson (Join-Path $QPetHome 'desktop-status.json')
     if (!$desktopState -or !(Get-QPetSuiteProperty $desktopState 'pid')) { return $null }
     $candidate = Get-Process -Id ([int]$desktopState.pid) -ErrorAction SilentlyContinue
     if (!$candidate) { return $null }
@@ -116,6 +116,28 @@ switch ($Action) {
         if ($uri.Scheme -ne 'http' -or $uri.Host -ne '127.0.0.1' -or $uri.PathAndQuery -ne '/') { throw 'Invalid local panel address.' }
         $status = Invoke-RestMethod -Uri ($url.TrimEnd('/') + '/api/suite') -Headers @{'X-Q-Pet'='panel'} -TimeoutSec 15
         if (!$status.installed -or $status.root -ine $Root) { throw 'The panel did not bind the activated runtime.' }
-        if ($Desktop) { Open-QPetSuiteDesktop }
+        if ($Desktop) {
+            $requestedAt = [DateTime]::UtcNow
+            # A failed graceful stop can leave the healthy old desktop alive.
+            # Recovery may reuse that exact owned process; a newly started one
+            # must publish a renderer stamp for this restart attempt.
+            $retainedDesktop = Get-UpdateDesktop
+            Open-QPetSuiteDesktop
+            $deadline = [DateTime]::UtcNow.AddSeconds(40)
+            do {
+                try {
+                    $readyDesktop = Get-UpdateDesktop
+                    $readyStamp = Read-QPetSuiteJson (Join-Path $QPetHome 'desktop-status.json')
+                    $renderer = Get-QPetSuiteProperty $readyStamp 'renderer'
+                    $stampBoundary = if ($retainedDesktop -and $readyDesktop -and $retainedDesktop.Id -eq $readyDesktop.Id) {
+                        $retainedDesktop.StartTime.ToUniversalTime().AddSeconds(-1)
+                    } else { $requestedAt.AddSeconds(-1) }
+                    if ($readyDesktop -and $readyStamp -and @('sprite','live2d','loading') -contains $renderer -and
+                        [int]$readyStamp.pid -eq $readyDesktop.Id -and [DateTime]::Parse($readyStamp.at).ToUniversalTime() -ge $stampBoundary) { break }
+                } catch { $readyDesktop = $null }
+                if ([DateTime]::UtcNow -ge $deadline) { throw 'The activated Q-PET desktop did not report a fresh renderer startup.' }
+                Start-Sleep -Milliseconds 250
+            } while ($true)
+        }
     }
 }

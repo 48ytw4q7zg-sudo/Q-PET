@@ -152,7 +152,7 @@ internal static class Program
         var models = new ModelLibrary(DataDirectory, AppDirectory); models.Refresh();
         var sessions = Environment.GetEnvironmentVariable("Q_PET_SESSIONS_DIR") ?? Path.Combine(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"), "sessions");
         await using var service = new PanelService(DataDirectory, sessions, models);
-        using var suite = new CompanionSuite(DataDirectory);
+        using var suite = new CompanionSuite(DataDirectory, AppPaths.Home);
         CooperationHost? bridgeHost=null;
         string? bridgeError=null;
         var bridgeRetry=DateTimeOffset.MinValue;
@@ -234,15 +234,50 @@ internal static class Program
             return Results.Json(suite.AcknowledgeReview(reportId), Json);
         });
         app.MapGet("/api/suite/upstreams/update", () => Results.Json(suite.UpdateState(), Json));
+        app.MapPost("/api/suite/upstreams/update/preview", async (HttpRequest request, CancellationToken ct) =>
+        {
+            using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+            var value = body.RootElement;
+            if (value.ValueKind != JsonValueKind.Object) throw new ArgumentException("请选择稳定或高级更新模式。");
+            var fields = value.EnumerateObject().ToArray();
+            var mode = "stable";
+            var wholeSuite = false;
+            if (fields.Length > 2 || fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() != fields.Length)
+                throw new ArgumentException("预览只接受更新模式和范围。");
+            foreach (var field in fields)
+            {
+                if (field.Value.ValueKind != JsonValueKind.String)
+                    throw new ArgumentException("预览模式和范围必须是固定选项。");
+                if (field.Name == "mode" && field.Value.GetString() is "stable" or "advanced") mode = field.Value.GetString()!;
+                else if (field.Name == "scope" && field.Value.GetString() is "whole-suite" or "upstream-components-and-controller")
+                    wholeSuite = field.Value.GetString() == "whole-suite";
+                else
+                    throw new ArgumentException("预览仅接受稳定或高级更新模式，不接受自定义路径、仓库或命令。");
+            }
+            return Results.Json(await suite.PreviewUpdateAsync(mode, ct, wholeSuite), Json);
+        });
         app.MapPost("/api/suite/upstreams/update", async (HttpRequest request, CancellationToken ct) =>
         {
-            await RequireEmptyMaintenanceRequest(request, ct);
-            return Results.Json(await suite.StartUpdateAsync(false, ct), Json);
+            using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+            var value = body.RootElement;
+            if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 3 ||
+                !value.TryGetProperty("planId", out var id) || id.ValueKind != JsonValueKind.String || id.GetString() is not { Length: 32 } planId ||
+                !value.TryGetProperty("planHash", out var hash) || hash.ValueKind != JsonValueKind.String || hash.GetString() is not { Length: 64 } planHash ||
+                !value.TryGetProperty("confirmAdvanced", out var advanced) || advanced.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new ArgumentException("请先查看预览，再确认相同的计划编号、校验值和高级模式选择。");
+            return Results.Json(await suite.ConfirmUpdateAsync(planId, planHash, advanced.GetBoolean(), ct), Json);
         });
+        app.MapPost("/api/suite/upstreams/whole-suite", () =>
+            Results.BadRequest(new { error = "请先在更新页选择整套升级并预览，再确认相同计划；旧版直接升级入口已停用。" }));
         app.MapPost("/api/suite/upstreams/rollback", async (HttpRequest request, CancellationToken ct) =>
         {
             await RequireEmptyMaintenanceRequest(request, ct);
-            return Results.Json(await suite.StartUpdateAsync(true, ct), Json);
+            return Results.Json(await suite.RollbackUpdateAsync(ct), Json);
+        });
+        app.MapPost("/api/suite/upstreams/recover", async (HttpRequest request, CancellationToken ct) =>
+        {
+            await RequireEmptyMaintenanceRequest(request, ct);
+            return Results.Json(await suite.RecoverUpdateAsync(ct), Json);
         });
         app.MapGet("/api/cooperation",()=>Results.Json(new{
             runtime=service.Social.Cooperation.Snapshot,tasks=service.Social.Cooperation.RecentTasks,

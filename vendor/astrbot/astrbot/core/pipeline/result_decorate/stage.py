@@ -205,6 +205,12 @@ class ResultDecorateStage(Stage):
                         comp.text = self.reply_prefix + comp.text
                         break
 
+            # The scoped Q-PET bridge accepts one plain-text reply. Keep
+            # content checks, plugin hooks and the text prefix above, but do
+            # not turn this result into media, forwards, mentions or quotes.
+            if getattr(event, "qpet_native_plugins_only", False) is True:
+                return
+
             # 分段回复
             if self.enable_segmented_reply and event.get_platform_name() not in [
                 "qq_official_webhook",

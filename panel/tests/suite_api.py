@@ -84,7 +84,13 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
             ("/api/suite/upstreams/review/settings", {"enabled": True}),
             ("/api/suite/upstreams/review/ack", {"reportId": "fixture-report"}),
             ("/api/suite/upstreams/update", {}),
+            ("/api/suite/upstreams/update/preview", {}),
+            ("/api/suite/upstreams/update/preview", {"mode": "advanced"}),
+            ("/api/suite/upstreams/update/preview", {"mode": "stable", "scope": "whole-suite"}),
+            ("/api/suite/upstreams/whole-suite", {}),
+            ("/api/suite/upstreams/update", {"planId": "a" * 32, "planHash": "b" * 64, "confirmAdvanced": False}),
             ("/api/suite/upstreams/rollback", {}),
+            ("/api/suite/upstreams/recover", {}),
         ]:
             assert request(route, data, {"Origin": "https://outside.invalid"})[0] == 403
             assert request(route, data, {"X-Q-Pet": ""})[0] == 403
@@ -92,9 +98,16 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
         for data in [{"command": "start", "component": 3}, {"command": "start", "component": "../llbot"},
                      {"command": "start; whoami", "component": "All"}, []]:
             assert request("/api/suite/action", data)[0] == 400
-        for endpoint in ("review/run", "update", "rollback"):
+        for endpoint in ("review/run", "update", "update/preview", "whole-suite", "rollback", "recover"):
             for body in ([], {"repository": "https://outside.invalid/source"}, {"script": "../other.ps1"}, {"force": True}):
                 assert request(f"/api/suite/upstreams/{endpoint}", body)[0] == 400
+        for body in ({"mode": "nightly"}, {"mode": True}, {"mode": "stable", "force": True},
+                     {"scope": "anything"}, {"scope": True}, {"scope": "whole-suite", "mode": "stable", "force": True}):
+            assert request("/api/suite/upstreams/update/preview", body)[0] == 400
+        for body in ({"planId": "a" * 32, "planHash": "b" * 64},
+                     {"planId": "a" * 32, "planHash": "b" * 64, "confirmAdvanced": "true"},
+                     {"planId": "a" * 32, "planHash": "b" * 64, "confirmAdvanced": True, "script": "other.ps1"}):
+            assert request("/api/suite/upstreams/update", body)[0] == 400
         for body in ({"enabled": "true"}, {"enabled": True, "interval": 0}, {}):
             assert request("/api/suite/upstreams/review/settings", body)[0] == 400
         assert config.read_bytes() == original

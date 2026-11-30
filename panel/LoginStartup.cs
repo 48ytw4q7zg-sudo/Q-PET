@@ -38,8 +38,7 @@ internal static class LoginStartup
             if(!OperatingSystem.IsWindows())return new(false,false,"开机自启动仅支持 Windows。");
             if(!DesktopLauncher.Installed)return new(false,false,"安装桌面分身后可启用开机自启动。");
             try{
-                if(Isolated is not {Length:>0} && new CompanionSuite(Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Q-PET")).Installed)
+                if(Isolated is not {Length:>0} && new CompanionSuite(AppPaths.Data,AppPaths.Home).Installed)
                     return new(false,false,"当前由「统一组件」管理整套登录启动，请到该页面启用或关闭。");
                 if(!Path.IsPathFullyQualified(Folder))return new(false,false,"无法找到当前用户的启动文件夹。");
                 if(!File.Exists(Link))return new(true,false,"Windows 登录时自动启动已关闭。");

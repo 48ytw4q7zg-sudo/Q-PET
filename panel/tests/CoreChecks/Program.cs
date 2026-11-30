@@ -19,6 +19,12 @@ void Check(bool passes, string note)
 
 try
 {
+    if (args is ["--switch-persistence-only"])
+    {
+        await SwitchPersistenceChecks.RunAsync(root, Check);
+        Console.WriteLine($"CC Switch persistence checks passed: {assertions} assertions.");
+        return;
+    }
     if (args is ["--settings-preservation-only"])
     {
         await SettingsPreservationChecks.RunAsync(root, Check);
@@ -31,17 +37,26 @@ try
         Console.WriteLine($"Upstream review checks passed: {assertions} assertions.");
         return;
     }
+    if (args is ["--suite-home-only"])
+    {
+        await SuiteHomeBindingChecks.RunAsync(root, Check);
+        Console.WriteLine($"Suite home/data binding checks passed: {assertions} assertions.");
+        return;
+    }
     await SettingsPreservationChecks.RunAsync(root, Check);
+    await SwitchPersistenceChecks.RunAsync(root, Check);
     ProviderChecks.Run(Check);
     QqCredentialChecks.Run(root,Check);
     await LocalModelChecks.RunAsync(root,Check);
     await SuiteChecks.RunAsync(root,Check);
+    await SuiteHomeBindingChecks.RunAsync(root,Check);
     await UpstreamChecks.RunAsync(root,Check);
     await UpstreamReviewChecks.RunAsync(root,Check);
     await LocalUpstreamUpdateChecks.RunAsync(root,Check);
     await QqBridgeChecks.RunAsync(Check);
     await QqFileChecks.RunAsync(root,Check);
     await CooperationChecks.RunAsync(root,Check);
+    await AstrBotNativeEventChecks.RunAsync(root,Check);
     await MediaChecks.RunAsync(root,Check);
     await CooperationMemoryChecks.RunAsync(root,Check);
     var now = DateTimeOffset.Now;

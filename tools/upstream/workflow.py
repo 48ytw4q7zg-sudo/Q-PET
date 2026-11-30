@@ -21,6 +21,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import weekly_report
+from upstream_lib import UpdateError
+
 SHA = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
 COMPONENT_DIRECTORIES = ("llbot-core", "llbot-ntqq", "llbot-onebot11", "astrbot", "maibot", "maibot-onebot")
@@ -28,6 +32,8 @@ MARKER = "<!-- qpet-upstream-maintenance:v1 -->"
 STATUS_REF = "refs/notes/qpet-upstream-status"
 STATUS_PATH = "third_party/upstream-status.json"
 LEGACY_STATUS_BRANCH = "automation/upstream-status"
+MAIN_VALIDATION_JOB = "Run independent checks for merged main"
+MAIN_VALIDATION_STEP = "Dispatch or locate the exact merged main suite run"
 
 
 class WorkflowError(RuntimeError):
@@ -259,6 +265,14 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if len(payload.encode("utf-8")) > 1024 * 1024 or report.get("schemaVersion") != 1 or not isinstance(report.get("lastAttempt"), dict):
         raise WorkflowError("Upstream report format or size is invalid.")
+    weekly = report.get("weekly")
+    if weekly is not None:
+        weekly_report.previous_observations(weekly)
+    # A follow-up status write can contain an older six-source report. Retain
+    # its exact data and archived Markdown until a fresh eight-source check;
+    # do not fabricate evidence that the old collector never observed.
+    markdown = weekly_report.render(weekly) if weekly is not None and "sources" in weekly else None
+    archive_path = weekly_report.report_path(weekly) if markdown is not None else None
     old = api.request("GET", "/git/ref/" + reference[5:], missing=True)
     parents = []
     if old is not None:
@@ -283,6 +297,10 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
                 or not isinstance(parent["tree"].get("sha"), str)
                 or not SHA.fullmatch(parent["tree"]["sha"])):
             raise WorkflowError("The previous upstream report has an invalid tree identity.")
+    # Traverse only the report directory and verify its actual blob bytes.
+    # Historical source/workflow trees are never copied into current main.
+    history = weekly_report.history_entries(api, parent["tree"]["sha"] if parents else None)
+    archives = {entry["path"]: entry for entry in history}
     main = report_main_sha(api)
     source = api.request("GET", "/git/commits/" + main)
     if (not isinstance(source, dict) or source.get("sha") != main
@@ -299,6 +317,12 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     # or write destination; the sole previous notes/legacy parent keeps history.
     tree_body = {"base_tree": base_tree,
                  "tree": [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]}
+    if markdown is not None:
+        archive_blob = api.request("POST", "/git/blobs", {"content": markdown, "encoding": "utf-8"})
+        if not isinstance(archive_blob, dict) or not SHA.fullmatch(archive_blob.get("sha", "")):
+            raise WorkflowError("GitHub did not confirm the weekly markdown blob.")
+        archives[archive_path] = {"path": archive_path, "mode": "100644", "type": "blob", "sha": archive_blob["sha"]}
+    tree_body["tree"].extend(archives[path] for path in sorted(archives))
     tree = api.request("POST", "/git/trees", tree_body)
     if not SHA.fullmatch(tree.get("sha", "")):
         raise WorkflowError("GitHub did not confirm the report tree.")
@@ -376,8 +400,14 @@ def prepare(root: Path, report_path: Path, worktree: Path, mode: str) -> int:
     token = os.environ.get("GH_TOKEN")
     if token:
         restore_report(GitHub(policy["repository"], token), policy, report_path)
+    previous = load_report(report_path).get("weekly") if report_path.is_file() else None
     command = [sys.executable, str(root / "tools/upstream/manage.py"), "check", "--repo", str(root), "--report", str(report_path)]
     result = subprocess.run(command, check=False)
+    report = load_report(report_path) if report_path.is_file() else {"schemaVersion": 1, "lastAttempt": {
+        "at": dt.datetime.now(dt.timezone.utc).isoformat(), "status": "failed"}}
+    lock = json.loads((root / "deploy/components.lock.json").read_text("utf-8-sig"))
+    report["weekly"] = weekly_report.collect(lock, weekly_report.PublicClient(token), previous=previous, base_commit=base)
+    save_report(report_path, report)
     if result.returncode:
         report = load_report(report_path) if report_path.is_file() else {"schemaVersion": 1}
         if report.get("lastAttempt", {}).get("status") not in {"failed", "blocked"}:
@@ -392,11 +422,16 @@ def prepare(root: Path, report_path: Path, worktree: Path, mode: str) -> int:
         summary(report, "Read-only check; no source update was installed or merged.")
         return 0
     branch = "automation/upstream-" + base[:12] + "-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d%H%M%S")
+    weekly = report["weekly"]
     result = subprocess.run([sys.executable, str(root / "tools/upstream/manage.py"), "apply", "--repo", str(root),
                              "--report", str(report_path), "--worktree", str(worktree), "--branch", branch], check=False)
+    # manage.apply deliberately rebuilds its source report. Keep this run's
+    # independently collected default-branch/docs evidence on success or block.
+    report = load_report(report_path)
+    report["weekly"] = weekly
+    save_report(report_path, report)
     if result.returncode:
         return result.returncode
-    report = load_report(report_path)
     if report.get("stage", {}).get("status") == "ready":
         output(ready=True, branch=branch)
     return 0
@@ -425,7 +460,9 @@ def record_publication_failure(api: GitHub, policy: dict, report_path: Path, rep
             ("the job summary", lambda: summary(report, extra)),
             ("the report notes reference", lambda: publish_report(api, policy, report))):
         try:
-            action()
+            recorded = action()
+            if destination == "the report notes reference":
+                output(report_commit=recorded)
         except Exception:
             print("Could not record the publication failure in " + destination + "; the original failure is retained.", file=sys.stderr)
 
@@ -469,8 +506,11 @@ def publish(root: Path, report_path: Path, worktree: Path) -> None:
     report = load_report(report_path)
     stage = report.get("stage", {})
     if stage.get("status") != "ready" or report["lastAttempt"].get("status") not in {"ok", "success"}:
-        publish_report(api, policy, report)
+        published = publish_report(api, policy, report)
+        output(report_commit=published)
         summary(report, "No candidate PR was published. Existing source remains unchanged.")
+        if report.get("weekly"):
+            summary(report, "Weekly archive: https://github.com/" + api.repository + "/blob/" + published + "/" + weekly_report.report_path(report["weekly"]))
         output(candidate_sha="", pr_number="")
         return
     base, branch = stage.get("baseCommit", ""), stage.get("branch", "")
@@ -526,11 +566,14 @@ def publish(root: Path, report_path: Path, worktree: Path) -> None:
                                  candidate=candidate, tree=tree, body=body)
         report["stage"].update({"prNumber": pr["number"], "prUrl": pr["html_url"], "status": "testing"})
         save_report(report_path, report)
-        publish_report(api, policy, report)
-    except (OSError, ValueError, WorkflowError, subprocess.SubprocessError) as error:
+        published = publish_report(api, policy, report)
+        output(report_commit=published)
+    except (OSError, ValueError, WorkflowError, weekly_report.EvidenceError, subprocess.SubprocessError) as error:
         record_publication_failure(api, policy, report_path, report, error)
         raise
     summary(report, "Candidate PR: " + pr["html_url"] + ". Installation has not changed.")
+    if report.get("weekly"):
+        summary(report, "Weekly archive: https://github.com/" + api.repository + "/blob/" + published + "/" + weekly_report.report_path(report["weekly"]))
     output(candidate_sha=candidate, candidate_tree=tree, base_sha=base, pr_number=pr["number"])
 
 
@@ -620,6 +663,10 @@ def finalize(root: Path, number: int, head: str, base: str, tree: str, validatio
         if observed != merged_sha:
             update_stage_report(api, policy, number, head, status="merge_blocked", validation=validation, error=str(error))
             raise
+    # GITHUB_TOKEN ref writes do not trigger a normal push suite. Preserve the
+    # confirmed main identity before any secondary PR/report write can fail,
+    # so a separate least-privileged job can request independent validation.
+    output(main_commit=merged_sha)
     # GitHub also closes PRs merged through an ordinary Git merge. Its PR
     # index can lag the ref, so describe an unconfirmed PR separately while
     # preserving the fact that the exact tested tree already reached main.
@@ -635,21 +682,11 @@ def finalize(root: Path, number: int, head: str, base: str, tree: str, validatio
     if policy.get("cleanupMergedBranches") is True:
         cleanup_result = {"status": "awaiting_pr_confirmation"}
         if confirmed:
-            try:
-                completed = subprocess.run([sys.executable, str(root / "tools/upstream/cleanup_branches.py"),
-                    "--repo", str(root), "--apply", "--branch", pr["head"]["ref"],
-                    "--expected-head", head, "--expected-main", merged_sha],
-                    capture_output=True, text=True, encoding="utf-8", timeout=300)
-                result = json.loads(completed.stdout) if completed.returncode == 0 and len(completed.stdout) < 64 * 1024 else None
-                rows = result.get("branches", []) if isinstance(result, dict) else []
-                if len(rows) == 1 and rows[0].get("name") == pr["head"]["ref"]:
-                    cleanup_result = rows[0]
-                else:
-                    cleanup_result = {"status": "unconfirmed"}
-            except (OSError, ValueError, subprocess.SubprocessError):
-                cleanup_result = {"status": "unconfirmed"}
-            if cleanup_result.get("status") == "unconfirmed":
-                print("Main was updated, but candidate branch cleanup was not confirmed; no deletion was retried.", file=sys.stderr)
+            # Publishing a tested merge never authorizes branch deletion.
+            # The separately run cleanup workflow produces an exact archive
+            # and confirmation plan for the maintainer.
+            cleanup_result = {"status": "awaiting_manual_archive_and_confirmation",
+                              "name": pr["head"]["ref"], "sha": head, "mainCommit": merged_sha}
     changes = {"status": "merged" if confirmed else "main_updated_pending_pr", "validation": validation,
                "mergeCommit": merged_sha}
     if cleanup_result is not None:
@@ -658,11 +695,152 @@ def finalize(root: Path, number: int, head: str, base: str, tree: str, validatio
     print(json.dumps({"mainUpdated": True, "merged": confirmed, "commit": merged_sha, "pr": number}))
 
 
+def exact_main_suite_run(api: GitHub, commit: str, workflow_id: int) -> dict | None:
+    values = api.request("GET", f"/actions/workflows/{workflow_id}/runs?branch=main&head_sha={commit}&per_page=100")
+    rows = values.get("workflow_runs") if isinstance(values, dict) else None
+    total = values.get("total_count") if isinstance(values, dict) else None
+    if (not isinstance(rows, list) or type(total) is not int or total != len(rows) or not 0 <= total < 100):
+        raise WorkflowError("The exact-main suite run inventory is incomplete; no duplicate dispatch was attempted.")
+    eligible = []
+    for run in rows:
+        if (not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] < 1
+                or run.get("workflow_id") != workflow_id or run.get("path") != ".github/workflows/suite.yml"
+                or run.get("repository", {}).get("full_name") != api.repository
+                or run.get("head_sha") != commit or run.get("head_branch") != "main"):
+            raise WorkflowError("The observed suite run does not match the merged main source identity.")
+        if run.get("event") not in {"push", "workflow_dispatch"}:
+            continue
+        if (run.get("status") not in {"queued", "in_progress", "completed", "waiting", "pending", "requested"}
+                or run.get("conclusion") not in {None, "success", "failure", "cancelled", "timed_out", "action_required",
+                                                 "neutral", "skipped", "stale", "startup_failure"}):
+            raise WorkflowError("The observed suite run state could not be verified.")
+        eligible.append(run)
+    return max(eligible, key=lambda item: item["id"]) if eligible else None
+
+
+def previous_main_dispatch_started(api: GitHub) -> bool:
+    run_id, attempt = os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    if not re.fullmatch(r"[1-9][0-9]*", run_id) or not re.fullmatch(r"[1-9][0-9]*", attempt) or int(attempt) > 10:
+        raise WorkflowError("The dispatch attempt identity is invalid or exceeds its safe readback limit.")
+    # A rerun must not POST again after a lost acknowledgement or process exit.
+    # Previous job steps are durable evidence that the dispatcher may have run;
+    # if its suite run is not visible yet, preserve uncertainty instead of retrying.
+    for prior in range(int(attempt) - 1, 0, -1):
+        value = api.request("GET", f"/actions/runs/{run_id}/attempts/{prior}/jobs?per_page=100")
+        jobs = value.get("jobs") if isinstance(value, dict) else None
+        total = value.get("total_count") if isinstance(value, dict) else None
+        if not isinstance(jobs, list) or type(total) is not int or total != len(jobs) or not 0 <= total < 100:
+            raise WorkflowError("The previous dispatcher job inventory is incomplete; no dispatch was retried.")
+        for job in jobs:
+            if not isinstance(job, dict):
+                raise WorkflowError("The previous dispatcher job identity is invalid.")
+            if job.get("name") != MAIN_VALIDATION_JOB:
+                continue
+            if not isinstance(job.get("steps"), list):
+                raise WorkflowError("The previous dispatcher steps could not be verified.")
+            if any(isinstance(step, dict) and step.get("name") == MAIN_VALIDATION_STEP
+                   and step.get("status") in {"in_progress", "completed"} and step.get("conclusion") != "skipped"
+                   for step in job["steps"]):
+                return True
+    return False
+
+
+def dispatch_main_validation(root: Path, commit: str) -> dict:
+    policy = policy_at(root)
+    if policy.get("defaultBranch") != "main" or not SHA.fullmatch(commit):
+        raise WorkflowError("Independent suite validation requires the exact merged main commit.")
+    api = GitHub(policy["repository"], os.environ.get("GH_TOKEN", ""))
+
+    def unchanged_main():
+        if report_main_sha(api) != commit:
+            raise WorkflowError("Main changed before independent suite validation was confirmed; no other commit was claimed.")
+
+    def result(dispatch, run=None):
+        return {"commit": commit, "dispatch": dispatch,
+                "runId": run["id"] if run else None,
+                "runUrl": f"https://github.com/{api.repository}/actions/runs/{run['id']}" if run else "",
+                "runStatus": run["status"] if run else "unknown" if dispatch == "unconfirmed" else "pending",
+                "conclusion": run.get("conclusion") if run else None}
+
+    unchanged_main()
+    identity = api.request("GET", "/actions/workflows/suite.yml")
+    if (not isinstance(identity, dict) or type(identity.get("id")) is not int or identity["id"] < 1
+            or identity.get("path") != ".github/workflows/suite.yml" or identity.get("state") != "active"):
+        raise WorkflowError("The independent suite workflow identity is unavailable.")
+    workflow_id = identity["id"]
+    existing = exact_main_suite_run(api, commit, workflow_id)
+    unchanged_main()
+    if existing:
+        return result("existing", existing)
+    prior_started = previous_main_dispatch_started(api)
+    acknowledged = False
+    if not prior_started:
+        unchanged_main()
+        try:
+            # A main dispatch without a checkout override binds github.sha to
+            # the actual default-branch source. The suite's source-binding
+            # steps and all gates must still pass before stable updates accept it.
+            api.request("POST", "/actions/workflows/suite.yml/dispatches", {"ref": "main"})
+            acknowledged = True
+        except GitHubRequestError as error:
+            if not error.uncertain:
+                raise
+    # GitHub may acknowledge the event before its run is listed. Bounded reads
+    # reconcile that delay and uncertain writes; never repeat the dispatch POST.
+    for attempt in range(3):
+        if attempt:
+            time.sleep(1)
+        unchanged_main()
+        observed = exact_main_suite_run(api, commit, workflow_id)
+        unchanged_main()
+        if observed:
+            return result("requested" if acknowledged else "recovered", observed)
+    return result("accepted-run-pending" if acknowledged else "unconfirmed")
+
+
+def report_main_validation(value: dict) -> None:
+    output(suite_dispatch=value["dispatch"], suite_run_id=value["runId"] or "", suite_run_url=value["runUrl"],
+           suite_run_status=value["runStatus"])
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        lines = ["## Independent validation of merged main", "", "Commit: `" + value["commit"] + "`.", "",
+                 "Dispatch: **" + value["dispatch"] + "**; observed run state: **" + value["runStatus"] + "**.", ""]
+        if value["runUrl"]:
+            lines += ["[Exact-source suite run](" + value["runUrl"] + ")", "",
+                      "Observed workflow conclusion: " + (value["conclusion"] or "pending") + ".", ""]
+        else:
+            lines += ["An exact-source run has not been observed. No successful validation is claimed and no dispatch was retried.", ""]
+        lines += ["Stable upgrades independently verify source binding and every required gate; a dispatch response is not validation proof.", ""]
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write("\n".join(lines))
+    print(json.dumps(value))
+
+
+def notify_weekly(root: Path, commit: str) -> None:
+    policy = policy_at(root)
+    status_ref(policy)
+    if not policy.get("enabled"):
+        return
+    if not SHA.fullmatch(commit):
+        raise WorkflowError("Weekly notification report identity is invalid.")
+    api = GitHub(policy["repository"], os.environ.get("GH_TOKEN", ""))
+    identity = api.request("GET", "/git/commits/" + commit)
+    if not isinstance(identity, dict) or identity.get("sha") != commit:
+        raise WorkflowError("Weekly notification report commit was not confirmed.")
+    report = decode_report(api.request("GET", "/contents/" + STATUS_PATH + "?ref=" + commit))
+    if report.get("weekly"):
+        weekly_report.previous_observations(report["weekly"])
+        result = (weekly_report.sync_issue(api, report["weekly"], commit) if "sources" in report["weekly"] else
+                  {"status": "legacy-awaiting-fresh-report"})
+        print(json.dumps({"weeklyIssue": result, "reportCommit": commit}))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare", "publish", "finalize"))
+    parser.add_argument("command", choices=("prepare", "publish", "finalize", "notify", "validate-main"))
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--report-sha", default="")
     parser.add_argument("--worktree", type=Path)
     parser.add_argument("--mode", choices=("check", "update"), default="check")
     parser.add_argument("--pr", type=int)
@@ -679,12 +857,18 @@ def main() -> int:
             return prepare(args.repo.resolve(), args.report, args.worktree, args.mode)
         if args.command == "publish":
             publish(args.repo.resolve(), args.report, args.worktree)
+        elif args.command == "notify":
+            notify_weekly(args.repo.resolve(), args.report_sha)
+        elif args.command == "validate-main":
+            result = dispatch_main_validation(args.repo.resolve(), args.head)
+            report_main_validation(result)
+            return 1 if result["dispatch"] == "unconfirmed" else 0
         else:
             if not args.pr or args.pr < 1:
                 raise WorkflowError("A positive pull request number is required.")
             finalize(args.repo.resolve(), args.pr, args.head, args.base, args.tree, args.validation, args.auto_merge == "true")
         return 0
-    except (OSError, ValueError, WorkflowError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, WorkflowError, UpdateError, weekly_report.EvidenceError, subprocess.SubprocessError) as error:
         print("Maintenance stopped: " + str(error), file=sys.stderr)
         return 1
 

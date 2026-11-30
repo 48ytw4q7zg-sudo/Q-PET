@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Root, [string]$QPetHome, [ValidateSet('Vendor','Release')][string]$SourceMode = 'Vendor', [switch]$Plan, [switch]$SkipQPet, [switch]$NoStart, [switch]$NoBind)
+param([string]$Root, [string]$QPetHome, [ValidateSet('Vendor','Release')][string]$SourceMode = 'Vendor', [switch]$Plan, [switch]$SkipQPet, [switch]$NoStart, [switch]$NoBind, [switch]$StageQPet)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Import-Module (Join-Path $PSScriptRoot 'suite\QPetSuite.psm1') -Force -DisableNameChecking
@@ -181,7 +181,8 @@ function Install-MaiAdapter {
 try {
     # A candidate installation must not publish a user environment variable,
     # desktop shortcut, running process, or suite binding before validation.
-    if ($NoBind -and (!$SkipQPet -or !$NoStart)) { throw '-NoBind requires -SkipQPet and -NoStart.' }
+    if ($NoBind -and ((!$SkipQPet -and !$StageQPet) -or !$NoStart)) { throw '-NoBind requires a stopped component-only build or isolated Q-PET staging.' }
+    if ($StageQPet -and (!$NoBind -or !$NoStart -or $SkipQPet)) { throw 'Q-PET program staging requires -NoBind and -NoStart.' }
     if ([string]::IsNullOrWhiteSpace($Root)) { $Root = Join-Path $sourceRoot '.runtime/suite' }
     $Root = Resolve-QPetSuiteRoot $Root -IgnoreActivation:$NoBind
     $qpetData = if ([string]::IsNullOrWhiteSpace($QPetHome)) { Join-Path $sourceRoot '.runtime/qpet' } else { [IO.Path]::GetFullPath($QPetHome) }
@@ -198,7 +199,7 @@ try {
             prerequisites = @('Official QQ client and user login', 'Valid LLBot Auth Token', 'A configured model provider')
             runtimes = @('Private uv/Python', 'Private Node 24 LTS', 'Private .NET 10 SDK',
                 'Pinned MinGit for plugin installation', 'Pinned FFmpeg and ffprobe for media', 'Pinned Yarn, pnpm and Bun in Vendor mode')
-            qpet = !$SkipQPet; startAfterInstall = !$NoStart
+            qpet = !$SkipQPet; stageQPet = [bool]$StageQPet; bindsQPet = !$NoBind; startAfterInstall = !$NoStart
         } | ConvertTo-Json -Depth 10
         exit 0
     }
@@ -315,6 +316,8 @@ try {
         repository = $sourceRoot; installedAt = [DateTime]::UtcNow.ToString('o'); sourceBuild = $sourceBuild
         repositoryCommit = $provenance.commit; repositoryDirty = $provenance.dirty
         paths = $paths; versions = $versions; runtimeVersions = $runtimeVersions }
+    if (!$SkipQPet) { $installation.qpetProgramCommit = $provenance.commit }
+    elseif (Get-QPetSuiteProperty $previous 'qpetProgramCommit') { $installation.qpetProgramCommit = $previous.qpetProgramCommit }
     $updateAnchor = Get-QPetSuiteProperty $previous 'localUpdateRoot'
     if ($updateAnchor) { $installation.localUpdateRoot = Get-QPetSuiteAnchorRoot $Root }
     # The generator uses the verified installed paths, including the persistent
@@ -331,7 +334,8 @@ try {
     if (!$SkipQPet) {
         $qpetInstaller = Join-Path $PSScriptRoot 'Install-Codex.ps1'
         if (!(Test-Path -LiteralPath $qpetInstaller -PathType Leaf)) { throw 'Q-PET source is missing. Run the installer from a complete Q-PET checkout, or use -SkipQPet for component-only repair.' }
-        & $qpetInstaller -Standalone -Desktop -Agent proxy -QPetHome $qpetData -NoStart:$NoStart
+        $programRoot = if ($StageQPet) { Join-Path $Root 'qpet-program' } else { $qpetData }
+        & $qpetInstaller -Standalone -Desktop -Agent proxy -QPetHome $programRoot -NoStart:$NoStart -StageProgram:$StageQPet
     }
     Complete-QPetSuiteRelocation $Root $relocation
     Write-Host ''

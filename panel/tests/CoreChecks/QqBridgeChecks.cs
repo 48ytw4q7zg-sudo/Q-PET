@@ -100,6 +100,43 @@ internal static class QqBridgeChecks
             "QQ diagnostics use only the injected fixture token, send no actions and expose no private details");
         await DeliveryChecksAsync(check);
         await FileDeliveryChecksAsync(check);
+        await NativeSocketChecksAsync(check);
+    }
+
+    private static async Task NativeSocketChecksAsync(Action<bool,string> check)
+    {
+        await using var gateway=await Gateway.OpenAsync();
+        var settings=new SocialSettings{QqEnabled=true,OwnerQq="22201",Groups=["33301"],Gateway=gateway.Url+"/probe"};
+        var observed=Channel.CreateUnbounded<(string Account,CancellationToken Connection,Func<bool> Ready)>();
+        await using var bridge=new QqBridge(()=>settings,(_,_)=>Task.FromResult(new SocialPlan(false,[],true,null,"","")),
+            (_,_)=>false,(_,_,_)=>{},(_,_)=>{},()=>Token,nativeEvent:(raw,_,ct,ready)=>{
+                if(raw.GetProperty("post_type").GetString()=="message")
+                    observed.Writer.TryWrite((raw.GetProperty("self_id").ToString(),ct,ready));
+            });
+        var peer=await gateway.Connections.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        object Message(int id,int account)=>new{post_type="message",message_type="group",sub_type="normal",self_id=account,
+            user_id=22201,group_id=33301,message_id=id,message="fixture",time=DateTimeOffset.UtcNow.ToUnixTimeSeconds()};
+        await SendAsync(peer,Message(1,90001));
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while(!bridge.Ready)await Task.Delay(10,timeout.Token);
+        check(!observed.Reader.TryRead(out _),"native QQ plugin ingress cannot authenticate itself with a message frame");
+        await SendAsync(peer,new{post_type="meta_event",meta_event_type="lifecycle",sub_type="connect",self_id=90001,time=1});
+        await SendAsync(peer,Message(2,90002));
+        await SendAsync(peer,Message(3,90001));
+        var accepted=await observed.Reader.ReadAsync(timeout.Token);
+        check(accepted.Account=="90001"&&accepted.Ready()&&!observed.Reader.TryRead(out _),
+            "native QQ event ingress binds the bearer-authenticated socket's controller account and rejects another self ID");
+        await SendAsync(peer,Heartbeat(false));
+        while(bridge.Ready)await Task.Delay(10,timeout.Token);
+        await SendAsync(peer,Heartbeat(true));
+        // Wait until the fresh epoch processes an event, so the old lease
+        // cannot pass due to a race with the fixture heartbeat.
+        await SendAsync(peer,Message(4,90001));
+        var after=await observed.Reader.ReadAsync(timeout.Token);
+        check(!accepted.Ready()&&after.Ready(),"once offline, old event leases remain revoked even after a healthy heartbeat");
+        bridge.Reconnect();
+        while(!after.Connection.IsCancellationRequested)await Task.Delay(10,timeout.Token);
+        check(!after.Ready(),"reconnect invalidates exact socket generation for native QQ replies");
     }
 
     private static async Task FileDeliveryChecksAsync(Action<bool,string> check)
