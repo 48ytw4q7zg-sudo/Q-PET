@@ -1,37 +1,37 @@
 {
   "schemaVersion": 1,
   "lastAttempt": {
-    "at": "2026-11-30T07:29:55Z",
+    "at": "2026-11-30T08:54:00Z",
     "status": "ok"
   },
   "lastSuccess": {
-    "checkedAt": "2026-11-30T07:29:55Z",
-    "baseCommit": "a96387fa6eb2e9dc2d08a79f0dab2e153def0f9b",
+    "checkedAt": "2026-11-30T08:54:00Z",
+    "baseCommit": "bff03077862e12533156c9fc22e826b3e1065656",
     "components": [
       {
         "id": "llbot",
         "repository": "LuckyLilliaDev/LuckyLilliaBot",
         "directory": "vendor/llbot-core",
-        "currentVersion": "9.0.6",
-        "currentCommit": "e10ba3e728693fbe8bbfacb1044c425fbd90f07f",
+        "currentVersion": "9.0.8",
+        "currentCommit": "42edd25a4cd06efcc2f51af020be81f038ea4ece",
         "candidateVersion": "9.0.8",
         "candidateCommit": "42edd25a4cd06efcc2f51af020be81f038ea4ece",
         "tag": "v9.0.8",
         "releaseUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.8",
-        "status": "available",
+        "status": "current",
         "releaseId": 462423283
       },
       {
         "id": "ntqq",
         "repository": "LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol",
         "directory": "vendor/llbot-ntqq",
-        "currentVersion": "1.0.5",
-        "currentCommit": "8a06b90e81357214e31d8b77f91431b51cde3b85",
+        "currentVersion": "1.0.6",
+        "currentCommit": "ac7b1d6f12028f99a850c202c60adeded76d9a5d",
         "candidateVersion": "1.0.6",
         "candidateCommit": "ac7b1d6f12028f99a850c202c60adeded76d9a5d",
         "tag": "v1.0.6",
         "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/tag/v1.0.6",
-        "status": "available",
+        "status": "current",
         "releaseId": 462375828
       },
       {
@@ -63,13 +63,13 @@
         "id": "maibot",
         "repository": "Mai-with-u/MaiBot",
         "directory": "vendor/maibot",
-        "currentVersion": "1.4.8",
-        "currentCommit": "edf42446f123149c57fc79765dd5a8b004b8524c",
+        "currentVersion": "1.4.9",
+        "currentCommit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
         "candidateVersion": "1.4.9",
         "candidateCommit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
         "tag": "v1.4.9",
         "releaseUrl": "https://github.com/Mai-with-u/MaiBot/releases/tag/v1.4.9",
-        "status": "available",
+        "status": "current",
         "releaseId": 462198063
       },
       {
@@ -86,15 +86,5 @@
         "releaseId": 453814915
       }
     ]
-  },
-  "stage": {
-    "status": "ready",
-    "baseCommit": "a96387fa6eb2e9dc2d08a79f0dab2e153def0f9b",
-    "componentIds": [
-      "llbot",
-      "ntqq",
-      "maibot"
-    ],
-    "branch": "automation/upstream-a96387fa6eb2-20261130072947"
   }
 }
