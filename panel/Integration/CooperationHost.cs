@@ -69,6 +69,19 @@ internal sealed class CooperationHost(CompanionOrchestrator orchestrator) : IAsy
             return Results.Json(await orchestrator.AcceptReplyAsync(body, ct), Json);
         });
         group.MapGet("/deliveries/{deliveryId}", (string deliveryId) => Results.Json(orchestrator.DeliveryStatus("mai-" + deliveryId), Json));
+        object AstrReceipt(OutboxResult result) => new
+        {
+            ok = result.Status == "sent",
+            status = result.Status switch { "unknown" => "not_found", "sending" => "pending", _ => result.Status },
+            receipt = result.QqMessageId, error = result.Error
+        };
+        group.MapPost("/astrbot/deliveries", async (JsonObject body, CancellationToken ct) =>
+        {
+            CheckProtocol(body);
+            return Results.Json(AstrReceipt(await orchestrator.AcceptAstrReplyAsync(body, ct)), Json);
+        });
+        group.MapGet("/astrbot/deliveries/{deliveryId}", (string deliveryId, string sessionId) =>
+            Results.Json(AstrReceipt(orchestrator.AstrDeliveryStatus(sessionId, deliveryId)), Json));
         group.MapPost("/tools/astrbot", async (JsonObject body, CancellationToken ct) =>
         {
             CheckProtocol(body);

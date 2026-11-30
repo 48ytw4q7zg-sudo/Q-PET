@@ -99,6 +99,8 @@ internal sealed class CompanionSuite(string dataDirectory)
         var model = value?["model"] as JsonObject;
         var ports = value?["ports"] as JsonObject;
         var cooperation = value?["cooperation"] as JsonObject;
+        var capabilities = value?["capabilities"] as JsonObject;
+        var persona = value?["persona"] as JsonObject;
         string Text(JsonObject? obj, string key, string fallback = "") =>
             obj?[key] is JsonValue field && field.TryGetValue<string>(out var text) ? text : fallback;
         bool Flag(JsonObject? obj, string key) => obj?[key] is JsonValue field && field.TryGetValue<bool>(out var flag) && flag;
@@ -107,6 +109,12 @@ internal sealed class CompanionSuite(string dataDirectory)
         string[] Groups(JsonObject? obj, string key) => (obj?[key] as JsonArray)?.OfType<JsonValue>()
             .Select(v => v.TryGetValue<string>(out var text) ? text : "")
             .Where(v => v.Length > 0).ToArray() ?? [];
+        object Capability(string name)
+        {
+            var role = capabilities?[name] as JsonObject;
+            return new { mode = Text(role, "mode", "native"), modelId = Text(role, "modelId"),
+                voice = name == "tts" ? Text(role, "voice", "alloy") : null };
+        }
         return new
         {
             schemaVersion = 1,
@@ -116,7 +124,11 @@ internal sealed class CompanionSuite(string dataDirectory)
             cooperation = new { enabled = Flag(cooperation, "enabled"), botQQ = Text(cooperation, "botQQ"),
                 ownerQQ = Text(cooperation, "ownerQQ"), groups = Groups(cooperation, "groups"),
                 dialogueAgent = Text(cooperation, "dialogueAgent", "maibot"), toolAgent = Text(cooperation, "toolAgent", "astrbot"),
-                astrbotAgentUrl = Text(cooperation, "astrbotAgentUrl"), hasBridgeToken = Text(cooperation, "bridgeToken").Length > 0 },
+                astrbotAgentUrl = Text(cooperation, "astrbotAgentUrl"), astrbotConfigId = Text(cooperation, "astrbotConfigId", "default"),
+                hasBridgeToken = Text(cooperation, "bridgeToken").Length > 0 },
+            capabilities = new { vision = Capability("vision"), stt = Capability("stt"), tts = Capability("tts"), embedding = Capability("embedding"),
+                urlReaderEnabled = capabilities?["urlReaderEnabled"] is null || Flag(capabilities, "urlReaderEnabled") },
+            persona = new { mode = Text(persona, "mode", "native"), name = Text(persona, "name"), prompt = Text(persona, "prompt"), voice = Text(persona, "voice") },
             model = new { enabled = Flag(model, "enabled"), baseUrl = Text(model, "baseUrl", "http://127.0.0.1:8317/v1"),
                 id = Text(model, "id", ""), maxTokens = Number(model, "maxTokens", 4096),
                 agentBackend = Text(model, "agentBackend", "proxy"), allowEmptyApiKey = Flag(model, "allowEmptyApiKey"),
@@ -145,8 +157,38 @@ internal sealed class CompanionSuite(string dataDirectory)
                 components = Array.Empty<object>(), message = "先运行仓库根目录的 Install-QPetSuite.cmd，完成后在这里填写统一配置。" };
         var result = await PowerShellAsync("Get-QPetSuiteStatus.ps1", ["-Json"], ct);
         using var parsed = JsonDocument.Parse(result);
+        var capabilityState = await ReadCapabilitiesAsync(ct);
         return new { available = true, installed = true, root = Root, configuration, agents,
-            status = parsed.RootElement.Clone(), message = "端口状态表示服务监听；QQ 在线和模型回答请分别验收。" };
+            status = parsed.RootElement.Clone(), capabilityState, message = "端口状态表示服务监听；能力配置不等于接口测试成功，可在下方测试当前 Agent。" };
+    }
+
+    private async Task<JsonElement> ReadCapabilitiesAsync(CancellationToken ct)
+    {
+        var fallback = JsonSerializer.SerializeToElement(new { observed = false, verification = "unavailable" }, Json);
+        var python = PythonExecutable();
+        var script = Path.Combine(Root, "control", "tools", "suite", "configure.py");
+        if (python is null || !File.Exists(script)) return fallback;
+        try
+        {
+            var result = await RunAsync(python, ["-I", "-X", "utf8", script, "--root", Root, "status"], null, TimeSpan.FromSeconds(15), ct);
+            using var parsed = JsonDocument.Parse(result);
+            return parsed.RootElement.TryGetProperty("capabilities", out var state) ? state.Clone() : fallback;
+        }
+        catch (Exception error) when (error is IOException or JsonException or InvalidDataException) { return fallback; }
+    }
+
+    internal async Task<object> AstrBotConfigurationsAsync(CancellationToken ct)
+    {
+        RequireCurrentLocation();
+        if (!File.Exists(ConfigFile)) throw new SuiteOperationException("请先安装套件并保存统一设置。");
+        var config = ReadObject(ConfigFile);
+        var cooperation = config["cooperation"] as JsonObject;
+        var port = config["ports"]?["astrbotWeb"]?.GetValue<int>() ?? 6185;
+        if (port is < 1024 or > 65535) throw new SuiteOperationException("AstrBot 本机端口无效。");
+        var origin = new Uri($"http://127.0.0.1:{port}/");
+        var profiles = await AstrBotProfiles.ReadAsync(origin, cooperation?["astrbotApiKey"]?.GetValue<string>() ?? "", ct);
+        return new { ok = true, profiles, selected = cooperation?["astrbotConfigId"]?.GetValue<string>() ?? "default",
+            message = "列表来自运行中的 AstrBot。default 使用统一配置；其他配置保留其原生 Agent、插件与设置。选择后保存生效。" };
     }
 
     internal static (string Script, string[] Arguments) Command(string command, string component)

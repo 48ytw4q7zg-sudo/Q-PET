@@ -2052,7 +2052,15 @@ class OpenaiClient(AdapterClient[AsyncStream[ChatCompletionChunk], ChatCompletio
             path = "/audio/speech"
             body = {"model": model, "input": text, "voice": voice_id, "response_format": "wav"}
         else:
-            raise ValueError(f"不支持的语音合成模型：{model}")
+            # Q-PET: an explicitly selected OpenAI-compatible TTS model uses the
+            # standard speech endpoint. Keep the upstream vendor-specific paths
+            # above, but do not mistake their preset list for an API allowlist.
+            if not model.strip() or not voice_id or not voice_id.strip():
+                raise ValueError("请选择语音合成模型和该模型支持的音色")
+            if not text.strip():
+                raise ValueError("语音合成正文不能为空")
+            path = "/audio/speech"
+            body = {"model": model, "input": text, "voice": voice_id, "response_format": "wav"}
         endpoint = path if self.client.base_url.path.rstrip("/").endswith("/v1") else "/v1" + path
         response = await self.client.post(
             endpoint,
@@ -2060,6 +2068,9 @@ class OpenaiClient(AdapterClient[AsyncStream[ChatCompletionChunk], ChatCompletio
             body=body,
             options={"headers": self._build_request_headers({"Accept": "audio/wav"})},
         )
+        content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type not in ("", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave", "application/octet-stream"):
+            raise ValueError(f"{model} 未返回 WAV 音频类型")
         audio = response.content
         if len(audio) <= 44 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
             raise ValueError(f"{model} 未返回有效的 WAV 音频")

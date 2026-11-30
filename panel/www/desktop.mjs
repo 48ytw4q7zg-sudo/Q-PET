@@ -1,6 +1,7 @@
 // Q-PET desktop avatar renderer. Same-origin API only; no storage of messages.
 import { createStage } from '/renderer.mjs';
 import { bindTaskCards } from '/task-cards.mjs';
+import { renderAttachments, fileSegments } from '/media-view.mjs';
 
 const $ = (id) => document.getElementById(id);
 const hostApi = () => window.qPetDesktop || {};
@@ -142,12 +143,21 @@ async function pollBubble() {
     }
     if (typeof b.text !== 'string' || !b.text.trim() || !Number.isFinite(Date.parse(b.at)) || Date.now()-Date.parse(b.at)>120000) return;
     setLine('miniText', b.text.trim());
+    renderAttachments($('miniAttachments'), b.attachments);
     addHistory('pet',b.text.trim());
+    if (b.attachments?.length) {
+      const media = document.createElement('div');
+      media.className = 'line pet';
+      renderAttachments(media, b.attachments);
+      $('history').append(media);
+    }
     $('miniBubble').hidden = false;
     if(document.visibilityState==='visible'&&state.snapshot?.settings?.idleGestures&&!state.snapshot?.settings?.reducedMotion){
       try{stage.play('stretch');}catch(error){console.warn('bubble gesture failed',error);}
     }
-    clearTimeout(state.dismissBubble);state.dismissBubble=setTimeout(()=>{$('miniBubble').hidden=true;},12000);
+    clearTimeout(state.dismissBubble);
+    // Media has explicit controls; do not dismiss it during playback/download.
+    if (!b.attachments?.length) state.dismissBubble=setTimeout(()=>{$('miniBubble').hidden=true;},12000);
   } catch (e) {
     console.warn('bubble poll failed', e);
   }
@@ -156,17 +166,17 @@ async function pollBubble() {
 // ---------- talk ----------
 async function sendText(text) {
   const t = (text || '').trim();
-  if (!t) return false;
+  if (!t && !$('desktopFiles').files.length) return false;
   $('submitBtn').disabled = true;
   try {
-    addHistory('you', t);
-    $('utterance').value = '';
-    const r = await postJson('/api/talk', { text: t });
-    if (r.ok && r.data) applySnapshot(r.data);
-    else addHistory('sys', '没发出去（' + r.status + '），稍后再试');
+    const attachments = await fileSegments($('desktopFiles').files);
+    addHistory('you', t || '[附件]');
+    const r = await postJson('/api/talk', { text: t, ...(attachments.length ? {attachments} : {}) });
+    if (r.ok && r.data) { applySnapshot(r.data); $('utterance').value = ''; $('desktopFiles').value = ''; }
+    else addHistory('sys', r.data?.error || '没发出去（' + r.status + '），请检查组件状态');
     return r.ok;
   } catch (e) {
-    addHistory('sys', '连不上本地服务，稍后再试');
+    addHistory('sys', e.message || '连不上本地服务，稍后再试');
     return false;
   } finally {
     $('submitBtn').disabled = false;

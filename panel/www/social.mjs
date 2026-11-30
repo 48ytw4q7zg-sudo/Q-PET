@@ -2,6 +2,7 @@
 // Never uses innerHTML; all dynamic text goes through textContent.
 
 import {bindProviders} from './provider-ui.mjs';
+import {renderAttachments} from './media-view.mjs';
 const HEADER = { 'Content-Type': 'application/json', 'X-Q-Pet': 'panel' };
 const SUITE_FIELDS = new Set(['qqEnabled', 'gateway', 'ownerQq', 'groups', 'modelEnabled', 'modelId', 'modelOutputTokens', 'agentBackend']);
 
@@ -480,6 +481,13 @@ export function initSocial(doc = document) {
       ui.lastBubble.textContent = `${bubble.text}${bubble.at ? `（${fmtTime(bubble.at)}）` : ''}`;
     } else {
       ui.lastBubble.textContent = '暂无发言';
+    }
+    let media = doc.getElementById('social-bubble-media');
+    if (!media) { media = doc.createElement('div'); media.id = 'social-bubble-media'; ui.lastBubble.after(media); }
+    const fingerprint = `${bubble?.id || ''}:${JSON.stringify(bubble?.attachments || [])}`;
+    if (media.dataset.bubble !== fingerprint) {
+      media.dataset.bubble = fingerprint;
+      renderAttachments(media, bubble?.attachments, doc);
     }
   }
 

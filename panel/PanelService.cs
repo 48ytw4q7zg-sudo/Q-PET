@@ -179,9 +179,9 @@ internal sealed class PanelService : IAsyncDisposable
         finally { changes.Release(); }
     }
 
-    internal async Task<object> TalkAsync(string input,CancellationToken ct)
+    internal async Task<object> TalkAsync(string input,CancellationToken ct,System.Text.Json.Nodes.JsonArray? attachments=null)
     {
-        var plan=await Social.TalkAsync(input,ct);
+        var plan=attachments is null?await Social.TalkAsync(input,ct):await Social.TalkMediaAsync(input,attachments,ct);
         await changes.WaitAsync(ct);
         try
         {

@@ -274,6 +274,9 @@ function Get-QPetSuiteManifest {
             throw "Invalid artifact filename for $id."
         }
     }
+    foreach ($id in @('git', 'ffmpeg')) {
+        Assert-QPetSuiteRuntimeSpec $id (Get-QPetSuiteProperty $manifest.bootstrap $id)
+    }
     return $manifest
 }
 
@@ -448,7 +451,7 @@ function Set-QPetSuiteEnvironment {
     if ($Installation) {
         $qpetHome = Get-QPetSuiteProperty $Installation 'qpetHome'
         if ($qpetHome) { $env:Q_PET_HOME = $qpetHome }
-        foreach ($name in @('uv', 'node', 'dotnet')) {
+        foreach ($name in @('uv', 'node', 'dotnet', 'git', 'ffmpeg', 'ffprobe')) {
             $path = Get-QPetSuiteProperty $Installation.paths $name
             if ($path) { $paths += Split-Path -Parent $path }
         }
@@ -456,6 +459,97 @@ function Set-QPetSuiteEnvironment {
         if ($dotnet) { $env:DOTNET_ROOT = Split-Path -Parent $dotnet }
     }
     $env:PATH = (($paths | Select-Object -Unique) -join [IO.Path]::PathSeparator) + [IO.Path]::PathSeparator + $env:PATH
+}
+
+function Assert-QPetSuiteRuntimeSpec {
+    param([ValidateSet('git', 'ffmpeg')][string]$Id, $Spec)
+    $version = Get-QPetSuiteProperty $Spec 'version'
+    $artifact = Get-QPetSuiteProperty $Spec 'artifact'
+    if (!$version -or $version -notmatch '^[0-9][0-9A-Za-z.+-]*$' -or !$artifact -or
+        (Get-QPetSuiteProperty $artifact 'kind') -cne 'zip' -or
+        (Get-QPetSuiteProperty $artifact 'sha256' '') -notmatch '^[0-9a-fA-F]{64}$') {
+        throw ('Invalid pinned native runtime: ' + $Id)
+    }
+    Assert-QPetSuiteDownloadUrl $artifact.url
+    if ([IO.Path]::GetFileName($artifact.filename) -cne $artifact.filename -or $artifact.filename -match '[\\/]') {
+        throw ('Invalid native runtime archive filename: ' + $Id)
+    }
+    $required = @(Get-QPetSuiteProperty $Spec 'requiredFiles' @())
+    $entry = Get-QPetSuiteProperty $Spec 'entryPoint'
+    if (!$entry -or $entry -cnotin $required -or $required.Count -eq 0) { throw ('Missing native runtime entry points: ' + $Id) }
+    if ($Id -eq 'ffmpeg' -and (Get-QPetSuiteProperty $Spec 'probeEntryPoint') -cnotin $required) {
+        throw 'The pinned FFmpeg package must also supply ffprobe.'
+    }
+    $archiveRoot = Get-QPetSuiteProperty $Spec 'archiveRoot' ''
+    foreach ($relative in @($required) + @($archiveRoot)) {
+        if ($relative -and ([IO.Path]::IsPathRooted($relative) -or
+            $relative -match '(^[\\/]|:|(^|[\\/])\.\.([\\/]|$))')) {
+            throw ('Native runtime package paths must be relative: ' + $Id)
+        }
+    }
+}
+
+function Install-QPetSuiteArchiveRuntime {
+    param([string]$Root, [ValidateSet('git', 'ffmpeg')][string]$Id, $Spec)
+    Assert-QPetSuiteRuntimeSpec $Id $Spec
+    $relativeTarget = 'runtime/' + $Id + '/' + $Spec.version
+    $target = Assert-QPetSuiteGeneratedPath $Root $relativeTarget
+    $markerName = '.qpet-runtime.json'
+    $required = @($Spec.requiredFiles)
+    if (Test-Path -LiteralPath $target) {
+        $record = Read-QPetSuiteJson (Join-Path $target $markerName)
+        if (!$record -or (Get-QPetSuiteProperty $record 'schemaVersion') -ne 1 -or (Get-QPetSuiteProperty $record 'id') -cne $Id -or
+            (Get-QPetSuiteProperty $record 'version') -cne $Spec.version -or
+            (Get-QPetSuiteProperty $record 'archiveSha256') -ine $Spec.artifact.sha256) {
+            throw ('An unverified native runtime already exists at ' + $relativeTarget + '. It was not overwritten.')
+        }
+        # These are relative paths and content hashes only; the record remains
+        # valid after moving the project. Never reuse an old absolute executable.
+        $hashes = Get-QPetSuiteProperty $record 'files'
+        foreach ($relative in $required) {
+            $path = Join-Path $target $relative
+            $expected = Get-QPetSuiteProperty $hashes $relative ''
+            if (!(Test-Path -LiteralPath $path -PathType Leaf) -or $expected -notmatch '^[0-9a-fA-F]{64}$' -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $expected) {
+                throw ('The managed ' + $Id + ' package is incomplete or changed: ' + $relativeTarget + '/' + $relative)
+            }
+        }
+        return $target
+    }
+    [void](Assert-QPetSuiteGeneratedPath $Root 'cache' -SkipChildren)
+    $archive = Get-QPetSuiteDownload $Root $Spec.artifact.url $Spec.artifact.filename $Spec.artifact.sha256
+    $staging = Join-Path $Root ('cache/native-' + $Id + '-' + [guid]::NewGuid().ToString('N'))
+    try {
+        Expand-QPetSuiteZip $archive $staging
+        $archiveRoot = Get-QPetSuiteProperty $Spec 'archiveRoot' ''
+        $source = if ($archiveRoot) { Join-Path $staging $archiveRoot } else { $staging }
+        $hashes = [ordered]@{}
+        foreach ($relative in $required) {
+            $path = Join-Path $source $relative
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw ('The verified ' + $Id + ' ZIP is missing ' + $relative) }
+            $hashes[$relative] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        Write-QPetSuiteJson (Join-Path $source $markerName) @{ schemaVersion = 1; id = $Id; version = $Spec.version
+            archiveSha256 = $Spec.artifact.sha256; files = $hashes }
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+        # Preserve the entire verified upstream distribution: Git needs its
+        # bundled DLLs/helpers, and both archives carry licensing documentation.
+        [IO.Directory]::Move($source, $target)
+    } finally { if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force } }
+    return $target
+}
+
+function Install-QPetSuiteGit {
+    param([string]$Root, $Manifest)
+    $target = Install-QPetSuiteArchiveRuntime $Root 'git' $Manifest.bootstrap.git
+    return (Join-Path $target $Manifest.bootstrap.git.entryPoint)
+}
+
+function Install-QPetSuiteFfmpeg {
+    param([string]$Root, $Manifest)
+    $spec = $Manifest.bootstrap.ffmpeg
+    $target = Install-QPetSuiteArchiveRuntime $Root 'ffmpeg' $spec
+    return [pscustomobject]@{ ffmpeg = (Join-Path $target $spec.entryPoint); ffprobe = (Join-Path $target $spec.probeEntryPoint) }
 }
 
 function Install-QPetSuiteUv {
@@ -719,10 +813,18 @@ function Get-QPetSuiteStatus {
             buildId = (Get-QPetSuiteProperty (Get-QPetSuiteProperty $installation 'sourceBuild') 'buildId')
             health = $health; message = $message; url = ('http://127.0.0.1:' + $webPort + '/') }
     }
+    $runtimes = @()
+    foreach ($id in @('git', 'ffmpeg', 'ffprobe')) {
+        $path = Get-QPetSuiteProperty (Get-QPetSuiteProperty $installation 'paths') $id
+        $present = [bool](!$relocation -and $path -and (Test-Path -LiteralPath $path -PathType Leaf))
+        $runtimes += [pscustomobject]@{ id = $id; installed = $present; executable = $path
+            version = (Get-QPetSuiteProperty (Get-QPetSuiteProperty $installation 'runtimeVersions') $id '')
+            health = $(if ($relocation) { 'relocation-required' } elseif ($present) { 'installed' } else { 'not-installed' }) }
+    }
     return [pscustomobject]@{ schemaVersion = 1; root = $Root; installed = [bool]$installation; relocationRequired = [bool]$relocation
         qpetHome = (Get-QPetSuiteProperty $installation 'qpetHome'); sourceMode = (Get-QPetSuiteProperty $installation 'sourceMode' 'Release')
         sourceBuild = (Get-QPetSuiteProperty $installation 'sourceBuild')
-        components = $items; startup = (Get-QPetSuiteStartup $Root); checkedAt = [DateTime]::UtcNow.ToString('o') }
+        components = $items; runtimes = $runtimes; startup = (Get-QPetSuiteStartup $Root); checkedAt = [DateTime]::UtcNow.ToString('o') }
 }
 
 function Get-QPetSuiteStartup {

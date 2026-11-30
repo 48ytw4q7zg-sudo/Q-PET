@@ -1,7 +1,8 @@
 import asyncio
 import os
 import time
-from collections.abc import Callable, Coroutine
+import uuid
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,40 @@ from .message_parts_helper import (
 from .request_flags import resolve_webchat_request_flags
 from .webchat_event import WebChatMessageEvent
 from .webchat_queue_mgr import WebChatQueueMgr, webchat_queue_mgr
+
+
+# Q-PET integration: opt-in, owner-specific late delivery. Native users and
+# active request streams retain the upstream behavior. A plugin owns its
+# registration and removes exactly that callback when it is unloaded.
+_session_delivery_observers: dict[
+    tuple[str, str], Callable[[str, MessageChain, str], Awaitable[None]]
+] = {}
+
+
+def register_session_delivery_observer(
+    owner: str,
+    session_prefix: str,
+    observer: Callable[[str, MessageChain, str], Awaitable[None]],
+) -> Callable[[], None]:
+    if not owner.startswith("api_key:") or "!" in owner or not session_prefix:
+        raise ValueError("Invalid session delivery observer owner.")
+    key = (owner, session_prefix)
+    _session_delivery_observers[key] = observer
+
+    def unregister() -> None:
+        if _session_delivery_observers.get(key) is observer:
+            _session_delivery_observers.pop(key, None)
+
+    return unregister
+
+
+async def _notify_late_delivery(session_id: str, message: MessageChain) -> None:
+    parts = session_id.split("!", 2)
+    if len(parts) != 3 or parts[0] != "webchat":
+        return
+    for (owner, prefix), callback in tuple(_session_delivery_observers.items()):
+        if parts[1] == owner and parts[2].startswith(prefix):
+            await callback(session_id, message, "astr-late-" + uuid.uuid4().hex)
 
 
 def _extract_conversation_id(session_id: str) -> str:
@@ -96,6 +131,14 @@ class WebChatAdapter(Platform):
             req_id for req_id in active_request_ids if not req_id.startswith("ws_sub_")
         ]
         target_request_ids = stream_request_ids or active_request_ids
+
+        if not stream_request_ids:
+            try:
+                await _notify_late_delivery(session.session_id, message_chain)
+            except Exception as exc:
+                # Never expose the message, credentials, paths or callback
+                # payload in logs. The plugin keeps durable delivery status.
+                logger.error(f"[WebChatAdapter] Late delivery observer failed ({type(exc).__name__})")
 
         if not target_request_ids:
             # No active streams to consume this proactive message.

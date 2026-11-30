@@ -26,6 +26,21 @@
 - 原因：Windows 真实 Host/Planner 测试发现，`tool_search` 能发现 `qpet_lookup`，随后恢复 Schema 的代码却遗漏平台。受平台限制的工具因此被排除，参数过滤器把模型的必填 `query` 清空，插件最终收到缺少参数的调用。修复没有取消平台检查，也没有为缺失查询伪造默认内容。
 - 验证：`check_maibot_host_contract.py` 使用实际安装的 Host、组件注册表、参数过滤器和 Runner RPC 信封，检查正确平台保留 `query`、不相关平台拒绝、模型伪造身份被移除，以及真实 Runner 将调用传入插件；完整运行仍由真实 MaiBot 和三进程协作 smoke 验证。
 
+## AstrBot 受管 WebChat 会话的延迟消息
+
+- 文件：`vendor/astrbot/astrbot/core/platform/sources/webchat/webchat_adapter.py`。
+- 改动：增加可注销的会话发送观察器。只有明确登记的 API Key 身份和会话前缀匹配、且该会话没有活动 SSE 请求队列时才调用；原生聊天用户、其他 Key、普通请求中的流式回复继续使用上游路径。被动 WebSocket 订阅不阻止延迟投递。
+- 消费方：`integrations/astrbot_plugin_qpet`，只登记 Q-PET 自己的 `api_key:<keyId>` 与 `qpet-` 会话；以固定投递 ID 回调 Q-PET，再由 Q-PET 的已持久化会话映射与出站记录检查授权和实际发送结果。
+- 持久化：待发送消息存于 AstrBot 私有 `data/plugin_data/qpet_deliveries`。断线后先查同一投递 ID 的回执；已发送不重发，结果不确定保留 `uncertain`，不会重新运行模型或工具。令牌仍只从私有统一配置读取，不进入队列文件。
+- 媒体：只提交限量内联数据。公开媒体经逐次 DNS/重定向校验下载，本地媒体必须位于受管 attachments、webchat/imgs 或 temp 目录，禁止借助上游任意路径转换函数读取配置；停用语音输出时明确记录失败。文件能否最终送达由 Q-PET 所在渠道决定，不能把无发送回执的操作记成成功。
+- 验证：`integrations/tests/astrbot_runtime_checks.py` 使用实际 AstrBot Context、CronJobManager、CronMessageEvent、WebChatAdapter、FunctionTool 与 SQLite，验证 SSE 关闭后定时结果返回、活动 SSE 不重复回调、其他身份不受影响、被动订阅与受限媒体；`test_astrbot_services.py` 验证真实 HTTP 回执丢失、重启、相同 ID、未知与不确定结果。
+
+## MaiBot 的标准 OpenAI 兼容语音模型
+
+- 文件：`vendor/maibot/src/llm_models/model_client/openai_client.py`。
+- 改动：保留 DeepSeek 与 Step 原有专用协议，为用户在统一页面明确指定的其他 TTS 模型使用标准 `/audio/speech` 请求，携带完整模型 ID、音色与 `response_format=wav`；普通聊天模型不会自动分配到 TTS 任务。
+- 验证：回复必须具有兼容的音频类型、实际 RIFF/WAVE 文件头与完整长度，JSON 错误或截断音频不会作为语音发送。`check_maibot_host_contract.py` 在真实本地 MaiBot wheel 的 OpenAI 客户端与真实 OpenAI SDK 上运行本机 HTTP 测试，覆盖标准语音模型、原有厂商分支及错误媒体。
+
 ## 构建与分发
 
 - `vendor/maibot/src/A_memorix/.gitattributes` 为自动识别的文本指定 `eol=lf`。该子目录的上游属性覆盖根目录规则，Windows 的 `core.autocrlf=true` 原本会改写 155 个检出文件，导致同一源码的校验不一致。保留逐字节校验，并用真实 Git 检出回归测试确认 LF 与发布 ZIP 一致。

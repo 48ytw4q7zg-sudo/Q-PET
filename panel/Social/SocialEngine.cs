@@ -28,7 +28,7 @@ internal sealed record SocialSettings
     public string Until {get;init;}="21:30";
     public int CooldownMinutes {get;init;}=180;
 }
-internal sealed record PetBubble(string Id,string Text,DateTimeOffset At);
+internal sealed record PetBubble(string Id,string Text,DateTimeOffset At,PetAttachment[]? Attachments=null);
 internal sealed record PetAction(string Id,string Gesture,DateTimeOffset At);
 
 internal sealed class SocialEngine : IAsyncDisposable
@@ -41,6 +41,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     private readonly Persona persona=new(AppContext.BaseDirectory);
     private readonly CompanionMemory memory;
     private readonly CompanionMemory cooperationMemory;
+    private readonly CooperationMediaStore mediaStore;
     private readonly LocalModel models;
     private readonly QqBridge qq;
     private readonly QqCredential qqCredential;
@@ -93,6 +94,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     internal SocialEngine(string directory)
     {
         root=Path.Combine(directory,"social");Directory.CreateDirectory(root);
+        mediaStore=new(Path.Combine(root,"cooperation-media"));
         memory=new(root);cooperationMemory=new(Path.Combine(root,"cooperation"));models=new(root);qqCredential=new(root);
         var catalog=models.Describe();
         config=Load("settings.json",new SocialSettings{ModelEnabled=catalog.Available,ModelId=catalog.DefaultModel});
@@ -269,12 +271,13 @@ internal sealed class SocialEngine : IAsyncDisposable
         if(!CooperationOptions.Load(suiteConfigFile()).Allows(scope))return new("failed",Error:"此会话已撤销授权。");
         if(scope.Kind=="desktop"){
             var text=string.Concat(segments.Select(s=>s?["type"]?.GetValue<string>()=="text"?s?["data"]?["text"]?.ToString():
-                s?["type"]?.GetValue<string>()=="image"?"[图片]":""));
-            if(string.IsNullOrWhiteSpace(text))return new("failed",Error:"桌面没有可显示的文本。");
+                s?["type"]?.GetValue<string>() switch{"image"=>"[图片]","record"=>"[语音]","video"=>"[视频]","file"=>"[文件]",_=>""}));
+            var attachments=await mediaStore.SaveAsync(segments,ct);
+            if(string.IsNullOrWhiteSpace(text)&&attachments.Length==0)return new("failed",Error:"桌面没有可显示的内容。");
             var id="desktop-"+Guid.NewGuid().ToString("N");var now=DateTimeOffset.UtcNow;
             RememberSent(Owner,id,text);
             cooperationMemory.Record(scope.Key,id,"Q-PET",text,true,now,true);
-            lock(meta){delivery=delivery with{LastBubble=new(id,text,now)};Save("delivery.json",delivery);}
+            lock(meta){delivery=delivery with{LastBubble=new(id,text,now,attachments)};Save("delivery.json",delivery);}
             return new("sent");
         }
         var result=await qq.SendSegmentsAsync(SocialScope(scope),segments,scope.BotQq,ct,scope.Id);
@@ -305,6 +308,30 @@ internal sealed class SocialEngine : IAsyncDisposable
             memory=new{m.Card,m.ResumeCue,m.Intents},lastBubble=delivery.LastBubble,archiveCount=(int?)null};
     }
     internal PetBubble? Bubble(){lock(meta)return delivery.LastBubble;}
+    internal (string Path,PetAttachment Meta)? Media(string id)=>mediaStore.Find(id);
+    private readonly SemaphoreSlim diagnosticGate=new(1,1);
+    internal async Task<object> TestDialogueAsync(CancellationToken ct)
+    {
+        if(!await diagnosticGate.WaitAsync(0,ct))return new{ok=false,accepted=false,message="已有 Agent 测试正在进行，请等待结果。"};
+        try{
+            RefreshSuite();
+            var testId="diagnostic-"+Guid.NewGuid().ToString("N");
+            const string prompt="这是一条桌面对话链路测试。请用当前角色口吻简短回复：已经可以在 Q-PET 中和你交流。不要创建定时任务或发送 QQ 消息。";
+            if(Cooperation.Enabled&&Cooperation.DialogueAgent!="qpet"){
+                var result=await Cooperation.SubmitAsync(new(new("desktop","desktop","qpet"),testId,"desktop","你",prompt,null,true,false,false,DateTimeOffset.UtcNow),ct);
+                return new{ok=result.Status=="sent",accepted=result.Accepted,taskId=testId,
+                    message=result.Error??(result.Status=="sent"?"所选 Agent 已完成回复并投递桌面。":
+                    result.Status=="accepted"?"MaiBot 已接纳测试，实际自主回复将显示在桌面；接纳不代表已生成回复。":"Agent 状态："+result.Status)};
+            }
+            if(!config.ModelEnabled)return new{ok=false,accepted=false,message="请先保存并启用统一模型，再测试实际 Agent。"};
+            var plan=await TalkAsync(prompt,ct);
+            var text=string.Join(" ",plan.Lines.Select(line=>line.Text));
+            var actual=plan.Route!="offline"&&!plan.Route.Contains("error",StringComparison.Ordinal)&&!string.IsNullOrWhiteSpace(text);
+            if(actual){lock(meta){delivery=delivery with{LastBubble=new(testId,text,DateTimeOffset.UtcNow)};Save("delivery.json",delivery);}}
+            return new{ok=actual,accepted=actual,taskId=testId,message=actual?"Q-PET 已通过所选 Agent/模型完成回复，结果已投递桌面。":
+                "实际 Agent 未完成测试："+modelStatus};
+        }finally{diagnosticGate.Release();}
+    }
     private void PrepareModelDiagnostic(string? id=null)
     {
         RefreshSuite();
@@ -360,6 +387,28 @@ internal sealed class SocialEngine : IAsyncDisposable
     {
         if(string.IsNullOrWhiteSpace(input)||input.Length>120)throw new ArgumentException("请输入 1 至 120 个字符。");
         return await DecideAsync(new(Owner,Guid.NewGuid().ToString("N"),"你",input,true,true,false,false,null,DateTimeOffset.UtcNow),false,ct);
+    }
+    internal async Task<SocialPlan> TalkMediaAsync(string input,JsonArray attachments,CancellationToken ct)
+    {
+        RefreshSuite();
+        if(!Cooperation.Enabled||Cooperation.DialogueAgent=="qpet")throw new ArgumentException("附件对话需要在统一组件选择 MaiBot 或 AstrBot 并保存设置。");
+        if(input.Length>120||attachments.Count is <1 or >8)throw new ArgumentException("请输入不超过 120 字，并选择 1 至 8 个附件。");
+        var total=0;
+        foreach(var attachment in attachments){
+            var type=attachment?["type"]?.ToString();
+            var file=attachment?["data"]?["file"]?.ToString()??"";
+            if(type is not ("image" or "record" or "video" or "file")||!file.StartsWith("base64://",StringComparison.Ordinal))
+                throw new ArgumentException("桌面附件必须是通过文件选择器上传的图片、音频、视频或文件。");
+            if(Cooperation.DialogueAgent=="maibot"&&type is "video" or "file")
+                throw new ArgumentException("MaiBot 当前桥接支持图片和音频；视频或普通文件请切换到 AstrBot 对话。");
+            total+=(await CooperationMedia.ReadAsync(file,ct)).Length;
+            if(total>CooperationMedia.MaxTotalBytes)throw new ArgumentException("附件合计不能超过 5 MiB。");
+        }
+        var text=string.IsNullOrWhiteSpace(input)?"请查看我发送的附件。":input;
+        var segments=new JsonArray(new JsonObject{["type"]="text",["data"]=new JsonObject{["text"]=text}});
+        foreach(var attachment in attachments)segments.Add(attachment?.DeepClone());
+        using var doc=JsonDocument.Parse(segments.ToJsonString());
+        return await DecideAsync(new Incoming(Owner,Guid.NewGuid().ToString("N"),"你",text,true,true,false,false,null,DateTimeOffset.UtcNow){Segments=doc.RootElement.Clone()},false,ct);
     }
     internal Task<SocialPlan> SimulateAsync(string text,bool addressed,bool quoteOther,CancellationToken ct)=>
         DecideAsync(new("simulation","sim-"+Guid.NewGuid().ToString("N"),"模拟群友",text,false,addressed,false,quoteOther,quoteOther?"another":null,DateTimeOffset.UtcNow),true,ct);

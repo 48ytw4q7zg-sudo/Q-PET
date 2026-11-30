@@ -8,6 +8,7 @@
     {"$ref": "#/$defs/incoming"},
     {"$ref": "#/$defs/bind"},
     {"$ref": "#/$defs/delivery"},
+    {"$ref": "#/$defs/astrDelivery"},
     {"$ref": "#/$defs/tool"},
     {"$ref": "#/$defs/action"}
   ],
@@ -53,6 +54,15 @@
     "tool": {
       "type": "object", "required": ["protocol", "streamId", "taskId", "query"], "additionalProperties": false,
       "properties": {"protocol": {"$ref": "#/$defs/protocol"}, "streamId": {"$ref": "#/$defs/id"}, "taskId": {"$ref": "#/$defs/id"}, "query": {"type": "string", "minLength": 1, "maxLength": 16000}}
+    },
+    "astrDelivery": {
+      "type": "object", "required": ["protocol", "sessionId", "deliveryId", "segments"], "additionalProperties": false,
+      "properties": {"protocol": {"$ref": "#/$defs/protocol"}, "sessionId": {"$ref": "#/$defs/id"}, "deliveryId": {"$ref": "#/$defs/id"}, "segments": {"$ref": "#/$defs/segments"}}
+    },
+    "astrDeliveryReceipt": {
+      "type": "object", "required": ["ok", "status"], "additionalProperties": false,
+      "properties": {"ok": {"type": "boolean"}, "status": {"enum": ["sent", "failed", "uncertain", "not_found", "pending"]},
+        "receipt": {"type": ["integer", "null"]}, "error": {"type": ["string", "null"]}}
     },
     "action": {
       "type": "object", "required": ["protocol", "sessionId", "action"], "additionalProperties": false,

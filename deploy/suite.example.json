@@ -40,5 +40,31 @@
     "astrbotApiKey": "",
     "astrbotKeyId": "",
     "astrbotConfigId": "default"
+  },
+  "capabilities": {
+    "vision": {
+      "mode": "native",
+      "modelId": ""
+    },
+    "stt": {
+      "mode": "native",
+      "modelId": ""
+    },
+    "tts": {
+      "mode": "native",
+      "modelId": "",
+      "voice": "alloy"
+    },
+    "embedding": {
+      "mode": "native",
+      "modelId": ""
+    },
+    "urlReaderEnabled": true
+  },
+  "persona": {
+    "mode": "native",
+    "name": "",
+    "prompt": "",
+    "voice": ""
   }
 }

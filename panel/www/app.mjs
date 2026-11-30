@@ -1,6 +1,7 @@
 import { createStage } from './renderer.mjs';
 import { initSocial } from './social.mjs';
 import { initSuite } from './suite.mjs';
+import {fileSegments,renderAttachments} from './media-view.mjs';
 
 const PHASE_TEXT = { idle: '闲置', working: '工作中', waiting: '等待中', completed: '已完成', failed: '失败' };
 const DIARY_TEXT = { pat: '摸摸', feed: '喂食', checkin: '签到', doze: '打盹', stretch: '伸懒腰', coffee: '喝咖啡', snack: '吃点心', blush: '害羞', cube: '方块', surprise: '惊喜' };
@@ -137,7 +138,10 @@ function applySnapshot(snap) {
   render();
   if (typeof snap.feedback === 'string' && snap.feedback) text('feedback', snap.feedback);
   else if(phaseChanged && snap.phaseLine) text('feedback',snap.phaseLine);
-  if(snap.socialBubble?.id && snap.socialBubble.id!==state.lastBubble){state.lastBubble=snap.socialBubble.id;text('feedback',snap.socialBubble.text);}
+  if(snap.socialBubble?.id && snap.socialBubble.id!==state.lastBubble){
+    state.lastBubble=snap.socialBubble.id;text('feedback',snap.socialBubble.text);
+    renderAttachments($('homeAttachments'),snap.socialBubble.attachments);
+  }
   stage.update(snap);
   if (toolFailed) stage.play('surprise');
   if (snap.gesture) stage.play(snap.gesture);
@@ -478,10 +482,12 @@ $('talkForm').addEventListener('submit',async event=>{
   event.preventDefault();
   if(state.busy)return;
   const input=$('sayToPet'), original=input.value;
-  if(!original.trim())return;
+  if(!original.trim()&&!$('talkFiles').files.length)return;
   state.busy=true;state.actionError='';const submit=event.currentTarget.querySelector('button');submit.disabled=true;
   try{
-    applySnapshot(await queue(()=>request('/api/talk',{text:original})));
+    const attachments=await fileSegments($('talkFiles').files);
+    applySnapshot(await queue(()=>request('/api/talk',{text:original,...(attachments.length?{attachments}:{})})));
+    $('talkFiles').value='';
     if(input.value===original)input.value='';
   }catch(err){state.actionError=err.message||'没接上，再试一次';showNotice(state.actionError,'error');}
   finally{state.busy=false;submit.disabled=false;render();}

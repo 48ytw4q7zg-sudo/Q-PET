@@ -2,12 +2,12 @@
 
 **一个仓库、一份源码、一个安装入口。** Q-PET 包含 LLBot、AstrBot、MaiBot 及配套适配器的固定源码，构建后由 Q-PET 统一配置、启动和调用。默认把主要程序、独立运行环境和数据放在项目里的 `.runtime/`；换电脑时下载这个仓库并执行同一个安装器即可。
 
-[下载完整源码 ZIP](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [逐步安装指南](INSTALL-WINDOWS.md) · [实际协作协议与验收](COOPERATION.md) · [上游致谢](CREDITS.md) · [来源、版本与许可证](third_party/UPSTREAMS.md)
+[下载完整源码 ZIP](https://github.com/48ytw4q7zg-sudo/Q-PET/archive/refs/heads/main.zip) · [逐步安装指南](INSTALL-WINDOWS.md) · [安装后能做什么](CAPABILITIES.md) · [实际协作协议与验收](COOPERATION.md) · [上游致谢](CREDITS.md) · [来源、版本与许可证](third_party/UPSTREAMS.md)
 
 ## 第一次使用
 
 1. 在 **Windows x64** 上把整个仓库解压到短路径，例如 `D:\Q-PET`。不要直接在压缩包预览里运行脚本。
-2. 双击 **`Install-QPetSuite.cmd`**。安装器自动准备私有 .NET 10、Node 24、uv、Python 3.12/3.13、Yarn、pnpm、Bun，构建仓库内源码和前端，再安装桌宠。首次安装需要联网下载工具、依赖和已校验的 NTQQ 原生资源。
+2. 双击 **`Install-QPetSuite.cmd`**。安装器自动准备私有 .NET 10、Node 24、uv、Python 3.12/3.13、Yarn、pnpm、Bun、Git、FFmpeg/ffprobe，构建仓库内源码和前端，再安装桌宠。首次安装需要联网下载工具、依赖和已校验的 NTQQ 原生资源；下载 ZIP 使用者也无需另外安装 Git 才能加载插件。
 3. 进入桌宠设置的 **统一组件**，先勾选 **启用实时模型**。填写 OpenAI 兼容 API 根地址和 API Key，点击 **获取模型列表**，选完整模型 ID，再点 **测试所选模型**。测试不会自动开启实时模型。可用本机代理，也可直接用远端 HTTPS 服务；不必额外安装 CLIProxyAPI 或 CC Switch。
 4. 在 **运行方式** 中选择 **统一协作（推荐）**，选择 **MaiBot / AstrBot / Q-PET** 对话引擎。MaiBot 可以把工具任务交给 AstrBot；AstrBot 可调用 Q-PET 的角色状态、当前会话上下文和动作。点击 **保存设置并启动**，由统一控制器应用配置并重新启动组件。
 5. 先在桌面聊天。需要 QQ 时，再填机器人 QQ、主人 QQ、允许的协作群，并在 LLBot 管理页完成上游 Auth Token 与 QQ 登录。**模型 API Key 不能代替 QQ 登录或 LLBot 授权。**
@@ -15,7 +15,11 @@
 
 整套安装后，**统一组件是模型开关、API、Agent、QQ 连接和授权范围的配置入口**。“连接与记忆”页仍可调整参与度、主动发言和记忆；其中由套件管理的连接与模型字段会显示为只读，并提供跳转按钮。这样关闭实时模型或更换 Agent 时，桌宠与协作组件使用同一份配置。单独安装桌宠时，原来的配置入口继续可用。
 
-安装后仍保留上游完整管理功能。插件、知识库、视觉、语音、embedding 和第三方工具可继续在对应原生管理页配置；这些能力需要其对应模型或服务，文本 API 测试通过不会自动变成所有插件均已配置。
+**统一页面还可选择视觉、语音识别、语音合成和 embedding 模型，编辑共用角色，并选择 AstrBot 原生 Agent 配置。** 这些可选能力默认保留原生设置；选择“使用统一接口”时只填写该能力的实际模型 ID，共用已保存的 API 地址与 Key。不会把文字模型冒充语音或向量模型。
+
+桌面和主面板可以直接选择附件；回复中的图片可查看、语音和视频可手动播放、文件可下载。MaiBot 可把查询任务交给 AstrBot，内置 `qpet_read_url` 可读取明确给出的公开网址，无需额外搜索服务 Key。AstrBot 的延迟任务结果也能回到原来的 Q-PET 会话。点击 **测试当前 Agent** 验证实际协作入口；“测试所选模型”只验证模型接口，两者分别显示结果。
+
+安装后保留上游管理页、插件市场、知识库和原生 Agent 配置。已配置的第三方服务、平台专属插件、知识库资料、QQ 登录仍有自己的输入条件；可查看 [能力与配置对照表](CAPABILITIES.md)。协作使用 AstrBot WebChat Agent，不会把这类会话假装成原生 QQ 事件；需要原生 QQ 事件的插件可在独立群分工模式中使用。
 
 ![Q-PET 的工作、等待、验收与受阻状态](previews/states.gif)
 

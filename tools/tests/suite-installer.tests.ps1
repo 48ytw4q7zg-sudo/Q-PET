@@ -44,6 +44,18 @@ Set-QPetSuiteEnvironment $Root $null
 if ($env:PYTHONUTF8 -cne '1' -or $env:PYTHONIOENCODING -cne 'utf-8') { throw 'Managed Python must use UTF-8.' }
 if ($env:UV_MANAGED_PYTHON -cne '1') { throw 'The suite must not select an external Python environment.' }
 if (Test-Path -LiteralPath $Root) { throw 'Preparing the environment must not create runtime files.' }
+$env:PATH = 'unrelated-global-tools'
+$git = Join-Path $Root 'runtime/git/fixture/cmd/git.exe'
+$ffmpeg = Join-Path $Root 'runtime/ffmpeg/fixture/bin/ffmpeg.exe'
+$ffprobe = Join-Path $Root 'runtime/ffmpeg/fixture/bin/ffprobe.exe'
+Set-QPetSuiteEnvironment $Root ([pscustomobject]@{ paths = [pscustomobject]@{ git = $git; ffmpeg = $ffmpeg; ffprobe = $ffprobe } })
+$segments = @($env:PATH -split [regex]::Escape([string][IO.Path]::PathSeparator))
+if ($segments[1] -cne (Split-Path -Parent $git) -or $segments[2] -cne (Split-Path -Parent $ffmpeg)) {
+    throw 'Managed Git and media helpers must take precedence over global tools for all children.'
+}
+if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -ne 1) {
+    throw 'FFmpeg and ffprobe must share one PATH entry.'
+}
 '@ | Set-Content -LiteralPath $environmentProbe -Encoding ASCII
     & $shell -NoProfile -File $environmentProbe -ModulePath (Join-Path $repo 'tools/suite/QPetSuite.psm1') -Root $planRoot
     Assert-That ($LASTEXITCODE -eq 0) 'Python startup must support Unicode on non-Chinese Windows consoles.'
@@ -110,6 +122,57 @@ if (Test-Path -LiteralPath $Root) { throw 'Preparing the environment must not cr
     $validTarget = Join-Path $testRoot 'normal archive output'
     Expand-QPetSuiteZip $validArchive $validTarget
     Assert-That ([IO.File]::ReadAllText((Join-Path $validTarget 'nested\fixture.txt')) -ceq 'verified normal archive') 'Normal ZIP files must extract successfully.'
+
+    # Install from a verified local cache on both platforms. The complete
+    # package (helpers, DLLs, licenses) must survive installation and relocation,
+    # not just the top-level executable. No network or executable fixture runs.
+    $nativeRoot = Join-Path $testRoot 'native runtimes before move'
+    [void][IO.Directory]::CreateDirectory((Join-Path $nativeRoot 'cache'))
+    $nativeManifest = [pscustomobject]@{ bootstrap = [pscustomobject]@{} }
+    foreach ($id in @('git', 'ffmpeg')) {
+        $spec = Get-QPetSuiteProperty $manifest.bootstrap $id | ConvertTo-Json -Depth 15 | ConvertFrom-Json
+        $spec.artifact.url = 'https://github.com/qpet-fixture/' + $spec.artifact.filename
+        $nativeManifest.bootstrap | Add-Member -NotePropertyName $id -NotePropertyValue $spec
+        $source = Join-Path $testRoot ('native archive source-' + $id)
+        $archiveRoot = Get-QPetSuiteProperty $spec 'archiveRoot' ''
+        $package = if ($archiveRoot) { Join-Path $source $archiveRoot } else { $source }
+        foreach ($relative in @($spec.requiredFiles) + @('dependencies/extra-library.dll', 'licenses/extra-notice.txt')) {
+            $file = Join-Path $package $relative
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $file))
+            [IO.File]::WriteAllText($file, ('native fixture: ' + $relative))
+        }
+        $archive = Join-Path $nativeRoot ('cache/' + $spec.artifact.filename)
+        [IO.Compression.ZipFile]::CreateFromDirectory($source, $archive)
+        $spec.artifact.sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $gitEntry = Install-QPetSuiteGit $nativeRoot $nativeManifest
+    $media = Install-QPetSuiteFfmpeg $nativeRoot $nativeManifest
+    foreach ($id in @('git', 'ffmpeg')) {
+        $spec = Get-QPetSuiteProperty $nativeManifest.bootstrap $id
+        $target = Join-Path $nativeRoot ('runtime/' + $id + '/' + $spec.version)
+        Assert-That (Test-Path -LiteralPath (Join-Path $target 'dependencies/extra-library.dll')) 'Runtime dependencies must stay with their executable.'
+        Assert-That (Test-Path -LiteralPath (Join-Path $target 'licenses/extra-notice.txt')) 'Upstream notices must not be discarded.'
+    }
+    Assert-That ((Install-QPetSuiteGit $nativeRoot $nativeManifest) -ceq $gitEntry) 'A matching installed runtime must be reusable without network.'
+    $nativeMoved = Join-Path $testRoot 'native runtimes after move'
+    [IO.Directory]::Move($nativeRoot, $nativeMoved)
+    $movedGit = Install-QPetSuiteGit $nativeMoved $nativeManifest
+    $movedMedia = Install-QPetSuiteFfmpeg $nativeMoved $nativeManifest
+    Assert-That ($movedGit.StartsWith($nativeMoved) -and $movedMedia.ffmpeg.StartsWith($nativeMoved) -and $movedMedia.ffprobe.StartsWith($nativeMoved)) 'Runtime paths must be recalculated from the current root after a physical move.'
+    Assert-That (!(Test-Path -LiteralPath $nativeRoot)) 'A native runtime must remain usable without the original folder.'
+    Write-QPetSuiteJson (Join-Path $nativeMoved 'state/install.json') @{ schemaVersion = 1; root = $nativeMoved
+        paths = @{ git = $movedGit; ffmpeg = $movedMedia.ffmpeg; ffprobe = $movedMedia.ffprobe }
+        runtimeVersions = @{ git = 'fixture-git'; ffmpeg = 'fixture-ffmpeg'; ffprobe = 'fixture-ffprobe' } }
+    $nativeStatus = Get-QPetSuiteStatus $nativeMoved
+    Assert-That (@($nativeStatus.runtimes | Where-Object { $_.installed -and $_.health -ceq 'installed' }).Count -eq 3) 'Status must identify the three installed native tools.'
+    [IO.File]::WriteAllText($movedMedia.ffprobe, 'unexpected replacement')
+    Assert-Throws { Install-QPetSuiteFfmpeg $nativeMoved $nativeManifest } 'A changed required executable cannot be reported as a verified cache hit.'
+    $badRuntime = $nativeManifest.bootstrap.git | ConvertTo-Json -Depth 15 | ConvertFrom-Json
+    $badRuntime.version = '../outside'
+    Assert-Throws { Install-QPetSuiteArchiveRuntime $nativeMoved 'git' $badRuntime } 'A runtime version must not escape its private directory.'
+    $badRuntime.version = '1.0.0'
+    $badRuntime.requiredFiles += '../outside.txt'
+    Assert-Throws { Install-QPetSuiteArchiveRuntime $nativeMoved 'git' $badRuntime } 'Runtime package paths must reject traversal before extracting.'
 
     # ZIP extraction must reject traversal on both POSIX and Windows path spellings.
     foreach ($name in @('../outside.txt', 'folder/../../outside.txt', 'C:/outside.txt')) {

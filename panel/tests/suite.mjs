@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseGroups, validateGroupOwnership, modelPatch, suitePatch } from '../www/suite.mjs';
+import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capabilityPatch, personaPatch, capabilityDescription } from '../www/suite.mjs';
 import { socialSettingsPatch } from '../www/social.mjs';
 
 test('group input accepts Chinese separators, preserves IDs as strings and removes exact duplicates', () => {
@@ -86,4 +86,46 @@ test('social activity saves cannot replay stale suite model, QQ identity or conn
     qqPoke: true, qqStickers: true, proactiveGroups: ['3333'] });
   assert.deepEqual(socialSettingsPatch(legacyForm, false), legacyForm);
   assert.equal(legacyForm.modelId, 'old-model');
+});
+
+test('optional model roles default to native and never infer audio or vectors from chat model', () => {
+  const roles = capabilityPatch(form);
+  for (const name of ['vision', 'stt', 'tts', 'embedding']) {
+    assert.equal(roles[name].mode, 'native');
+    assert.equal(roles[name].modelId, '');
+    assert.equal(Object.hasOwn(roles[name], 'apiKey'), false);
+  }
+  assert.equal(roles.urlReaderEnabled, true);
+  assert.throws(() => capabilityPatch({ ...form, sttMode: 'shared' }), /语音识别.*模型 ID/);
+  assert.throws(() => capabilityPatch({ visionMode: 'invalid' }), /管理方式/);
+});
+
+test('optional roles share the primary credential by reference and retain explicit types and ids', () => {
+  const value = suitePatch({ ...form, visionMode: 'shared', visionModelId: 'vendor/vision-model',
+    sttMode: 'disabled', ttsMode: 'shared', ttsModelId: 'vendor/voice-model', ttsVoice: 'coral',
+    embeddingMode: 'shared', embeddingModelId: 'vendor/vector-model', urlReaderEnabled: false });
+  assert.deepEqual(value.capabilities.vision, { mode: 'shared', modelId: 'vendor/vision-model' });
+  assert.deepEqual(value.capabilities.tts, { mode: 'shared', modelId: 'vendor/voice-model', voice: 'coral' });
+  assert.equal(value.capabilities.stt.mode, 'disabled');
+  assert.equal(value.capabilities.embedding.modelId, 'vendor/vector-model');
+  assert.equal(value.capabilities.urlReaderEnabled, false);
+  assert.equal(JSON.stringify(value.capabilities).includes(form.apiKey), false);
+});
+
+test('shared persona requires an explicit choice and all three editable fields', () => {
+  assert.equal(personaPatch({}).mode, 'native');
+  assert.throws(() => personaPatch({ personaMode: 'shared', personaName: '小鲸' }), /角色设定/);
+  const value = suitePatch({ ...form, personaMode: 'shared', personaName: ' 小鲸 ',
+    personaPrompt: ' 喜欢学习与分享 ', personaVoice: ' 简洁温和 ', astrbotConfigId: 'a-native-profile' });
+  assert.deepEqual(value.persona, { mode: 'shared', name: '小鲸', prompt: '喜欢学习与分享', voice: '简洁温和' });
+  assert.equal(value.cooperation.astrbotConfigId, 'a-native-profile');
+});
+
+test('capability feedback distinguishes actual configuration, processes and tests', () => {
+  assert.match(capabilityDescription({ mode: 'native' }, null), /等待读取实际组件配置/);
+  const configured = capabilityDescription({ mode: 'shared' }, { maibotConfigured: true, astrbotConfigured: false }, { maibot: true });
+  assert.match(configured, /MaiBot 已有任务配置，进程运行中/);
+  assert.match(configured, /AstrBot 未发现有效任务配置，进程未运行/);
+  assert.match(configured, /不代表模型能力已经测试通过/);
+  assert.match(capabilityDescription({ mode: 'disabled' }, {}), /已停用.*尚未执行/);
 });

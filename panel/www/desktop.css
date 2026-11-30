@@ -7,6 +7,11 @@
   --border: rgba(255, 255, 255, 0.14);
   --font: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
 }
+.cooperation-attachment { display: grid; gap: 4px; max-width: 100%; margin: 6px 0; }
+.cooperation-attachment img, .cooperation-attachment video { display: block; max-width: 100%; max-height: 160px; object-fit: contain; border-radius: 6px; }
+.cooperation-attachment audio { width: 100%; min-width: 0; height: 34px; }
+.cooperation-attachment a { color: inherit; overflow-wrap: anywhere; }
+#miniAttachments { max-height: 220px; overflow: auto; }
 * { box-sizing: border-box; }
 html, body {
   margin: 0;

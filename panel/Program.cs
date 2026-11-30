@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http.Features;
 using QPet.Social;
 using QPet.Integration;
 
@@ -182,12 +183,20 @@ internal static class Program
             if ((origin.Length > 0 && origin != "http://" + address) || (!page && site is "cross-site" or "same-site") ||
                (req.Method == "POST" && (origin != "http://" + address || req.Headers["X-Q-Pet"] != "panel" || !req.HasJsonContentType())))
             { context.Response.StatusCode = 403; return; }
+            // Only the authenticated same-origin conversation upload needs the
+            // larger body. Ordinary settings keep their 16 KiB ceiling.
+            if(req.Method=="POST"&&req.Path=="/api/talk"&&context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly:false } bodyLimit)
+                bodyLimit.MaxRequestBodySize=8*1024*1024;
             Interlocked.Exchange(ref lastRequest, Stopwatch.GetTimestamp());
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
             context.Response.Headers.CacheControl = "no-store";
-            context.Response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+            context.Response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; font-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
             try { await next(context); }
+            catch(BadHttpRequestException ex)when(!context.Response.HasStarted){
+                context.Response.StatusCode=ex.StatusCode;
+                await context.Response.WriteAsJsonAsync(new{error=ex.StatusCode==413?"请求超过此接口允许的大小。":"HTTP 请求格式无效。"});
+            }
             catch (Exception ex) when (!context.Response.HasStarted && ex is ArgumentException or JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
             {
                 context.Response.StatusCode = ex is ArgumentException or JsonException ? 400 : 422;
@@ -196,9 +205,19 @@ internal static class Program
         });
         app.MapGet("/api/state", async (CancellationToken ct) => Results.Json(await service.ReadAsync(ct), Json));
         app.MapGet("/api/suite", async (CancellationToken ct) => Results.Json(await suite.StateAsync(ct), Json));
+        app.MapGet("/api/suite/astrbot-configs", async (CancellationToken ct) => Results.Json(await suite.AstrBotConfigurationsAsync(ct), Json));
         app.MapGet("/api/cooperation",()=>Results.Json(new{
             runtime=service.Social.Cooperation.Snapshot,tasks=service.Social.Cooperation.RecentTasks,
             host=new{running=bridgeHost is not null,port=bridgeHost?.Port,error=bridgeError}},Json));
+        app.MapPost("/api/cooperation/test",async(CancellationToken ct)=>Results.Json(await service.Social.TestDialogueAsync(ct),Json));
+        app.MapGet("/api/cooperation/media/{id}",(string id,HttpContext context)=>{
+            var media=service.Social.Media(id);
+            if(media is null)return Results.NotFound();
+            var (path,meta)=media.Value;
+            // Unknown/active document formats are downloads, never same-origin HTML.
+            var inline=meta.ContentType.StartsWith("image/",StringComparison.Ordinal)||meta.ContentType.StartsWith("audio/",StringComparison.Ordinal)||meta.ContentType.StartsWith("video/",StringComparison.Ordinal);
+            return Results.File(path,meta.ContentType,fileDownloadName:inline?null:meta.Name,enableRangeProcessing:true);
+        });
         app.MapPost("/api/suite/models",async(HttpRequest request,CancellationToken ct)=>{
             using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
             return Results.Json(await suite.GetModelsAsync(doc.RootElement,ct),Json);
@@ -245,7 +264,12 @@ internal static class Program
             using var doc=await JsonDocument.ParseAsync(request.Body,cancellationToken:ct);
             if(doc.RootElement.ValueKind!=JsonValueKind.Object || !doc.RootElement.TryGetProperty("text",out var value) || value.ValueKind!=JsonValueKind.String)
                 throw new ArgumentException("请输入一句话。");
-            return Results.Json(await service.TalkAsync(value.GetString()!,ct),Json);
+            System.Text.Json.Nodes.JsonArray? attachments=null;
+            if(doc.RootElement.TryGetProperty("attachments",out var media)){
+                if(media.ValueKind!=JsonValueKind.Array)throw new ArgumentException("附件格式无效。");
+                attachments=System.Text.Json.Nodes.JsonNode.Parse(media.GetRawText())!.AsArray();
+            }
+            return Results.Json(await service.TalkAsync(value.GetString()!,ct,attachments),Json);
         });
         app.MapGet("/api/social/state",(HttpRequest req)=>Results.Json(service.Social.State(req.Query["scope"].FirstOrDefault()??SocialEngine.Owner),Json));
         app.MapGet("/api/social/qq/token",()=>Results.Json(service.Social.QqToken(),Json));
@@ -310,7 +334,7 @@ internal static class Program
             ["task-cards.mjs"] = "text/javascript",
             ["hit-test.mjs"] = "text/javascript",
             ["provider-ui.mjs"] = "text/javascript",
-            ["suite.mjs"] = "text/javascript", ["suite.css"] = "text/css",
+            ["suite.mjs"] = "text/javascript", ["suite.css"] = "text/css", ["media-view.mjs"] = "text/javascript",
             ["assets/spritesheet.webp"] = "image/webp",
             ["assets/gestures.webp"] = "image/webp",
             ["vendor/pixi.min.js"] = "text/javascript",

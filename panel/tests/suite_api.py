@@ -3,6 +3,7 @@
 No upstream process, QQ session, provider service or user credential is touched.
 """
 import argparse
+import base64
 import http.client
 import json
 import os
@@ -84,6 +85,26 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
         assert config.read_bytes() == original
         assert not (suite / "state").exists()
         assert request("/suite.mjs")[0] == 200 and request("/suite.css")[0] == 200
+        assert request("/media-view.mjs")[0] == 200, "shared media module must be in the production asset allowlist"
+        # A real HTTP body >16 KiB must reach the conversation validator; only
+        # this same-origin route has the 8 MiB attachment ceiling.
+        media_input = {"text": "attachment fixture", "attachments": [{"type": "image", "data": {
+            "file": "base64://" + base64.b64encode(b"x" * 20000).decode()}}]}
+        code, body = request("/api/talk", media_input)
+        assert code == 400 and "附件对话需要" in json.loads(body)["error"], (code, body[:100])
+        assert request("/api/talk", media_input, {"Origin": "https://outside.invalid"})[0] == 403
+        assert request("/api/suite/configuration", {"oversize": "x" * 20000})[0] == 413
+        # Media downloads use only content-addressed ids and serve unknown active
+        # formats as downloads, while preserving the panel's cross-origin guard.
+        store = profile / "social" / "cooperation-media"
+        store.mkdir(exist_ok=True)
+        media_id = "a" * 64
+        (store / media_id).write_bytes(b"<script>fixture</script>")
+        (store / (media_id + ".json")).write_text(json.dumps({"Id": media_id, "Type": "file", "Name": "fixture.html",
+            "ContentType": "application/octet-stream", "Size": 24}), encoding="utf-8")
+        assert request("/api/cooperation/media/" + media_id)[0] == 200
+        assert request("/api/cooperation/media/" + media_id, headers={"Origin": "https://outside.invalid"})[0] == 403
+        assert request("/api/cooperation/media/missing")[0] == 404
         print("PASS suite HTTP state redaction, CSRF/host guards, action validation, asset serving and no uninstalled mutations")
 
         standalone = json.loads(request("/api/social/state")[1])

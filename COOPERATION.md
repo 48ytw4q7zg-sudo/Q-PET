@@ -13,7 +13,7 @@
 3. MaiBot 模式向桥插件 `POST /bridge/v1/events` 投递。插件用真正的 `ctx.chat.open_session` 和 `ctx.gateway.route_message` 进入上游流程；返回 `accepted` 后释放 QQ 接收队列。
 4. MaiBot 可以不答、合并消息、分句或调用 `qpet_lookup`。该工具的模型参数只有查询内容，会话与工具调用 ID 由宿主可信上下文注入。
 5. 查询经 Q-PET 的 `/bridge/v1/tools/astrbot` 调 AstrBot `POST /api/v1/chat`。认证用户名绑定内部 API Key ID，各聊天范围有稳定、不同的 AstrBot 会话 ID。
-6. AstrBot 的 SSE 按事件解析，只返回最终可显示正文；推理和工具参数不会拼成 QQ 回复。断流、取消或不完整流会报告失败并尝试停止远端任务，不会自动重试已经可能产生副作用的工具。
+6. AstrBot 的 SSE 按事件解析最终正文和 `attachment_saved`；附件通过有鉴权的 `/api/v1/file` 读取，不采用 SSE 中任意路径。推理和工具参数不会拼成 QQ 回复。断流、取消或不完整流会报告失败并尝试停止远端任务，不会自动重试已经可能产生副作用的工具。
 7. 工具结果返回 MaiBot 继续处理；原生 MessageGateway 的出站回调把生成内容交回 Q-PET。
 8. Q-PET 写入发送前记录，重新检查权限和实际登录账号，调用 LLBot；拿到 OneBot 消息 ID 才记为 `sent` 并回传给 MaiBot。
 
@@ -21,7 +21,7 @@
 
 ## 双向工具
 
-AstrBot 插件注册 `qpet_get_state` 与 `qpet_suggest_action`。工具从 AstrBot 真实事件上下文解析 `webchat!api_key:<key_id>!<session_id>`，再由 Q-PET 检查该会话是否已登记。模型不能自由填写另一个群号或另一个会话来读取记忆。
+AstrBot 插件注册 `qpet_get_state`、`qpet_suggest_action` 与 `qpet_read_url`。工具从 AstrBot 真实事件上下文解析 `webchat!api_key:<key_id>!<session_id>`，再由 Q-PET 检查该会话是否已登记。模型不能自由填写另一个群号或另一个会话来读取记忆。网址工具默认启用，可由统一页关闭；它读取明确的公开网址并返回来源，拒绝私网、凭据地址、非公开 DNS 结果和不安全重定向，不声称提供搜索引擎。
 
 允许的桌宠动作：`doze`、`stretch`、`coffee`、`inspect`、`snack`、`blush`、`cube`、`surprise`。动作会进入 Q-PET 状态轮询，驱动真实渲染器。减少动效设置仍然生效。
 
@@ -63,9 +63,11 @@ Q-PET 的主动发言调度检查时段、空闲、冷却和该会话近期意�
 
 ## 媒体与功能扩展
 
-桥接保留文本、引用、提及、QQ 表情以及可转换的图片/语音；出站接受受限的 OneBot 消息段与有大小限制的媒体。任意本机路径、未知段或超限数据会失败，不会伪装成发送成功。桌面主体展示文字，媒体显示能力与 QQ 不同。完整原生插件和管理功能继续保留，可在上游页面配置。
+桥接保留文本、引用、提及、QQ 表情以及可转换的图片/语音；出站接受受限的 OneBot 消息段与有大小限制的媒体。任意本机路径、未知段或超限数据会失败，不会伪装成发送成功。桌面可预览图片、手动播放音视频及下载文件；QQ 接收图片/record/video 消息段，普通文件上传另有协议，当前明确不支持统一出口。完整原生插件和管理功能继续保留，可在上游页面配置。
 
-视觉、语音、embedding、联网查询和其他第三方服务需要对应的模型或插件。统一文本 API 不会自动创造这些外部服务；应按实际启用能力验收。上游 Auth Token、QQ 登录及其许可要求仍照常适用。
+统一页的 `capabilities` 可以显式配置视觉、STT、TTS、embedding；默认保留原生值。`persona` 可以显式同步共用角色，或保留原生编辑。具体公网网址读取由自带工具完成，搜索引擎和其他第三方服务仍需要对应服务。参见 [能力矩阵](CAPABILITIES.md)。
+
+AstrBot 原生延迟输出通过独立 `POST /bridge/v1/astrbot/deliveries` 回到已登记会话；活动 SSE 存在时不重复回调。持久投递队列在超时后查询 `GET /bridge/v1/astrbot/deliveries/{deliveryId}?sessionId=...`，只在确认原 ID 不存在时重投同一内容，不重新生成或执行 Agent。输出仍经过当前范围授权、媒体限制和统一发送回执。
 
 ## 自动验证
 

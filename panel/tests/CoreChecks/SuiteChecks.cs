@@ -22,6 +22,10 @@ internal static class SuiteChecks
              "qpetGroups":["123456"],"astrbotGroups":[],"maibotGroups":[],"qqPath":""},
              "model":{"enabled":true,"baseUrl":"http://127.0.0.1:8317/v1","id":"cn/hy4flash-free",
              "maxTokens":4096,"apiKey":"private-model-key-fixture"},
+             "cooperation":{"astrbotApiKey":"private-astrbot-key-fixture","bridgeToken":"private-bridge-token-fixture","astrbotConfigId":"default"},
+             "capabilities":{"vision":{"mode":"native","modelId":"","apiKey":"private-optional-key-fixture"},
+             "tts":{"mode":"shared","modelId":"vendor/tts","voice":"coral","futureSecret":"private-tts-secret-fixture"},"urlReaderEnabled":true},
+             "persona":{"mode":"native","name":"小鲸","prompt":"分享学习心得","voice":"简洁","futureSecret":"private-persona-secret-fixture"},
              "ports":{"llbotWeb":3080,"onebot":6700,"astrbotWeb":6185,"astrbotWs":6199,"maibotWeb":8001},
              "onebotToken":"private-onebot-token-fixture","upstream":{"password":"private-extra-field-fixture"}}
             """)!.AsObject();
@@ -29,6 +33,9 @@ internal static class SuiteChecks
         check(!exposed.Contains("private-") && exposed.Contains("\"apiKeyConfigured\":true") &&
             exposed.Contains("\"onebotTokenConfigured\":true") && !exposed.Contains("upstream"),
             "suite state uses an allowlist and never returns model keys, OneBot tokens or future private fields");
+        check(exposed.Contains("vendor/tts") && exposed.Contains("coral") && exposed.Contains("astrbotConfigId") &&
+            !exposed.Contains("futureSecret") && !exposed.Contains("private-optional-key-fixture"),
+            "optional role/persona state exposes only explicit public fields, not nested future credentials");
         using (var empty = JsonDocument.Parse(JsonSerializer.Serialize(CompanionSuite.PublicConfiguration(null), json)))
             check(!empty.RootElement.GetProperty("qq").GetProperty("enabled").GetBoolean() &&
                 !empty.RootElement.GetProperty("model").GetProperty("enabled").GetBoolean(),
@@ -87,6 +94,9 @@ internal static class SuiteChecks
         finally { Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", previousSuiteRoot); }
         var configFile = Path.Combine(directory, "suite.json");
         var calls = new ConcurrentQueue<(string Model, string Auth)>();
+        var prompts = new ConcurrentQueue<string>();
+        var profileAuth = new ConcurrentQueue<string>();
+        var profileMode = "valid";
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
@@ -96,6 +106,7 @@ internal static class SuiteChecks
             using var request = await JsonDocument.ParseAsync(context.Request.Body);
             var id = request.RootElement.GetProperty("model").GetString()!;
             calls.Enqueue((id, context.Request.Headers.Authorization.ToString()));
+            prompts.Enqueue(request.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!);
             await context.Response.WriteAsJsonAsync(new
             {
                 model = id,
@@ -107,6 +118,21 @@ internal static class SuiteChecks
         server.MapGet("/v1/models", () => Results.Json(new { data = new[] { new { id = "cn/hy4flash-free" } } }));
         server.MapGet("/redirect/models", () => Results.Redirect("/v1/models"));
         server.MapGet("/invalid/models", () => Results.Json(new[] { "unexpected-array" }));
+        server.MapGet("/api/v1/chat/configs", (HttpContext context) =>
+        {
+            profileAuth.Enqueue(context.Request.Headers.Authorization.ToString());
+            return profileMode switch
+            {
+                "redirect" => Results.Redirect("/v1/models"),
+                "invalid" => Results.Json(new { status = "ok", data = new { info_list = "private-invalid-shape" } }),
+                "denied" => Results.Json(new { message = "private-error-body-fixture" }, statusCode: 403),
+                _ => Results.Json(new { status = "ok", data = new { info_list = new[] {
+                    new { id = "default", name = "default", path = "/private/path/config.json", apiKey = "private-native-key-fixture" },
+                    new { id = "native-profile", name = "学习助手", path = "/private/native/config.json", apiKey = "private-other-key-fixture" },
+                    new { id = "other-profile", name = "private-astrbot-key-fixture", path = "/private/config.json", apiKey = "private-extra-key-fixture" },
+                } } })
+            };
+        });
         await server.StartAsync();
         try
         {
@@ -126,6 +152,16 @@ internal static class SuiteChecks
             check(result.Plan is { Route: "model" } && calls.TryDequeue(out var first) &&
                 first.Model == "cn/hy4flash-free" && first.Auth == "Bearer private-model-key-fixture",
                 "suite model makes a real loopback request with the configured full model ID and credential");
+            check(prompts.TryDequeue(out var nativePrompt) && nativePrompt.Contains("蓝发鲸尾") && !nativePrompt.Contains("分享学习心得"),
+                "native persona ownership preserves Q-PET's existing identity during real model calls");
+            fixture["persona"]!["mode"] = "shared";
+            File.WriteAllText(configFile, fixture.ToJsonString());
+            await model.DecideAsync(input, memory, "cn/hy4flash-free", 4096, deadline.Token, backend: "proxy");
+            check(calls.TryDequeue(out _) && prompts.TryDequeue(out var sharedPrompt) && sharedPrompt.Contains("你是 小鲸") &&
+                sharedPrompt.Contains("分享学习心得") && sharedPrompt.Contains("表达风格：简洁") &&
+                sharedPrompt.Contains("只输出 JSON") && !sharedPrompt.Contains("蓝发鲸尾"),
+                "the selected suite persona reaches Q-PET's actual request while preserving response/scope constraints");
+            fixture["persona"]!["mode"] = "native";
             fixture["model"]!["apiKey"] = "rotated-suite-key-fixture";
             File.WriteAllText(configFile, fixture.ToJsonString());
             await model.DecideAsync(input, memory, "cn/hy4flash-free", 4096, deadline.Token, backend: "proxy");
@@ -164,11 +200,26 @@ internal static class SuiteChecks
             fixture["model"]!["id"] = "cn/hy4flash-free";
             fixture["model"]!["apiKey"] = "private-model-key-fixture";
             fixture["model"]!["agentBackend"] = "proxy";
+            fixture["ports"]!["astrbotWeb"] = new Uri(address).Port;
             File.WriteAllText(Path.Combine(modelSuite, "config", "suite.json"), fixture.ToJsonString());
             Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", modelSuite);
             try
             {
                 var manager = new CompanionSuite(directory);
+                var profiles = JsonSerializer.SerializeToElement(await manager.AstrBotConfigurationsAsync(deadline.Token), json);
+                check(profiles.GetProperty("profiles").GetArrayLength() == 3 &&
+                    profiles.GetProperty("profiles")[1].GetProperty("name").GetString() == "学习助手" &&
+                    !profiles.GetRawText().Contains("private-") && profileAuth.TryDequeue(out var profileKey) && profileKey == "Bearer private-astrbot-key-fixture",
+                    "profile selection reads the real chat-scoped endpoint with private auth and returns only sanitized ids/names");
+                foreach (var invalidProfiles in new[] { "redirect", "invalid", "denied" })
+                {
+                    profileMode = invalidProfiles;
+                    var refused = false;
+                    try { await manager.AstrBotConfigurationsAsync(deadline.Token); }
+                    catch (SuiteOperationException error) { refused = !error.Message.Contains("private-"); }
+                    check(refused, "native profile diagnostics reject redirects and malformed/auth failures without echoing private response bodies");
+                }
+                profileMode = "valid";
                 var emptyPatch = JsonSerializer.SerializeToElement(new { model = new { apiKey = "" } }, json);
                 var discoveredModel = JsonSerializer.SerializeToElement(await manager.GetModelsAsync(emptyPatch, deadline.Token), json);
                 check(discoveredModel.GetProperty("models")[0].GetString() == "cn/hy4flash-free" &&

@@ -333,7 +333,7 @@ class SuiteConfigTests(unittest.TestCase):
         with closing(sqlite3.connect(self.root / "instances/astrbot/data/data_v4.db")) as db, db:
             row = db.execute("SELECT key_hash,scopes,created_by FROM api_keys WHERE key_id=?", (config["cooperation"]["astrbotKeyId"],)).fetchone()
         expected = hashlib.pbkdf2_hmac("sha256", config["cooperation"]["astrbotApiKey"].encode(), b"astrbot_api_key", 100_000).hex()
-        self.assertEqual(row, (expected, '["chat"]', suite.INSTANCE))
+        self.assertEqual(row, (expected, '["chat", "file"]', suite.INSTANCE))
         self.assertNotIn(config["cooperation"]["astrbotApiKey"].encode(), (self.root / "instances/astrbot/data/data_v4.db").read_bytes())
 
     def test_cooperation_disables_duplicate_direct_routes_and_scopes_bridge(self):
@@ -483,6 +483,126 @@ class SuiteConfigTests(unittest.TestCase):
         self.assertEqual(next(x for x in providers if x["name"] == suite.MAI_PROVIDER)["api_key"], "")
         adapter = self.read_toml("instances/maibot/plugins/MaiBot-SnowLuma-Adapter/config.toml")
         self.assertFalse(adapter["plugin"]["enabled"])
+
+    def test_native_optional_roles_preserve_real_upstream_assignments_and_runner(self):
+        self.initialize()
+        path = "instances/astrbot/data/cmd_config.json"
+        astr = self.read_json(path)
+        runner = {"runner_type": "dify", "config": {"base_url": "https://native.example.test", "key": "native-private-key"}}
+        astr["agent_runner"] = runner
+        astr["provider_stt_settings"] = {"enable": True, "provider_id": "native-stt"}
+        astr["provider_tts_settings"] = {"enable": True, "provider_id": "native-tts", "dual_output": False}
+        astr["provider_settings"]["default_image_caption_provider_id"] = "native-vlm"
+        self.write_json(path, astr)
+        model_path = "instances/maibot/config/model_config.toml"
+        mai = self.read_toml(model_path)
+        assignments = {task: {"model_list": [f"native-{name}"], "temperature": 0.3} for name, (task, _) in suite.MODEL_ROLES.items()}
+        mai["model_task_config"].update(assignments)
+        self.write_toml(model_path, mai)
+        suite.run(self.root, "apply", self.full_patch())
+        current = self.read_json(path)
+        self.assertEqual(current["agent_runner"], runner)
+        self.assertEqual(current["provider_stt_settings"], astr["provider_stt_settings"])
+        self.assertEqual(current["provider_tts_settings"], astr["provider_tts_settings"])
+        self.assertEqual(current["provider_settings"]["default_image_caption_provider_id"], "native-vlm")
+        tasks = self.read_toml(model_path)["model_task_config"]
+        for task, value in assignments.items():
+            self.assertEqual(tasks[task], value)
+        state = suite.run(self.root, "status")
+        self.assertEqual(state["capabilities"]["astrbotRunner"], "dify")
+        self.assertNotIn("native-private-key", json.dumps(state))
+
+    def test_shared_roles_use_typed_models_and_real_astrbot_and_maibot_fields(self):
+        self.initialize()
+        value = self.full_patch()
+        value["capabilities"] = {name: {"mode": "shared", "modelId": f"provider/{name}-model"} for name in suite.MODEL_ROLES}
+        value["capabilities"]["tts"]["voice"] = "coral"
+        suite.run(self.root, "apply", value)
+        astr = self.read_json("instances/astrbot/data/cmd_config.json")
+        providers = {entry["id"]: entry for entry in astr["provider"]}
+        self.assertEqual(providers["qpet-suite/stt"]["type"], "openai_whisper_api")
+        self.assertEqual(providers["qpet-suite/stt"]["api_key"], value["model"]["apiKey"])
+        self.assertEqual(providers["qpet-suite/tts"]["openai-tts-voice"], "coral")
+        self.assertEqual(providers["qpet-suite/embedding"]["embedding_model"], "provider/embedding-model")
+        self.assertNotIn("embedding_dimensions", providers["qpet-suite/embedding"])
+        self.assertEqual(astr["provider_settings"]["default_image_caption_provider_id"], "qpet-suite/vision")
+        self.assertTrue(astr["provider_tts_settings"]["dual_output"])
+        mai = self.read_toml("instances/maibot/config/model_config.toml")
+        models = {entry["name"]: entry for entry in mai["models"]}
+        for name, (task, model_type) in suite.MODEL_ROLES.items():
+            self.assertEqual(models[f"qpet-suite-{name}"]["model_type"], model_type)
+            self.assertEqual(models[f"qpet-suite-{name}"]["model_identifier"], f"provider/{name}-model")
+            self.assertEqual(mai["model_task_config"][task]["model_list"], [f"qpet-suite-{name}"])
+        self.assertEqual(models["qpet-suite-tts"]["extra_params"]["voice_id"], "coral")
+        self.assertTrue(models["qpet-suite-vision"]["visual"])
+        self.assertFalse(models[suite.MAI_MODEL]["visual"])
+        state = suite.run(self.root, "status")["capabilities"]
+        self.assertTrue(all(item["maibotConfigured"] and item["astrbotConfigured"] and not item["tested"] for item in state["roles"].values()))
+        self.assertEqual(state["verification"], "configuration-only")
+        # Status observes subsequent native edits, not just the last generated snapshot.
+        mai["model_task_config"]["voice"]["model_list"] = []
+        self.write_toml("instances/maibot/config/model_config.toml", mai)
+        self.assertFalse(suite.run(self.root, "status")["capabilities"]["roles"]["stt"]["maibotConfigured"])
+
+    def test_empty_shared_roles_fail_before_writing_and_disabling_clears_tasks(self):
+        self.initialize()
+        for name in suite.MODEL_ROLES:
+            before = (self.root / "config/suite.json").read_bytes()
+            with self.subTest(name=name), self.assertRaises(suite.ConfigError):
+                suite.run(self.root, "apply", {"capabilities": {name: {"mode": "shared", "modelId": ""}}})
+            self.assertEqual(before, (self.root / "config/suite.json").read_bytes())
+        value = self.full_patch()
+        value["capabilities"] = {name: {"mode": "shared", "modelId": name + "-model"} for name in suite.MODEL_ROLES}
+        suite.run(self.root, "apply", value)
+        suite.run(self.root, "apply", {"capabilities": {name: {"mode": "disabled"} for name in suite.MODEL_ROLES}})
+        mai = self.read_toml("instances/maibot/config/model_config.toml")
+        astr = self.read_json("instances/astrbot/data/cmd_config.json")
+        for task, _ in suite.MODEL_ROLES.values():
+            self.assertEqual(mai["model_task_config"][task]["model_list"], [])
+        self.assertFalse(astr["provider_stt_settings"]["enable"])
+        self.assertFalse(astr["provider_tts_settings"]["enable"])
+        self.assertEqual(astr["provider_settings"]["default_image_caption_provider_id"], "")
+        self.assertTrue(all(not p["enable"] for p in astr["provider"] if p["id"] != suite.ASTR_MODEL))
+
+    def test_explicit_shared_persona_updates_both_components_then_native_releases_ownership(self):
+        self.initialize()
+        persona = {"mode": "shared", "name": "小鲸", "prompt": "喜欢分享学习心得，回答先给结论。", "voice": "轻快简短，有时提问"}
+        suite.run(self.root, "apply", {"persona": persona})
+        expected = suite.effective_persona(self.read_json("config/suite.json"))
+        bot = self.read_toml("instances/maibot/config/bot_config.toml")
+        self.assertEqual(bot["bot"]["nickname"], "小鲸")
+        self.assertEqual(bot["personality"]["personality"], expected["prompt"])
+        self.assertEqual(suite.astrbot_persona(suite.Files(self.root), suite.ASTR_PERSONA), expected["prompt"])
+        bot["personality"]["personality"] = "原生页后来单独编辑"
+        self.write_toml("instances/maibot/config/bot_config.toml", bot)
+        suite.run(self.root, "apply", {"persona": {"mode": "native"}})
+        self.assertEqual(self.read_toml("instances/maibot/config/bot_config.toml")["personality"]["personality"], "原生页后来单独编辑")
+        self.assertNotIn(persona["prompt"], json.dumps(suite.run(self.root, "status")))
+
+    def test_chat_file_key_upgrade_only_changes_our_matching_key(self):
+        self.initialize()
+        config = self.read_json("config/suite.json")
+        key_id = config["cooperation"]["astrbotKeyId"]
+        path = self.root / "instances/astrbot/data/data_v4.db"
+        with closing(sqlite3.connect(path)) as database, database:
+            database.execute("UPDATE api_keys SET scopes=? WHERE key_id=?", ('["chat"]', key_id))
+        suite.run(self.root, "apply", {})
+        with closing(sqlite3.connect(path)) as database, database:
+            self.assertEqual(database.execute("SELECT scopes FROM api_keys WHERE key_id=?", (key_id,)).fetchone()[0], '["chat", "file"]')
+            database.execute("UPDATE api_keys SET scopes=?,created_by=? WHERE key_id=?", ('["chat"]', "native-user", key_id))
+        suite.run(self.root, "apply", {})
+        with closing(sqlite3.connect(path)) as database:
+            self.assertEqual(database.execute("SELECT scopes FROM api_keys WHERE key_id=?", (key_id,)).fetchone()[0], '["chat"]')
+
+    def test_private_capability_credentials_and_unknown_fields_are_rejected(self):
+        self.initialize()
+        for value in ({"vision": {"mode": "all"}}, {"stt": {"apiKey": "secret"}},
+                      {"vision": {"modelId": "sk-should-not-be-a-model-id"}},
+                      {"tts": {"voice": "bad\nvoice"}}, {"urlReaderEnabled": "yes"}):
+            with self.subTest(value=value), self.assertRaises(suite.ConfigError):
+                suite.run(self.root, "validate", {"capabilities": value})
+        with self.assertRaises(suite.ConfigError):
+            suite.run(self.root, "validate", {"persona": {"mode": "shared"}})
 
     @unittest.skipIf(os.name == "nt", "Symlinks require privilege on Windows")
     def test_generated_config_never_follows_symlink(self):
