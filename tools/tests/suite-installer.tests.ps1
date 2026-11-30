@@ -241,8 +241,10 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
         schemaVersion = 1; root = $beforeMove; paths = @{ astrbot = (Join-Path $beforeMove 'runtime/bin/astrbot.exe') }
     }
     $buildRootBefore = Join-Path $beforeMove 'build/vendor-fixture'
-    $productFiles = @('llbot/llbot.js', 'wheels/astrbot-4.29.4-py3-none-any.whl',
-        'wheels/maibot-1.4.8-py3-none-any.whl', 'wheels/maibot_dashboard-1.10.8-py3-none-any.whl', 'maibot-onebot/_manifest.json')
+    $productFiles = @('llbot/llbot.js',
+        ('wheels/astrbot-' + $manifest.components.astrbot.version + '-py3-none-any.whl'),
+        ('wheels/maibot-' + $manifest.components.maibot.version + '-py3-none-any.whl'),
+        'wheels/maibot_dashboard-1.10.8-py3-none-any.whl', 'maibot-onebot/_manifest.json')
     foreach ($relative in $productFiles) {
         $fixture = Join-Path $buildRootBefore ('artifacts/' + $relative)
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $fixture))
