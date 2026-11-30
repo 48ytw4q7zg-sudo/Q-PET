@@ -211,6 +211,7 @@ export function suitePatch(fields) {
       qqPath: String(fields.qqPath || '').trim(), ...groups },
     ...modelPatch(fields),
     cooperation: { enabled: cooperative && !!fields.modelEnabled, dialogueAgent, toolAgent, groups: cooperationGroups,
+      astrbotNativeEvents: !!fields.astrbotNativeEvents,
       astrbotConfigId: fields.astrbotConfigId || 'default' },
     capabilities: capabilityPatch(fields), persona: personaPatch(fields),
     ports: Object.fromEntries(PORTS.map(name => [name, Number(fields[name])])),
@@ -325,6 +326,7 @@ export function initSuite() {
           <label>运行方式<select name="mode"><option value="cooperative">统一协作（推荐）</option><option value="independent">独立群分工（兼容已有设置）</option></select></label>
           <label>对话引擎<select name="dialogueAgent"><option value="maibot">MaiBot · 角色对话与记忆</option><option value="astrbot">AstrBot · Agent、插件与工具</option><option value="qpet">Q-PET · 轻量桌宠对话</option></select></label>
           <label>MaiBot 的工具助手<select name="toolAgent"><option value="astrbot">AstrBot · 需要时调用已配置工具</option><option value="disabled">关闭跨组件工具调用</option></select></label>
+          <label><input type="checkbox" name="astrbotNativeEvents">启用 AstrBot 原生 QQ 事件插件（仅授权会话；插件可回复纯文本）</label>
           <label>Q-PET 模型路线<select name="agentBackend"><option value="proxy">统一 API（无需额外 CLI）</option><option value="pi">pi CLI</option><option value="codex">Codex CLI</option></select></label>
           <label>AstrBot 专用 Agent 配置<select name="astrbotConfigId"><option value="default">default · 统一设置</option></select></label>
         </div>
@@ -578,6 +580,7 @@ export function initSuite() {
     mount.querySelector('[data-cooperative]').hidden = !cooperative;
     elements.dialogueAgent.disabled = locked || !cooperative;
     elements.toolAgent.disabled = locked || !cooperative || agent !== 'maibot';
+    elements.astrbotNativeEvents.disabled = locked || !cooperative;
     elements.agentBackend.disabled = locked || (cooperative && agent !== 'qpet');
     if (cooperative && agent !== 'qpet') elements.agentBackend.value = 'proxy';
     for (const { id } of MODEL_ROLES) {
@@ -677,6 +680,7 @@ export function initSuite() {
       elements.mode.value = value.status?.sourceMode === 'Vendor' && (c.cooperation?.enabled || !c.model.enabled) ? 'cooperative' : 'independent';
       elements.dialogueAgent.value = c.cooperation?.dialogueAgent || 'maibot';
       elements.toolAgent.value = c.cooperation?.toolAgent || 'astrbot';
+      elements.astrbotNativeEvents.checked = c.cooperation?.astrbotNativeEvents === true;
       elements.agentBackend.value = c.model.agentBackend || 'proxy';
       const profileId = c.cooperation?.astrbotConfigId || 'default';
       if (![...elements.astrbotConfigId.options].some(option => option.value === profileId)) elements.astrbotConfigId.add(new Option(`${profileId} · 已保存，等待读取名称`, profileId));

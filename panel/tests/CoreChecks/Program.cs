@@ -49,6 +49,7 @@ try
     await QqBridgeChecks.RunAsync(Check);
     await QqFileChecks.RunAsync(root,Check);
     await CooperationChecks.RunAsync(root,Check);
+    await AstrBotNativeEventChecks.RunAsync(root,Check);
     await MediaChecks.RunAsync(root,Check);
     await CooperationMemoryChecks.RunAsync(root,Check);
     var now = DateTimeOffset.Now;

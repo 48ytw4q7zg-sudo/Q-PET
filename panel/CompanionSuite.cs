@@ -258,6 +258,7 @@ internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = nu
             cooperation = new { enabled = Flag(cooperation, "enabled"), botQQ = Text(cooperation, "botQQ"),
                 ownerQQ = Text(cooperation, "ownerQQ"), groups = Groups(cooperation, "groups"),
                 dialogueAgent = Text(cooperation, "dialogueAgent", "maibot"), toolAgent = Text(cooperation, "toolAgent", "astrbot"),
+                astrbotNativeEvents = Flag(cooperation, "astrbotNativeEvents"),
                 astrbotAgentUrl = Text(cooperation, "astrbotAgentUrl"), astrbotConfigId = Text(cooperation, "astrbotConfigId", "default"),
                 hasBridgeToken = Text(cooperation, "bridgeToken").Length > 0 },
             capabilities = new { vision = Capability("vision"), stt = Capability("stt"), tts = Capability("tts"), embedding = Capability("embedding"),
