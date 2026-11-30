@@ -8,7 +8,8 @@ using System.Text.RegularExpressions;
 
 namespace QPet;
 
-// This service only collects public evidence and asks for text analysis. It never
+// This service collects public evidence, applies fixed rules and optionally asks
+// the configured model for summary text. It never
 // executes upstream content, model tools, installation commands, or Git writes.
 internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable,
     Func<UpstreamReview.Prompt, CancellationToken, Task<string>> analyze,
@@ -23,6 +24,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     // One UTF-8 byte per token is a conservative bound for supported text
     // tokenizers. Evidence beyond this bound remains in the rule-only report.
     private const int InputTokenBudget = 32 * 1024;
+    private const int StateByteLimit = 512 * 1024;
     private static readonly string[] ChangeAreas = ["license", "protocol", "configuration", "cooperation", "build", "documentation"];
     private static readonly Regex StableTag = new("^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", RegexOptions.CultureInvariant);
     private static readonly (string Id, string Name, string Repository)[] Sources =
@@ -53,7 +55,13 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
 
     internal sealed record Prompt(string System, string User);
     internal sealed record ChangeSummary(int ReturnedFiles, int RelevantFiles, int Additions, int Deletions,
-        bool Truncated, string[] Paths, string[] Areas);
+        bool Truncated, string[] Paths, string[] Areas)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string[]? PreviousPaths { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool RemovedRelevant { get; init; }
+    }
     internal sealed record Evidence(string Id, string Component, string Kind, string Title, string Url,
         string Version, string Commit, string Excerpt)
     {
@@ -85,7 +93,13 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         public Report? Report { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public DateTimeOffset? SourceRetryAt { get; set; }
+        // Older panels ignore this optional field and retain their readable v1
+        // model report and cadence. Rule-only results never pretend to have
+        // model assistance merely to satisfy an older reader's validation.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public RulesResult? Rules { get; set; }
     }
+    private sealed record RulesResult(int SchemaVersion, DateTimeOffset AttemptedAt, string Status, Report? Report, string ReadReportId);
     private sealed record Attempt(DateTimeOffset? LastAttemptAt, DateTimeOffset? NextDueAt, string Status, string Error);
     private sealed record Collected(Evidence[] Evidence, string[] Limitations);
     private sealed class ReviewFailure(string message) : IOException(message);
@@ -107,7 +121,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         if (!File.Exists(StateFile)) return new();
         try
         {
-            if (new FileInfo(StateFile).Length > 512 * 1024) throw new InvalidDataException();
+            if (new FileInfo(StateFile).Length > StateByteLimit) throw new InvalidDataException();
             var state = JsonSerializer.Deserialize<State>(File.ReadAllBytes(StateFile), Json) ?? throw new JsonException();
             if (state.SchemaVersion is not (1 or 2) || state.LastAttemptAt.HasValue != state.NextDueAt.HasValue ||
                 state.SourceRetryAt == default(DateTimeOffset) ||
@@ -115,7 +129,8 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 !ValidText(state.Error, 500, empty: true) || !ValidText(state.ReadReportId, 32, empty: true) ||
                 state.ReadReportId.Length > 0 && !Regex.IsMatch(state.ReadReportId, "^[a-f0-9]{32}$") ||
                 state.AttemptStatus == "completed" && state.Report is null ||
-                state.Report is { } report && !ValidReport(report)) throw new InvalidDataException();
+                state.Report is { } report && !ValidReport(report) ||
+                state.Rules is { } rules && !ValidRules(rules, state.LastAttemptAt)) throw new InvalidDataException();
             if (state.LastAttemptAt is { } attemptedAt && state.NextDueAt is { } dueAt)
             {
                 var interval = dueAt - attemptedAt;
@@ -139,6 +154,19 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 state.SchemaVersion = 1;
                 migrationPending = true;
             }
+            // The short-lived direct-rule format from the parallel candidate
+            // remains readable; migrate it only while holding the normal lease.
+            if (state.Report is { ModelAssisted: false } directRules)
+            {
+                if (state.Rules is not null || state.LastAttemptAt is not { } directAttemptedAt)
+                    throw new InvalidDataException();
+                state.Rules = new(1, directAttemptedAt, "completed", directRules, state.ReadReportId);
+                state.Report = null;
+                state.LastSuccessAt = null;
+                state.ReadReportId = "";
+                if (state.AttemptStatus == "completed") state.AttemptStatus = "failed";
+                migrationPending = true;
+            }
             return state;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException)
@@ -149,15 +177,36 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         }
     }
 
+    private static bool ValidRules(RulesResult rules, DateTimeOffset? lastAttempt) =>
+        rules.SchemaVersion == 1 && lastAttempt.HasValue && rules.AttemptedAt != default && rules.AttemptedAt <= lastAttempt &&
+        rules.Status is "completed" or "skipped" && ValidText(rules.ReadReportId, 32, empty: true) &&
+        (rules.ReadReportId.Length == 0 || Regex.IsMatch(rules.ReadReportId, "^[a-f0-9]{32}$")) &&
+        (rules.Status != "completed" || rules.Report is not null) &&
+        (rules.Report is null || !rules.Report.ModelAssisted && ValidReport(rules.Report));
+
+    private static Report? VisibleReport(State state) => state.Rules?.Report ?? state.Report;
+
     private void Save()
     {
+        var payload = JsonSerializer.SerializeToUtf8Bytes(current!, Json);
+        if (payload.Length > StateByteLimit && current!.Rules?.Report is not null && current.Report is not null)
+        {
+            // The prior model result is only a downgrade display cache. Keep
+            // the fresh report and billing cadence readable within the old
+            // reader's limit instead of persisting two reports it cannot open.
+            current.Report = null;
+            current.LastSuccessAt = null;
+            current.ReadReportId = "";
+            payload = JsonSerializer.SerializeToUtf8Bytes(current, Json);
+        }
+        if (payload.Length > StateByteLimit) throw new InvalidDataException("评估记录超过有界存储限制，原记录已保留。");
         Directory.CreateDirectory(Path.GetDirectoryName(StateFile)!);
         var temporary = StateFile + ".tmp";
         try
         {
             using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(file, current!, Json);
+                file.Write(payload);
                 file.Flush(flushToDisk: true);
             }
             File.Move(temporary, StateFile, true);
@@ -207,12 +256,17 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             var available = Installation()?.Available == true;
             var ready = available && ModelReady();
             var status = !running && current.AttemptStatus == "checking" ? "interrupted" : current.AttemptStatus;
+            if (current.AttemptStatus == "failed" && current.Error.Length == 0 &&
+                current.Rules is { } rules && rules.AttemptedAt == current.LastAttemptAt) status = rules.Status;
             if (!running && current.SourceRetryAt is not null) status = "deferred";
             var error = transientError.Length > 0 ? transientError : current.Error;
             if (status == "interrupted" && error.Length == 0) error = "上次评估在完成前退出；保留原定下次检查时间，不自动重复调用。";
+            var report = VisibleReport(current);
+            var lastSuccess = current.Rules?.Report?.GeneratedAt ?? current.LastSuccessAt;
+            var readId = current.Rules?.Report is not null ? current.Rules.ReadReportId : current.ReadReportId;
             return new(available, current.Enabled, ready, running, current.LastAttemptAt, current.NextDueAt,
-                current.LastSuccessAt, status, error,
-                current.Report is { PotentialImpact: true } report && report.Id != current.ReadReportId, current.Report)
+                lastSuccess, status, error,
+                report is { PotentialImpact: true } && report.Id != readId, report)
                 { SourceRetryAt = current.SourceRetryAt };
         }
     }
@@ -259,8 +313,9 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
 
     internal Snapshot MarkRead(string? reportId = null) => ChangeState(state =>
     {
-        if (state.Report is not { } report || (reportId is not null && report.Id != reportId)) return false;
-        state.ReadReportId = report.Id;
+        if (VisibleReport(state) is not { } report || (reportId is not null && report.Id != reportId)) return false;
+        if (state.Rules?.Report is not null) state.Rules = state.Rules with { ReadReportId = report.Id };
+        else state.ReadReportId = report.Id;
         return true;
     });
 
@@ -372,9 +427,18 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             ct.ThrowIfCancellationRequested();
             lock (gate)
             {
-                current!.Report = report;
-                current.LastSuccessAt = report.GeneratedAt;
-                current.AttemptStatus = "completed";
+                if (report.ModelAssisted)
+                {
+                    current!.Report = report;
+                    current.LastSuccessAt = report.GeneratedAt;
+                    current.Rules = null;
+                    current.AttemptStatus = "completed";
+                }
+                else
+                {
+                    current!.Rules = new(1, current.LastAttemptAt!.Value, "completed", report, "");
+                    current.AttemptStatus = "failed"; // A readable, non-retrying state in older panels.
+                }
                 current.Error = "";
                 Save();
             }
@@ -513,19 +577,28 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             {
                 var comparison = await ApiAsync(source.Repository, "/compare/" + previous + "..." + tip + "?per_page=10", ct);
                 var files = comparison["files"] as JsonArray ?? throw new JsonException();
-                if (files.Count > 300 || files.Any(file => file is not JsonObject || !SafeSourcePath(Text(file["filename"]))) ||
+                if (files.Count > 300 || files.Any(file => file is not JsonObject || !SafeSourcePath(Text(file["filename"])) ||
+                    Text(file["previous_filename"]).Length > 0 && !SafeSourcePath(Text(file["previous_filename"]))) ||
                     files.Select(file => Text(file!["filename"])).Distinct(StringComparer.Ordinal).Count() != files.Count)
                     throw new JsonException();
-                var relevant = files.OfType<JsonObject>().Where(file => ChangePriority(Text(file["filename"])) < 4)
-                    .OrderBy(file => ChangePriority(Text(file["filename"])))
+                var relevant = files.OfType<JsonObject>().Where(file => FilePriority(file) < 4)
+                    .OrderBy(FilePriority)
                     .ThenBy(file => Text(file["filename"]), StringComparer.Ordinal).ToArray();
                 var excerpt = new StringBuilder("比较基线：" + origin + " " + previous + "\n");
-                foreach (var file in relevant.Take(8)) excerpt.Append(Clean(Text(file["filename"]), 180)).Append(" (")
-                    .Append(Clean(Text(file["status"]), 20)).Append(")\n").Append(Clean(Text(file["patch"]), 260)).Append('\n');
+                foreach (var file in relevant.Take(8))
+                {
+                    excerpt.Append(Clean(Text(file["filename"]), 180)).Append(" (")
+                        .Append(Clean(Text(file["status"]), 20)).Append(")\n");
+                    if (Text(file["previous_filename"]).Length > 0)
+                        excerpt.Append("原路径：").Append(Clean(Text(file["previous_filename"]), 180)).Append('\n');
+                    excerpt.Append(Clean(Text(file["patch"]), 260)).Append('\n');
+                }
                 if (relevant.Length == 0) excerpt.Append("本次返回文件中未发现匹配协作、协议、构建或文档范围的变更；这不证明完整兼容。\n");
                 var truncated = files.Count >= 300 || relevant.Length > 8 || excerpt.Length > 2400;
                 if (truncated)
                     limitations.Add(source.Name + "：变更证据仅含有界文件与补丁摘要，需要完整源码验证。");
+                if (Text(comparison["status"]) is "behind" or "diverged")
+                    limitations.Add(source.Name + "：默认分支与安装基线并非直线推进，需要核对完整提交历史。");
                 evidence.Add(new(source.Id + "-changes", source.Id, "code-docs-diff", source.Name + " 代码／文档变更",
                     project + "/compare/" + previous + "..." + tip, "", tip, Clean(excerpt.ToString(), 2400))
                 {
@@ -535,7 +608,12 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                         checked((int)files.Sum(file => (long)DiffCount(file!["additions"]))),
                         checked((int)files.Sum(file => (long)DiffCount(file!["deletions"]))), truncated,
                         relevant.Take(8).Select(file => Text(file["filename"])).ToArray(),
-                        relevant.Select(file => ChangeArea(Text(file["filename"]))).Distinct(StringComparer.Ordinal).ToArray())
+                        relevant.SelectMany(file => new[] { Text(file["filename"]), Text(file["previous_filename"]) })
+                            .Select(ChangeArea).Where(area => area.Length > 0).Distinct(StringComparer.Ordinal).ToArray())
+                    {
+                        PreviousPaths = relevant.Take(8).Select(file => Text(file["previous_filename"])).ToArray(),
+                        RemovedRelevant = relevant.Any(file => Text(file["status"]) == "removed")
+                    }
                 });
             });
         }
@@ -567,6 +645,24 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
 
     private static string ChangeArea(string path)
     {
+        if (Regex.IsMatch(path, "(^|/)(licen[cs]e[^/]*|copying[^/]*|notice[^/]*|copyright[^/]*)$|(^|/)licenses?(/|$)", RegexOptions.IgnoreCase)) return "license";
+        if (Regex.IsMatch(path, "schema|(^|[/_.-])(config(uration)?|settings|migrations?)([/_.-]|$)", RegexOptions.IgnoreCase)) return "configuration";
+        if (Regex.IsMatch(path, "(^|/)(docs?|documentation)(/|$)|(^|/)(readme|changelog|changes|history)([.]|$)", RegexOptions.IgnoreCase)) return "documentation";
+        if (Regex.IsMatch(path, "onebot|websocket|(^|[/_.-])ws([/_.-]|$)|protocol|gateway|platform|host|sdk|api|cooperat|receipt|(^|/)(files?|media)(/|[.])", RegexOptions.IgnoreCase)) return "protocol";
+        if (Regex.IsMatch(path, "plugin|session|agent|maisaka|planner|reasoning|chat_loop|desktop_pet", RegexOptions.IgnoreCase)) return "cooperation";
+        return Regex.IsMatch(path, "build|package|lock|requirements|pyproject|dependencies|dependency|toolchain", RegexOptions.IgnoreCase) ? "build" : "";
+    }
+
+    private static int ChangePriority(string path) => ChangeArea(path) switch
+    { "license" or "configuration" => -1, "protocol" => 0, "cooperation" => 1, "build" => 2, "documentation" => 3, _ => 4 };
+
+    private static int FilePriority(JsonObject file) => Math.Min(ChangePriority(Text(file["filename"])),
+        ChangePriority(Text(file["previous_filename"])));
+
+    // Historical reports recorded their then-current classification. Extending
+    // rules must not make a valid persisted report unreadable on the next run.
+    private static string LegacyChangeArea(string path)
+    {
         if (Regex.IsMatch(path, "(^|/)(licen[cs]e[^/]*|copying[^/]*|notice[^/]*|copyright[^/]*)$", RegexOptions.IgnoreCase)) return "license";
         if (Regex.IsMatch(path, "(^|/)(docs?|documentation)(/|$)|(^|/)(readme|changelog|changes)([.]|$)", RegexOptions.IgnoreCase)) return "documentation";
         if (Regex.IsMatch(path, "schema|(^|[/_.-])(config(uration)?|settings)([/_.-]|$)", RegexOptions.IgnoreCase)) return "configuration";
@@ -574,9 +670,6 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         if (Regex.IsMatch(path, "plugin|session|agent|maisaka|planner|reasoning|chat_loop|desktop_pet", RegexOptions.IgnoreCase)) return "cooperation";
         return Regex.IsMatch(path, "build|package|lock|requirements|pyproject|dependencies|dependency|toolchain", RegexOptions.IgnoreCase) ? "build" : "";
     }
-
-    private static int ChangePriority(string path) => ChangeArea(path) switch
-    { "license" or "configuration" or "protocol" => 0, "cooperation" => 1, "build" => 2, "documentation" => 3, _ => 4 };
 
     private static string AreaLabel(string area) => area switch
     {
@@ -608,9 +701,12 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             var areas = changes?.Areas ?? [];
             var sourceChanged = tip is not null && IsSha(baseline) && tip.Commit != baseline;
             var releaseChanged = release is not null && release.Commit != baseline;
+            var majorChange = releaseChanged && Version.TryParse(installed?.InstalledVersion.TrimStart('v'), out var oldVersion) &&
+                Version.TryParse(release!.Version, out var newVersion) && newVersion.Major > oldVersion.Major;
+            var removed = changes?.RemovedRelevant == true;
             var incomplete = !IsSha(baseline) || tip is null || sourceChanged && changes is null || changes?.Truncated == true ||
                 collected.Limitations.Any(value => value.StartsWith(source.Name + "：", StringComparison.Ordinal));
-            var risk = areas.Any(value => value is "license" or "protocol" or "configuration") ? "high" :
+            var risk = removed || majorChange || areas.Any(value => value is "license" or "protocol" or "configuration") ? "high" :
                 areas.Any(value => value is "cooperation" or "build") || releaseChanged ? "medium" : incomplete ? "unknown" : "low";
             var affected = risk != "low" || areas.Length > 0;
             potentialImpact |= affected;
@@ -621,6 +717,8 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             if (releaseChanged) summary += " 官方稳定发布与安装锁提交不同；该版本尚未由本报告验证。";
             if (!affected) summary = "本周无影响：本次可核对证据未发现关注范围变更；这不代替完整运行验证。";
             var reason = areas.Length > 0 ? string.Join("、", areas.Select(AreaLabel)) : incomplete ? "证据不完整" : releaseChanged ? "稳定发布变化" : "未匹配集成关注路径";
+            if (removed) reason += "；关注范围的文件被删除";
+            if (majorChange) reason += "；稳定发布跨主版本变化";
             var impact = reason + "。对应 Q-PET：" + IntegrationFiles(source.Id) + "。" +
                 (risk == "high" ? "规则标为高风险，需人工检查和契约测试；尚未断定不兼容。" :
                  risk == "medium" ? "规则标为中风险，需验证实际构建与协作契约。" :
@@ -630,7 +728,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             checks.Add("dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release（OneBot 正向 WS、鉴权、echo 与协作边界）");
             checks.Add("python -m unittest discover -s tools/suite/tests -p 'test_*.py'（源码构建与配置契约）");
             checks.Add("python -m unittest discover -s integrations/tests -p 'test_*.py'（真实插件协作接口）");
-            if (areas.Contains("configuration")) checks.Add("python -m unittest discover -s tools/upstream/tests -p 'test_local_update*.py'（设置保留与失败回滚）");
+            if (removed || areas.Contains("configuration")) checks.Add("python -m unittest discover -s tools/upstream/tests -p 'test_local_update*.py'（设置保留与失败回滚）");
             rows.Add(new(source.Id, source.Name, summary, impact, risk, checks.Take(5).ToArray(),
                 proofs.Select(item => item.Id).ToArray(), proofs.Select(item => new EvidenceLink(item.Id, item.Title, item.Url)).ToArray()));
         }
@@ -756,9 +854,14 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             changes.Additions is < 0 or > 300_000_000 || changes.Deletions is < 0 or > 300_000_000 ||
             changes.Paths is null || changes.Paths.Length != Math.Min(changes.RelevantFiles, 8) || changes.Paths.Any(path => !SafeSourcePath(path)) ||
             changes.Paths.Distinct(StringComparer.Ordinal).Count() != changes.Paths.Length ||
+            changes.PreviousPaths is { } previous && (previous.Length != changes.Paths.Length || previous.Any(path =>
+                path is null || path.Length > 0 && !SafeSourcePath(path))) ||
             changes.Areas is null || changes.Areas.Length > ChangeAreas.Length ||
             changes.Areas.Any(area => !ChangeAreas.Contains(area)) || changes.Areas.Distinct().Count() != changes.Areas.Length ||
-            changes.Paths.Any(path => !changes.Areas.Contains(ChangeArea(path))) ||
+            changes.Paths.Where((path, index) => changes.PreviousPaths is null
+                ? !changes.Areas.Contains(LegacyChangeArea(path))
+                : !new[] { ChangeArea(path), ChangeArea(changes.PreviousPaths[index]) }
+                    .Any(area => area.Length > 0 && changes.Areas.Contains(area))).Any() ||
             !changes.Truncated && (changes.ReturnedFiles == 300 || changes.RelevantFiles > 8))) return false;
         var source = Sources.FirstOrDefault(item => item.Id == evidence.Component);
         if (source.Repository is null || !Uri.TryCreate(evidence.Url, UriKind.Absolute, out var url)) return false;

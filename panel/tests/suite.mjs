@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capabilityPatch, personaPatch, capabilityDescription,
   upstreamDescription, upstreamMainDescription, upstreamMainLink, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription,
-  upstreamReviewDescription, upstreamReportDescription, localUpdateDescription, reviewEvidenceLinks } from '../www/suite.mjs';
+  upstreamReviewDescription, upstreamReportDescription, localUpdateDescription, reviewEvidenceLinks, canStartReview, reviewMethodLabel } from '../www/suite.mjs';
 import { socialSettingsPatch } from '../www/social.mjs';
+import { maintenanceBubble } from '../www/maintenance-notice.mjs';
 
 test('weekly review shows paused, unavailable and failed states without presenting an old report as fresh', () => {
   assert.match(upstreamReviewDescription({ available: false }), /安装完整源码/);
@@ -15,6 +16,35 @@ test('weekly review shows paused, unavailable and failed states without presenti
   assert.match(upstreamReviewDescription({ ...value, running: true }), /正在收集/);
   assert.match(upstreamReviewDescription(value), /证据范围与限制/);
   assert.match(upstreamReviewDescription({ ...value, report: { potentialImpact: true } }), /可能影响/);
+});
+
+test('rules reports remain usable without an API key and offline checks do not claim a new report', () => {
+  const value = { available: true, enabled: true, modelReady: false, attemptStatus: 'completed',
+    report: { modelAssisted: false, potentialImpact: true } };
+  assert.match(upstreamReviewDescription(value), /规则报告.*可能影响/);
+  assert.doesNotMatch(upstreamReviewDescription(value), /等待启用|尚未发起/);
+  assert.match(upstreamReviewDescription({ ...value, attemptStatus: 'skipped' }), /离线.*略过.*旧报告/);
+  assert.match(upstreamReviewDescription({ ...value, running: true }), /正在收集.*规则报告/);
+  assert.equal(canStartReview(value, { running: false }), true);
+  assert.equal(canStartReview({ ...value, running: true }), false);
+  assert.equal(canStartReview(value, { recoveryRequired: true }), false);
+  assert.match(upstreamReviewDescription({ ...value, attemptStatus: 'deferred' }), /30 分钟.*保留/);
+  assert.match(reviewMethodLabel({ modelAssisted: false }), /未使用模型摘要/);
+  assert.doesNotMatch(reviewMethodLabel({ modelAssisted: false }), /未调用模型/);
+  assert.match(reviewMethodLabel({ modelAssisted: true }), /模型补充摘要/);
+});
+
+test('desktop notifications require a new completed impact report and wait for chat/media bubbles', () => {
+  const report = { id: 'a'.repeat(32), potentialImpact: true, modelAssisted: false, summary: 'untrusted upstream text' };
+  const review = { report, unread: true, attemptStatus: 'completed' };
+  assert.equal(maintenanceBubble(review, '', false)?.id, report.id);
+  assert.doesNotMatch(maintenanceBubble(review, '', false).text, /untrusted/);
+  assert.equal(maintenanceBubble(review, report.id, false), null);
+  assert.equal(maintenanceBubble(review, '', true), null);
+  assert.equal(maintenanceBubble({ ...review, attemptStatus: 'skipped' }, '', false), null);
+  assert.equal(maintenanceBubble({ ...review, attemptStatus: 'deferred' }, '', false), null);
+  assert.equal(maintenanceBubble({ ...review, report: { ...report, potentialImpact: false } }, '', false), null);
+  assert.equal(maintenanceBubble({ ...review, unread: false }, '', false), null);
 });
 
 test('upstream reports distinguish notes, legacy records, unrecorded reports and bundled baselines', () => {

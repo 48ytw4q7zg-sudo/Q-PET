@@ -77,6 +77,7 @@ internal static class UpstreamReviewChecks
             if (modelMode == "hold") await releaseModel.Task.WaitAsync(ct);
             if (modelMode == "provider-failure") throw new HttpRequestException("private-provider-key-fixture");
             if (modelMode == "rate-limited") throw new HttpRequestException("private-provider-key-fixture", null, HttpStatusCode.TooManyRequests);
+            if (modelMode == "provider-budget") throw new SuiteOperationException("private-provider-key-fixture: budget exhausted");
             if (modelMode == "model-timeout") throw new OperationCanceledException("private-provider-key-fixture");
             if (modelMode == "malformed-json") return "not a JSON report";
             return Reply(prompt);
@@ -104,6 +105,19 @@ internal static class UpstreamReviewChecks
                 ? Results.NotFound() : Results.Json(new { sha = phase == "unchanged" ? new string('d', 40) : releaseSha });
             if (path.EndsWith("/commits")) return Results.Json(new[] { new { sha = phase == "unchanged" ? new string('d', 40) : tipSha,
                 commit = new { message = "Update protocol and local build documentation" } } });
+            if (path.Contains("/compare/") && phase is "migration-only" or "license-directory" or "renamed-license" or "removed-build" or "major-release" or "diverged")
+                return Results.Json(new
+                {
+                    status = phase == "diverged" ? "diverged" : "ahead",
+                    files = new[] { new
+                    {
+                        filename = phase switch { "migration-only" => "migrations/001.sql", "license-directory" => "licenses/MIT.txt",
+                            "renamed-license" => "archived/terms.txt", "removed-build" => "build/compiler.toml", _ => "misc/ordinary.txt" },
+                        previous_filename = phase == "renamed-license" ? "LICENSE" : "",
+                        status = phase == "renamed-license" ? "renamed" : phase == "removed-build" ? "removed" : "modified",
+                        patch = "+ Isolated regression fixture.",
+                    } },
+                });
             if (path.Contains("/compare/") && phase == "priority-rules") return Results.Json(new
             {
                 files = new[]
@@ -158,6 +172,42 @@ internal static class UpstreamReviewChecks
                 check(restored.Report?.Id == rules.Report?.Id && restored.Report?.ModelAssisted == false &&
                     restored.NextDueAt == rules.NextDueAt && modelCalls == 0 && calls.Count == beforeReopen,
                     "rule-only reports and their seven-day schedule survive restart without another collection or API charge");
+                check(!disabled.MarkRead(rules.Report!.Id).Unread, "a rules extension supports acknowledgement");
+                using var readRules = Service("disabled");
+                check(!readRules.Get().Unread && readRules.Get().Report?.Id == rules.Report.Id,
+                    "a rules extension preserves its read state across service restart");
+                var fallbackFile = Path.Combine(absentRoot, "state", "upstream-review.json");
+                var compatible = JsonNode.Parse(File.ReadAllText(fallbackFile))!;
+                check(compatible["schemaVersion"]!.GetValue<int>() == 1 && compatible["attemptStatus"]!.GetValue<string>() == "failed" &&
+                    compatible["report"] is null && compatible["rules"]?["report"]?["modelAssisted"]?.GetValue<bool>() == false,
+                    "legacy v1 fields remain readable while truthful rule-only output lives in an optional extension");
+                var directDirectory = Path.Combine(temporaryRoot, "upstream-review-direct-rules", "state");
+                Directory.CreateDirectory(directDirectory);
+                var direct = compatible.DeepClone();
+                direct["report"] = direct["rules"]!["report"]!.DeepClone();
+                direct["readReportId"] = rules.Report.Id;
+                direct["attemptStatus"] = "completed";
+                direct["lastSuccessAt"] = JsonValue.Create(clock);
+                direct.AsObject().Remove("rules");
+                var directFile = Path.Combine(directDirectory, "upstream-review.json");
+                var directBytes = direct.ToJsonString();
+                File.WriteAllText(directFile, directBytes);
+                using var directService = Service("direct-rules");
+                check(directService.Get().Report?.Id == rules.Report.Id && File.ReadAllText(directFile) == directBytes,
+                    "reading the parallel direct-rule format does not rewrite its shared state");
+                var migratedRules = await directService.CheckAsync(CancellationToken.None);
+                var migratedRecord = JsonNode.Parse(File.ReadAllText(directFile))!;
+                check(migratedRules.Report?.Id == rules.Report.Id && !migratedRules.Unread && migratedRecord["report"] is null &&
+                    migratedRecord["rules"]?["report"]?["id"]?.GetValue<string>() == rules.Report.Id &&
+                    modelCalls == 0 && calls.Count == beforeReopen,
+                    "the parallel direct-rule format migrates under lease without losing read state or repeating collection");
+                compatible.AsObject().Remove("rules");
+                File.WriteAllText(fallbackFile, compatible.ToJsonString());
+                using var downgraded = Service("disabled");
+                var legacyView = await downgraded.CheckAsync(CancellationToken.None);
+                check(legacyView.NextDueAt == clock.AddDays(7) && legacyView.Enabled && legacyView.Error.Length == 0 &&
+                    modelCalls == 0 && calls.Count == beforeReopen,
+                    "an older writer dropping rules still preserves cadence and settings without another model charge");
             }
             ready = true; modelMode = "hold";
             using var staleSettings = Service("weekly");
@@ -417,7 +467,7 @@ internal static class UpstreamReviewChecks
                     resumed.NextDueAt == clock.AddDays(7) && modelCalls == beforeModel,
                     "disabling an active review cancels its model wait and re-enabling cannot replay the claimed attempt");
             }
-            foreach (var invalid in new[] { "forged-id", "foreign-component", "missing-component", "missing-field", "empty-summary", "model-tools", "provider-failure", "rate-limited", "model-timeout", "malformed-json", "risk-override" })
+            foreach (var invalid in new[] { "forged-id", "foreign-component", "missing-component", "missing-field", "empty-summary", "model-tools", "provider-failure", "provider-budget", "rate-limited", "model-timeout", "malformed-json", "risk-override" })
             {
                 modelMode = invalid;
                 using var refused = Service(invalid);
@@ -477,6 +527,28 @@ internal static class UpstreamReviewChecks
                     row.Excerpt.Contains("LICENSE") && row.Excerpt.Contains("config/schema.json") && row.Excerpt.Contains("dependencies/runtime.txt")),
                     "license, schema and dependency changes are included in the bounded model evidence");
             }
+            foreach (var isolated in new[] { "migration-only", "license-directory", "renamed-license", "removed-build", "major-release" })
+            {
+                phase = isolated; modelMode = "downplay";
+                foreach (var component in local.Components) component.InstalledVersion = isolated == "major-release" ? "1.0.0" : "2.0.0";
+                using var sensitive = Service(isolated);
+                var result = await sensitive.CheckAsync(CancellationToken.None);
+                check(result.Report is { PotentialImpact: true, Risk: "high" } &&
+                    result.Report.Components.Where(row => isolated != "major-release" || row.Component != "onebot11").All(row => row.Risk == "high"),
+                    "isolated sensitive source changes cannot hide behind unrelated filenames or model summaries: " + isolated);
+                if (isolated == "renamed-license") check(result.Report!.Evidence.Where(row => row.Kind == "code-docs-diff")
+                    .All(row => row.Excerpt.Contains("原路径：LICENSE") && row.Changes!.Areas.Contains("license")),
+                    "renamed files retain their previous sensitive path and trusted classification");
+            }
+            foreach (var component in local.Components) component.InstalledVersion = "2.0.0";
+            phase = "diverged";
+            using (var diverged = Service("diverged"))
+            {
+                var result = await diverged.CheckAsync(CancellationToken.None);
+                check(result.Report?.PotentialImpact == true && result.Report.Limitations.Any(value => value.Contains("并非直线推进")),
+                    "a non-linear compare remains an explicit compatibility evidence gap");
+            }
+            foreach (var component in local.Components) component.InstalledVersion = "1.0.0";
             phase = "budget"; modelMode = "valid"; beforeModel = modelCalls;
             using (var budgeted = Service("budget"))
             {
@@ -537,6 +609,59 @@ internal static class UpstreamReviewChecks
                 failedAfterSuccess.Report.Id != second.Report?.Id && failedAfterSuccess.LastSuccessAt == clock &&
                 !JsonSerializer.Serialize(failedAfterSuccess).Contains("private-provider-key-fixture"),
                 "a later provider failure creates a fresh rule report without presenting stale model prose as this week's result");
+            var compatiblePrevious = JsonNode.Parse(File.ReadAllText(stateFile))!;
+            check(compatiblePrevious["report"]?["id"]?.GetValue<string>() == second.Report?.Id &&
+                compatiblePrevious["report"]?["modelAssisted"]?.GetValue<bool>() == true &&
+                compatiblePrevious["lastSuccessAt"]?.GetValue<DateTimeOffset>() == second.LastSuccessAt,
+                "a rules fallback keeps the previous model report and timestamp readable by older panels");
+            foreach (var corruptRules in new[] { "null-evidence", "forged-link", "future-attempt" })
+            {
+                var name = "corrupt-rules-" + corruptRules;
+                var directory = Path.Combine(temporaryRoot, "upstream-review-" + name, "state");
+                Directory.CreateDirectory(directory);
+                var brokenRules = compatiblePrevious.DeepClone();
+                if (corruptRules == "null-evidence") brokenRules["rules"]!["report"]!["evidence"]![0] = null;
+                else if (corruptRules == "forged-link") brokenRules["rules"]!["report"]!["components"]![0]!["evidence"]![0]!["url"] = "https://untrusted.example.invalid/";
+                else brokenRules["rules"]!["attemptedAt"] = JsonValue.Create(clock.AddDays(1));
+                var file = Path.Combine(directory, "upstream-review.json");
+                var original = brokenRules.ToJsonString();
+                File.WriteAllText(file, original);
+                var beforeRequests = originalRequests.Count; beforeModel = modelCalls;
+                using var rejectedRules = Service(name);
+                var rejected = await rejectedRules.CheckAsync(CancellationToken.None, manual: true);
+                check(rejected.AttemptStatus == "failed" && rejected.Report is null && originalRequests.Count == beforeRequests && modelCalls == beforeModel &&
+                    File.ReadAllText(file) == original && !JsonSerializer.Serialize(rejected).Contains("untrusted.example.invalid"),
+                    "a damaged rules extension fails closed without requests, leaked links or destructive repair: " + corruptRules);
+            }
+            var largeDirectory = Path.Combine(temporaryRoot, "upstream-review-large-legacy", "state");
+            Directory.CreateDirectory(largeDirectory);
+            var largeLegacy = JsonNode.Parse(validState)!;
+            foreach (var proof in largeLegacy["report"]!["evidence"]!.AsArray()) proof!["excerpt"] = new string('界', 2400);
+            foreach (var row in largeLegacy["report"]!["components"]!.AsArray())
+            {
+                row!["summary"] = new string('界', 800);
+                row["impact"] = new string('界', 800);
+                row["validation"] = new JsonArray(Enumerable.Range(0, 4).Select(_ => JsonValue.Create(new string('界', 300))).ToArray());
+            }
+            largeLegacy["report"]!["summary"] = new string('界', 1200);
+            var largeFile = Path.Combine(largeDirectory, "upstream-review.json");
+            File.WriteAllText(largeFile, largeLegacy.ToJsonString());
+            check(new FileInfo(largeFile).Length < 512 * 1024, "a large historical report remains inside the legacy reader's size limit");
+            phase = "budget"; modelMode = "valid"; beforeModel = modelCalls;
+            using (var largeService = Service("large-legacy"))
+            {
+                var freshRules = await largeService.CheckAsync(CancellationToken.None, manual: true);
+                check(freshRules.AttemptStatus == "completed" && freshRules.Report is { ModelAssisted: false } &&
+                    new FileInfo(largeFile).Length <= 512 * 1024 && modelCalls == beforeModel,
+                    "a large previous model report cannot make the fresh rules state exceed the legacy read limit");
+                var collectedBeforeRestart = calls.Count;
+                using var largeRestart = Service("large-legacy");
+                var restored = await largeRestart.CheckAsync(CancellationToken.None);
+                check(restored.Report?.Id == freshRules.Report?.Id && restored.NextDueAt == freshRules.NextDueAt &&
+                    modelCalls == beforeModel && calls.Count == collectedBeforeRestart,
+                    "bounded combined-report storage preserves the fresh report and cadence after restart");
+            }
+            phase = "normal";
             modelMode = "valid";
             foreach (var corrupt in new[] { "null-evidence", "null-component", "null-validation", "forged-link", "duplicate-evidence", "missing-report", "null-change-paths", "unknown-change-area" })
             {

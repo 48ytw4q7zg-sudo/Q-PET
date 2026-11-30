@@ -222,6 +222,19 @@ class GitFixture(unittest.TestCase):
 
 
 class BranchCleanupTests(GitFixture):
+    def test_repository_policy_never_authorizes_automatic_remote_writes(self):
+        # Manual archive/confirmation remains available under the repository's
+        # policy, while automatic events never receive write authority.
+        policy_path = Path(__file__).resolve().parents[3] / "deploy/upstream-policy.json"
+        self.policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        plan = self.confirmation()
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "push"}), \
+                self.assertRaisesRegex(workflow.WorkflowError, "Automatic events"):
+            self.run_cleanup(apply=True, confirmation=plan, confirmation_sha256=cleanup.plan_digest(plan))
+        self.assertEqual(self.branch("merged")["commit"]["sha"], self.merged)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.pushes)
+
     def test_apply_without_reviewed_plan_must_not_delete_any_branch(self):
         with self.assertRaisesRegex(workflow.WorkflowError, "confirmation"):
             self.run_cleanup(apply=True)

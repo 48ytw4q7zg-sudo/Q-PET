@@ -2,12 +2,16 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using QPet.Core;
 using QPet.Integration;
 
 namespace QPet.Social;
 
 internal sealed record SocialSettings
 {
+    public int SchemaVersion {get;init;}=PersonalDataSchema.Current;
+    [JsonExtensionData] public Dictionary<string,JsonElement>? ExtensionData {get;init;}
     public bool QqEnabled {get;init;}
     public string Gateway {get;init;}="ws://127.0.0.1:6700/";
     public string OwnerQq {get;init;}="";
@@ -49,6 +53,11 @@ internal sealed class SocialEngine : IAsyncDisposable
     internal const string SuiteSettingsMessage="模型、Agent、QQ 账号、授权范围和连接由「统一组件」管理，请在该页面修改；这里仍可设置参与度、主动发言和记忆。";
     private static readonly HashSet<string> SuiteSettingNames=new(StringComparer.Ordinal)
         {"qqEnabled","gateway","ownerQq","groups","modelEnabled","modelId","modelOutputTokens","agentBackend"};
+    // Disk extensions are preserved, but never become editable API fields.
+    private static readonly HashSet<string> SettingNames=new(StringComparer.Ordinal)
+        {"qqEnabled","gateway","ownerQq","groups","qqGroupMode","qqGroupCooldownSeconds","qqPoke","qqStickers",
+         "proactiveGroups","modelEnabled","agentBackend","modelId","modelOutputTokens","proactiveEnabled",
+         "channel","idleMinutes","from","until","cooldownMinutes"};
     internal readonly CompanionOrchestrator Cooperation;
     private DateTime suiteWrite;
     private PetAction? requestedAction;
@@ -113,11 +122,16 @@ internal sealed class SocialEngine : IAsyncDisposable
     {
         var file=Path.Combine(root,name);
         if(!File.Exists(file))return fallback;
+        if(typeof(T)==typeof(SocialSettings))return PersonalDataSchema.Read<T>(file,Json);
         return JsonSerializer.Deserialize<T>(File.ReadAllBytes(file),Json)??throw new InvalidDataException("社交配置无法读取，请核对本机存档。");
     }
     private void Save<T>(string name,T value)
     {
         var destination=Path.Combine(root,name);var tmp=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
+        if(value is SocialSettings settings){
+            if(settings.SchemaVersion!=PersonalDataSchema.Current)throw new InvalidDataException("社交配置版本不受支持，原文件已保留。");
+            PersonalDataSchema.RequireWritable(destination);
+        }
         try{File.WriteAllBytes(tmp,JsonSerializer.SerializeToUtf8Bytes(value,Json));File.Move(tmp,destination,true);}finally{File.Delete(tmp);}
     }
     private static void Validate(SocialSettings c,ModelCatalog catalog,bool loading=false)
@@ -146,7 +160,14 @@ internal sealed class SocialEngine : IAsyncDisposable
         lock(meta){
             var original=config;var combined=JsonSerializer.SerializeToNode(config,Json)!.AsObject();
             foreach(var prop in json.EnumerateObject()){
-                if(!combined.ContainsKey(prop.Name))throw new ArgumentException("未知设置。");
+                // A complete supported settings snapshot may include this
+                // read-only marker. It cannot select another storage schema.
+                if(prop.Name=="schemaVersion"){
+                    if(prop.Value.ValueKind!=JsonValueKind.Number||!prop.Value.TryGetInt32(out var version)||version!=PersonalDataSchema.Current)
+                        throw new ArgumentException("设置版本不能通过此接口更改。");
+                    continue;
+                }
+                if(!SettingNames.Contains(prop.Name))throw new ArgumentException("未知设置。");
                 var value=JsonNode.Parse(prop.Value.GetRawText());
                 // Old clients may round-trip a complete unchanged form. Changed
                 // managed fields must fail before any preference is persisted.
@@ -190,6 +211,7 @@ internal sealed class SocialEngine : IAsyncDisposable
     }
     internal void ApplySuite(string file)
     {
+        PersonalDataSchema.RequireWritable(Path.Combine(root,"settings.json"));
         var suite=CompanionSuite.ReadObject(file);
         var qqSettings=suite["qq"] as JsonObject??throw new InvalidDataException("统一配置缺少 QQ 设置。");
         var model=suite["model"] as JsonObject??throw new InvalidDataException("统一配置缺少模型设置。");
@@ -308,7 +330,7 @@ internal sealed class SocialEngine : IAsyncDisposable
         var m=view.Store.Snapshot(view.Key,DateTimeOffset.UtcNow);var catalog=models.Describe();
         var cooperativeScopes=CooperativeMemoryScopes().Select(CooperationMemoryAlias).ToArray();
         var visibleScopes=cooperativeScopes.Length>0?cooperativeScopes.Append("simulation"):new[]{Owner,"simulation"}.Concat(config.Groups.Select(g=>"qq-group:"+g));
-        lock(meta)return new{settings=config,scopes=visibleScopes,scope,configurationOwner=new{managedBySuite=SuiteManaged,page="suite",message=SuiteManaged?SuiteSettingsMessage:""},model=new{catalog.Available,catalog.Models,catalog.Protocol,catalog.DefaultModel,catalog.DirectoryModels,status=modelStatus},gatewayStatus=qq.Status,gatewayReady=qq.Ready,qqToken=qqCredential.State(),
+        lock(meta)return new{settings=config with{ExtensionData=null},scopes=visibleScopes,scope,configurationOwner=new{managedBySuite=SuiteManaged,page="suite",message=SuiteManaged?SuiteSettingsMessage:""},model=new{catalog.Available,catalog.Models,catalog.Protocol,catalog.DefaultModel,catalog.DirectoryModels,status=modelStatus},gatewayStatus=qq.Status,gatewayReady=qq.Ready,qqToken=qqCredential.State(),
             agent=new{available=AgentTurn.Available(),lastRoute,status=modelStatus},cooperation=new{Cooperation.Enabled,Cooperation.DialogueAgent,Cooperation.Status},startup=LoginStartup.State(),
             memory=new{m.Card,m.ResumeCue,m.Intents},lastBubble=delivery.LastBubble,archiveCount=(int?)null};
     }

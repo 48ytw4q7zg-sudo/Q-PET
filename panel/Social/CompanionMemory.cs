@@ -7,7 +7,9 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using QPet.Core;
 
 /// <summary> durable memory card note.</summary>
 internal sealed record MemoryNote(string Id, string Text, string Kind, string SourceId, DateTimeOffset UpdatedAt, double Score);
@@ -109,6 +111,11 @@ internal sealed class CompanionMemory
         var eventKey = RequireKey(eventId, nameof(eventId));
         lock (this.gate)
         {
+            if (HasEvent(scopeKey, eventKey)) return false;
+            // Reject an unknown active-card schema before archiving an event.
+            // Otherwise a retry could be deduplicated without ever updating
+            // its live card after the compatible application is restored.
+            var state = Load(scopeKey, now);
             var archived = Archive(scopeKey, eventKey, speaker, text, self, now, attend);
             if (!archived)
             {
@@ -121,7 +128,6 @@ internal sealed class CompanionMemory
             }
 
             var textClean = Sanitize(text);
-            var state = Load(scopeKey, now);
             state.Revision++;
             var hasLine = textClean.Length > 0 && textClean != SensitiveMarker;
             if (hasLine)
@@ -625,7 +631,9 @@ internal sealed class CompanionMemory
         MemoryState? state;
         try
         {
-            state = JsonSerializer.Deserialize<MemoryState>(bytes, JsonRead);
+            using var document = JsonDocument.Parse(bytes);
+            PersonalDataSchema.Validate(document.RootElement);
+            state = document.RootElement.Deserialize<MemoryState>(JsonRead);
         }
             catch (JsonException ex)
         {
@@ -650,6 +658,7 @@ internal sealed class CompanionMemory
         var dir = Path.Combine(this.root, "memory", ActiveDir);
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, ShortHash("active|" + scopeKey) + ".json");
+        PersonalDataSchema.RequireWritable(path);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(state, Json);
         var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -761,6 +770,8 @@ internal sealed class CompanionMemory
 
     private sealed class MemoryState
     {
+        [JsonPropertyName("schemaVersion")] public int SchemaVersion { get; set; } = PersonalDataSchema.Current;
+        [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; set; }
         public int Revision { get; set; }
         public List<NoteState> Notes { get; set; } = new();
         public List<LineState> Recent { get; set; } = new();
@@ -773,6 +784,7 @@ internal sealed class CompanionMemory
 
     private sealed class NoteState
     {
+        [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; set; }
         public string Id { get; set; } = string.Empty;
         public string Text { get; set; } = string.Empty;
         public string Kind { get; set; } = "note";
@@ -784,6 +796,7 @@ internal sealed class CompanionMemory
 
     private sealed class LineState
     {
+        [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; set; }
         public string Id { get; set; } = string.Empty;
         public string Speaker { get; set; } = string.Empty;
         public string Text { get; set; } = string.Empty;
@@ -793,6 +806,7 @@ internal sealed class CompanionMemory
 
     private sealed class IntentState
     {
+        [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; set; }
         public string Id { get; set; } = string.Empty;
         public string Kind { get; set; } = "share";
         public string Text { get; set; } = string.Empty;
