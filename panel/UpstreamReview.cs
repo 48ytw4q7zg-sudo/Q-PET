@@ -59,7 +59,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private sealed class State
     {
         public State() { }
-        public int SchemaVersion { get; set; } = 2;
+        public int SchemaVersion { get; set; } = 1;
         public bool Enabled { get; set; } = true;
         public DateTimeOffset? LastAttemptAt { get; set; }
         public DateTimeOffset? NextDueAt { get; set; }
@@ -109,11 +109,15 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                     if (state.SchemaVersion != 1 || interval <= Interval || interval > Interval + LegacyClockSkew)
                         throw new InvalidDataException();
                     state.LastAttemptAt = dueAt - Interval;
+                    migrationPending = true;
                 }
             }
-            if (state.SchemaVersion == 1)
+            // The repaired record has the same fields and exact interval the
+            // previous panel expects. Keep writing v1 so a desktop downgrade
+            // can still read the shared report and per-attempt billing state.
+            if (state.SchemaVersion == 2)
             {
-                state.SchemaVersion = 2;
+                state.SchemaVersion = 1;
                 migrationPending = true;
             }
             return state;

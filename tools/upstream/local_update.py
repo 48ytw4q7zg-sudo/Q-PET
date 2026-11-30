@@ -379,14 +379,16 @@ def preserve_personal(old: Path, new: Path, home: Path, backup: Path) -> dict:
     # A newly managed source path may collide with existing untracked plugin
     # configuration/data. It is not an old managed file we may replace. Refuse
     # the switch instead of silently overwriting it after copying personal data.
+    old_managed = set(old_plugins)
+    for field in ("astrbotBridge", "maibotBridge"):
+        old_managed.add(Path(old_state["paths"][field]) / ".qpet-managed.json")
+        marker = Path(new_state["paths"][field]) / ".qpet-managed.json"
+        new_plugin_bytes[marker] = plain(marker).read_bytes()
     for path, content in new_plugin_bytes.items():
         previous = plain(old / path.relative_to(new))
-        if previous not in old_plugins and previous.exists():
+        if previous not in old_managed and previous.exists():
             if not previous.is_file() or previous.read_bytes() != content:
                 raise LocalFailure("configuration_failed")
-    for field in ("astrbotBridge", "maibotBridge"):
-        marker = Path(new_state["paths"][field]) / ".qpet-managed.json"
-        new_plugin_bytes[marker] = marker.read_bytes()
     items = list(personal_files(old))
     qpet_items = list(files(home))
     needed = sum(path.stat().st_size for path, _ in items) * 2 + sum(path.stat().st_size for path in qpet_items)
@@ -602,8 +604,15 @@ class Transaction:
     def activate(self, target: Path, state: dict):
         self.stage("activating")
         self.journal(phase="activating")
+        if self.rollback:
+            # A retained installation can predate the exact-root wrapper.
+            # Its wrapper follows the anchor, so select the rollback target
+            # before starting it. The journal still owns recovery until health
+            # checks pass; no successful report is emitted at this point.
+            self.pointer(target, self.old, self.report["toCommit"])
         self.runtime.start(target, state)
-        self.pointer(target, self.old, self.report["toCommit"])
+        if not self.rollback:
+            self.pointer(target, self.old, self.report["toCommit"])
         self.journal(phase="published")
         self.stage("restarting")
         self.runtime.panel(target, state)

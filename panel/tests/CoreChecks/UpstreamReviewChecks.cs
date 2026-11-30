@@ -251,13 +251,13 @@ internal static class UpstreamReviewChecks
                 ready = true;
                 var migratedText = File.ReadAllText(file);
                 var migrated = JsonNode.Parse(migratedText)!;
-                check(migrated["schemaVersion"]!.GetValue<int>() == 2 && recoveredState.LastAttemptAt == attemptedAt + skew &&
+                check(migrated["schemaVersion"]!.GetValue<int>() == 1 && recoveredState.LastAttemptAt == attemptedAt + skew &&
                     recoveredState.NextDueAt == dueAt && recoveredState.Enabled == !paused && recoveredState.Unread == !paused &&
                     recoveredState.LastSuccessAt == second.LastSuccessAt && recoveredState.AttemptStatus == "completed" &&
                     JsonNode.DeepEquals(migrated["report"], legacy["report"]) &&
                     migrated["readReportId"]!.GetValue<string>() == legacy["readReportId"]!.GetValue<string>() &&
                     modelCalls == callsBeforeMigration && calls.Count == requestsBeforeMigration,
-                    "one-time legacy migration preserves the due date, report, paused/read state and API budget even when disabled: " + skew.Ticks);
+                    "one-time legacy migration keeps the v1 format, due date, report, paused/read state and API budget even when disabled: " + skew.Ticks);
                 using var restartedLegacy = Service(name);
                 var unchanged = await restartedLegacy.CheckAsync(CancellationToken.None);
                 var manual = await restartedLegacy.CheckAsync(CancellationToken.None, manual: true);
@@ -286,7 +286,7 @@ internal static class UpstreamReviewChecks
                 }
                 var migrated = await lockedReview.CheckAsync(CancellationToken.None);
                 check(migrated.AttemptStatus == "completed" && migrated.Report?.Id == second.Report?.Id &&
-                    JsonNode.Parse(File.ReadAllText(lockedFile))!["schemaVersion"]!.GetValue<int>() == 2 &&
+                    JsonNode.Parse(File.ReadAllText(lockedFile))!["schemaVersion"]!.GetValue<int>() == 1 &&
                     modelCalls == callsBeforeLease && calls.Count == requestsBeforeLease,
                     "deferred legacy migration completes after lease release without retrying the already recorded review");
             }

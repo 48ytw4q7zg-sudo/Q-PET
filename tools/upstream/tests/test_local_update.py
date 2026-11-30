@@ -171,6 +171,25 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual((self.home / "chat/after-update.txt").read_bytes(), b"new desktop conversation")
         self.assertFalse((self.anchor / "instances/maibot/sessions/after-update.txt").exists())
 
+    def test_rollback_legacy_wrapper_uses_selected_root_and_failure_restores_newer_pointer(self):
+        update = self.transaction()
+        update.execute(self.prepare)
+        rollback = self.transaction(2, rollback=True)
+        start = self.runtime.start
+        def legacy_start(target, state):
+            self.assertEqual(local.active_root(self.anchor, self.home), target)
+            if target == self.anchor:
+                raise local.LocalFailure("health_failed")
+            start(target, state)
+        with patch.object(self.runtime, "start", side_effect=legacy_start):
+            with self.assertRaises(local.LocalFailure) as failure:
+                rollback.execute()
+            rollback.recover(failure.exception.code)
+        self.assertEqual(local.active_root(self.anchor, self.home), update.new)
+        report = local.read(self.anchor / local.REPORT)
+        self.assertTrue(report["autoRolledBack"])
+        self.assertFalse(report["healthVerified"])
+
     def test_interrupted_published_transaction_recovers_from_durable_journal(self):
         transaction = self.transaction()
         with patch.object(self.runtime, "panel", side_effect=KeyboardInterrupt):
@@ -253,6 +272,27 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(personal.read_bytes(), b'private_setting = "keep"\n')
         self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
         self.assertTrue(local.read(self.anchor / local.REPORT)["autoRolledBack"])
+
+    def test_new_management_marker_cannot_overwrite_unmanaged_personal_file(self):
+        relative = Path("instances/maibot/plugins/another-bridge")
+        personal = self.anchor / relative / ".qpet-managed.json"
+        write(personal, b"private marker data")
+        original_build = self.runtime.build
+        def move_bridge(source, root):
+            original_build(source, root)
+            original = root / "instances/maibot/plugins/bridge"
+            original.rename(root / relative)
+            state = local.installed(root, self.home)
+            state["paths"]["maibotBridge"] = str(root / relative)
+            local.atomic(root / "state/install.json", state)
+        transaction = self.transaction()
+        with patch.object(self.runtime, "build", side_effect=move_bridge):
+            with self.assertRaises(local.LocalFailure) as error:
+                transaction.execute(self.prepare)
+        self.assertEqual(error.exception.code, "configuration_failed")
+        transaction.recover(error.exception.code)
+        self.assertEqual(personal.read_bytes(), b"private marker data")
+        self.assertEqual(local.active_root(self.anchor, self.home), self.anchor)
 
     def test_deleted_managed_llbot_file_blocks_switch_and_keeps_personal_deletion(self):
         state = local.installed(self.anchor, self.home)
