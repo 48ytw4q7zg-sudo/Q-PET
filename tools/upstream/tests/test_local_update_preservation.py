@@ -173,7 +173,7 @@ class PersonalDataTests(unittest.TestCase):
             self.assertEqual(inventory["suite"][relative]["sha256"], hashlib.sha256(value).hexdigest())
         self.assert_private_report()
 
-    def test_unknown_suite_fields_survive_real_init_and_update_with_verified_original_snapshot(self):
+    def test_unknown_suite_fields_survive_real_init_and_verified_original_snapshot(self):
         self.add_native_state()
         path = self.anchor / "config/suite.json"
         private = local.read(path)
@@ -191,7 +191,6 @@ class PersonalDataTests(unittest.TestCase):
         self.assertEqual(local.read(transaction.new / "config/suite.json"), private)
         inventory = local.read(transaction.directory / "backup/inventory.json")
         self.assertEqual(inventory["suite"]["config/suite.json"]["sha256"], hashlib.sha256(before).hexdigest())
-        # The normal transaction still runs require_preserved before activation.
         self.assertEqual(local.read(self.anchor / local.REPORT)["status"], "completed")
         self.assert_private_report()
 

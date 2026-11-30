@@ -1,9 +1,10 @@
 ﻿[CmdletBinding()]
-param([string]$CubismCore,[switch]$Desktop,[switch]$Standalone,[switch]$StartOnLogin,[switch]$NoStart,[string]$QPetHome,
+param([string]$CubismCore,[switch]$Desktop,[switch]$Standalone,[switch]$StartOnLogin,[switch]$NoStart,[switch]$StageProgram,[string]$QPetHome,
       [ValidateSet('proxy','pi','codex')][string]$Agent)
 $ErrorActionPreference = 'Stop'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 if ($NoStart -and $StartOnLogin) { throw '-NoStart cannot enable login startup. Apply startup settings after installation.' }
+if ($StageProgram -and (!$NoStart -or !$Standalone -or $StartOnLogin -or $CubismCore)) { throw 'Program staging requires a standalone, stopped build without registration or user data.' }
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
 $codex = if(!$Standalone){(Get-Command codex.cmd -ErrorAction Stop).Source}
@@ -13,13 +14,13 @@ $hadSocialSettings=Test-Path -LiteralPath (Join-Path $data 'social\settings.json
 $restartDesktop=$null
 $desk=Join-Path $data 'desktop'
 $runningStamp=Join-Path $data 'desktop-status.json'
-if(Test-Path -LiteralPath $runningStamp){
+if(!$StageProgram -and (Test-Path -LiteralPath $runningStamp)){
     try{
         $desktopPid=([IO.File]::ReadAllText($runningStamp)|ConvertFrom-Json).pid
         $candidate=Get-Process -Id $desktopPid -ErrorAction Stop
         $owned=Join-Path $desk 'node_modules\electron\dist\electron.exe'
         if($candidate.Path -ieq $owned){
-            foreach($part in @('main.cjs','program-generation.cjs','preload.cjs','window-geometry.cjs')){
+            foreach($part in @('main.cjs','preload.cjs','window-geometry.cjs')){
                 $old=Join-Path $desk $part;$new=Join-Path (Join-Path $repo 'desktop') $part
                 if(!(Test-Path -LiteralPath $old) -or (Get-FileHash -LiteralPath $old).Hash -ne (Get-FileHash -LiteralPath $new).Hash){$restartDesktop=$candidate;break}
             }
@@ -109,7 +110,7 @@ if (!$hadRegistration -or $oldDll -ne $dll -or $previous.transport.command -ne $
 }
 }
 if($Standalone -or $Desktop -or $StartOnLogin -or (Test-Path -LiteralPath (Join-Path $data 'desktop\runtime.json'))){
-    & (Join-Path $PSScriptRoot 'Install-Desktop.ps1') -Assembly $dll -QPetHome $data
+    & (Join-Path $PSScriptRoot 'Install-Desktop.ps1') -Assembly $dll -QPetHome $data -NoShortcut:$StageProgram
 }
 if ($NoStart) {
     [pscustomobject]@{Pet='Q-PET';PanelAssembly=$dll;PanelUrl=$null;Standalone=[bool]$Standalone;RegisteredWithCodex=(!$Standalone);Started=$false}

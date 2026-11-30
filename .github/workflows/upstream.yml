@@ -13,9 +13,9 @@ on:
         options: [check, update]
         default: update
       auto_merge:
-        description: Request merge only when repository policy and branch reviews also allow it
+        description: Merge only after all source, install and runtime gates succeed
         type: boolean
-        default: false
+        default: true
   push:
     branches: [main]
     paths:
@@ -45,7 +45,9 @@ jobs:
     outputs:
       candidate_sha: ${{ steps.publish.outputs.candidate_sha }}
       candidate_tree: ${{ steps.publish.outputs.candidate_tree }}
-      base_sha: ${{ steps.publish.outputs.base_sha }}
+      # This identity is available even for check-only or failed publication.
+      # Notification must execute the trusted pre-import controller.
+      base_sha: ${{ steps.import.outputs.base_sha }}
       pr_number: ${{ steps.publish.outputs.pr_number }}
       report_commit: ${{ steps.publish.outputs.report_commit }}
     steps:

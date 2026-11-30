@@ -46,13 +46,21 @@ internal sealed partial class LocalModel
         foreach(var a in new[]{"-I","-X","utf8",Path.Combine(AppContext.BaseDirectory,"providers","cc-switch.py"),mode})start.ArgumentList.Add(a);
         using var proc=Process.Start(start)??throw new InvalidDataException("无法启动本机配置读取器。");
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        var failure=mode=="list"?"未能读取 CC Switch 配置，请检查本机数据库和 Python 版本。":"此接口配置已变化或授权不可用，请重新导入。";
         try{
             var stdout=proc.StandardOutput.ReadToEndAsync(timeout.Token);var stderr=proc.StandardError.ReadToEndAsync(timeout.Token);
-            await proc.StandardInput.WriteAsync(JsonSerializer.Serialize(input,Json));proc.StandardInput.Close();
+            // list emits its rows without reading stdin and may already have
+            // exited successfully. Only the request/response command needs input.
+            if(mode!="list"){
+                await proc.StandardInput.WriteAsync(JsonSerializer.Serialize(input,Json).AsMemory(),timeout.Token);
+                await proc.StandardInput.FlushAsync(timeout.Token);
+            }
+            proc.StandardInput.Close();
             await proc.WaitForExitAsync(timeout.Token);var text=await stdout;await stderr;
-            if(proc.ExitCode!=0||text.Length>4*1024*1024)throw new InvalidDataException(mode=="list"?"未能读取 CC Switch 配置，请检查本机数据库和 Python 版本。":"此接口配置已变化或授权不可用，请重新导入。");
+            if(proc.ExitCode!=0||text.Length>4*1024*1024)throw new InvalidDataException(failure);
             return JsonSerializer.Deserialize<T>(text,Json)??throw new InvalidDataException("CC Switch 配置内容无效。");
         }catch(OperationCanceledException)when(!ct.IsCancellationRequested){throw new InvalidDataException("读取 CC Switch 配置超时，请稍后重试。");}
+        catch(IOException){throw new InvalidDataException(failure);}
         finally{if(!proc.HasExited)proc.Kill(entireProcessTree:true);}
     }
     private static string[] RowModels(SwitchRow row)=>row.Models.Select(v=>v.ValueKind==JsonValueKind.Object&&v.TryGetProperty("id",out var id)&&id.ValueKind==JsonValueKind.String?id.GetString():null)

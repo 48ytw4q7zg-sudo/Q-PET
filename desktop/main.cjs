@@ -6,32 +6,54 @@ const geometry=require('./window-geometry.cjs');
 const {execFile,spawn}=require('node:child_process');
 const {promisify}=require('node:util');
 const exec=promisify(execFile);
-let runtime=JSON.parse(fs.readFileSync(path.join(__dirname,'runtime.json'),'utf8'));
+const runtime=JSON.parse(fs.readFileSync(path.join(__dirname,'runtime.json'),'utf8'));
 const configuredHome=process.env.Q_PET_HOME || runtime.qpetHome || path.join(process.env.LOCALAPPDATA||'', 'Q-PET');
 if(typeof configuredHome!=='string'||!path.isAbsolute(configuredHome)||/[\0\r\n]/.test(configuredHome))throw new Error('Invalid Q-PET home');
 const local=path.resolve(configuredHome);
 // A shortcut may start Electron without inheriting the installer's environment.
 // The installed runtime file is the authoritative fallback for the whole process tree.
 process.env.Q_PET_HOME=local;
-const selected=require('./program-generation.cjs').resolve({home:local,configuredRoot:process.env.Q_PET_SUITE_ROOT});
-if(!selected)throw new Error('Missing Q-PET program binding');
-if(selected.root)process.env.Q_PET_SUITE_ROOT=selected.root;
-process.env.DOTNET_ROOT=path.dirname(selected.dotnet);
-runtime={...runtime,assembly:selected.assembly,dotnet:selected.dotnet};
-app.setName('Q-PET');app.setPath('userData',path.join(local,'desktop-profile'));
-app.commandLine.appendSwitch('lang','zh-CN');
-app.setAppUserModelId('QPet.Local.Companion');
 let win,tray,settingsWindow,allowed='',settingsOrigin='',restoreFromTray=()=>{};
-const redirected=path.resolve(selected.desktop).toLowerCase()!==path.resolve(__dirname).toLowerCase();
-const single=!redirected&&app.requestSingleInstanceLock();
-if(redirected){
-  // Release this retained launcher before the selected desktop takes the same
-  // user-data single-instance lock. Carry only fixed supported startup flags.
-  const flags=process.argv.filter(value=>['--qpet-login','--qpet-update-exit'].includes(value));
-  const child=spawn(selected.electron,[selected.desktop,...flags],{cwd:selected.desktop,detached:true,stdio:'ignore'});
-  child.unref();app.quit();
+let leaseHelper;
+function configureIdentity(){
+  app.setName('Q-PET');app.setPath('userData',path.join(local,'desktop-profile'));
+  app.commandLine.appendSwitch('lang','zh-CN');app.setAppUserModelId('QPet.Local.Companion');
 }
-else if(!single)app.quit();
+function programPaths(){
+  const assembly=path.resolve(runtime.assembly);
+  if(!assembly.toLowerCase().startsWith(path.join(local,'builds').toLowerCase()+path.sep)||path.basename(assembly)!=='QPet.Panel.dll')throw new Error('Invalid Q-PET installation');
+  const dotnet=runtime.dotnet||path.join(process.env.ProgramFiles,'dotnet','dotnet.exe');
+  if(!path.isAbsolute(dotnet)||path.basename(dotnet).toLowerCase()!=='dotnet.exe'||!fs.existsSync(dotnet))throw new Error('Missing .NET host');
+  return {assembly,dotnet};
+}
+function acquireProgramLease(){
+  const {assembly,dotnet}=programPaths();
+  if(runtime.programLeaseProtocol!==1)throw new Error('The installed program needs the current installer');
+  return new Promise((resolve,reject)=>{
+    leaseHelper=spawn(dotnet,[assembly,'--program-lease'],{cwd:path.dirname(assembly),windowsHide:true,stdio:['pipe','pipe','ignore']});
+    let output='',ready=false;
+    const timer=setTimeout(()=>{leaseHelper.kill();reject(new Error('Program startup is blocked'));},15000);
+    leaseHelper.once('error',()=>{clearTimeout(timer);reject(new Error('Program startup is blocked'));});
+    leaseHelper.once('exit',()=>{clearTimeout(timer);if(ready)app.exit(1);else reject(new Error('Program startup is blocked'));});
+    leaseHelper.stdout.on('data',part=>{
+      output+=part.toString('utf8');
+      if(output==='LEASED\n'||output==='LEASED\r\n'){clearTimeout(timer);ready=true;resolve();}
+      else if(output.length>64){leaseHelper.kill();reject(new Error('Invalid program lease'));}
+    });
+  });
+}
+app.on('quit',()=>{if(leaseHelper)leaseHelper.stdin.end();});
+// The updater's exit request must reach an already running instance even while
+// ordinary new starts are blocked. It never opens a panel or desktop window.
+if(process.argv.includes('--qpet-update-exit')){
+  configureIdentity();app.requestSingleInstanceLock();app.quit();
+}else{
+  acquireProgramLease().then(launchDesktop).catch(()=>app.exit(1));
+}
+function launchDesktop(){
+configureIdentity();
+const single=app.requestSingleInstanceLock();
+if(!single)app.quit();
 else{
   // The verified local updater requests a graceful exit before copying data.
   // app.quit runs before-quit and flushes the saved window state.
@@ -43,13 +65,10 @@ else{
     app.exit(1);
   });
 }
+}
 
 async function openPanel(){
-  const settings=runtime;
-  const assembly=path.resolve(settings.assembly);
-  if(assembly!==selected.assembly||path.basename(assembly)!=='QPet.Panel.dll')throw new Error('Invalid Q-PET installation');
-  const dotnet=settings.dotnet||path.join(process.env.ProgramFiles,'dotnet','dotnet.exe');
-  if(!path.isAbsolute(dotnet)||path.basename(dotnet).toLowerCase()!=='dotnet.exe'||!fs.existsSync(dotnet))throw new Error('Missing .NET host');
+  const {assembly,dotnet}=programPaths();
   const {stdout}=await exec(dotnet,[assembly,'--url'],{cwd:path.dirname(assembly),timeout:20000,windowsHide:true,maxBuffer:4096});
   const u=new URL(stdout.trim());
   if(u.protocol!=='http:'||u.hostname!=='127.0.0.1'||!u.port||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw new Error('Invalid local panel address');

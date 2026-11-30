@@ -26,18 +26,46 @@ internal static class Program
     {
         try
         {
-            if (await ProgramGeneration.ForwardAsync(args) is int forwarded) return forwarded;
+            if (args is ["--program-lease-protocol"]) { Console.WriteLine(ProgramLease.Protocol); return 0; }
+            if (args is ["--active-program-protocol"]) { Console.WriteLine(ProgramLease.Protocol); return 0; }
+            if (args is ["--program-lease"])
+            {
+                using var lease = ProgramLease.Acquire(AppPaths.Home, typeof(Program).Assembly.Location,
+                    Environment.GetEnvironmentVariable("Q_PET_PROGRAM_UPDATE_TOKEN"));
+                Console.WriteLine("LEASED");
+                await Console.Out.FlushAsync();
+                await Console.In.ReadLineAsync();
+                return 0;
+            }
+            // Existing lease-aware MCP registrations may still name a retained
+            // build. Delegate all serving/configuration commands to the current
+            // installed assembly while preserving the existing stdio transport.
+            if (ProgramLease.ResolveActive(AppPaths.Home) is { } active &&
+                !string.Equals(active.Assembly, typeof(Program).Assembly.Location,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                var launch = new ProcessStartInfo(active.Dotnet) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(active.Assembly)! };
+                launch.ArgumentList.Add(active.Assembly);
+                foreach (var argument in args) launch.ArgumentList.Add(argument);
+                using var selected = Process.Start(launch) ?? throw new IOException("无法启动当前 Q-PET 程序。");
+                await selected.WaitForExitAsync();
+                return selected.ExitCode;
+            }
             if (args is ["--serve"]) { await ServeAsync(); return 0; }
             if (args is ["--url"]) { Console.WriteLine(await OpenAsync()); return 0; }
             if (args is ["--activate-build"]) { Console.WriteLine(await ActivateBuildAsync()); return 0; }
             if (args is ["--desktop"]) return DesktopLauncher.Open()?0:2;
             if (args is ["--stop-panel"]) { await StopPanelAsync(); return 0; }
             if (args is ["--model-smoke"]) {
+                using var lease=ProgramLease.Acquire(AppPaths.Home,typeof(Program).Assembly.Location,Environment.GetEnvironmentVariable("Q_PET_PROGRAM_UPDATE_TOKEN"));
                 using var model=new LocalModel(Path.Combine(DataDirectory,"social"));var id=model.Describe().DefaultModel;
                 var (plan,status)=await model.DecideAsync(new("test","1","测试","你好，只回一句短句",true,true,false,false,null,DateTimeOffset.UtcNow),new([],[],null,[],null),id,256,CancellationToken.None);
                 Console.WriteLine(JsonSerializer.Serialize(new{model=id,maxOutputTokens=256,validDecision=plan?.Lines.Count>0,status},Json)); return plan?.Lines.Count>0?0:1;
             }
-            if (args is ["--use-core" or "--use-model", var path]) { new ModelLibrary(DataDirectory, AppDirectory).Select(args[0], path); Console.WriteLine("Q-PET model configuration saved."); return 0; }
+            if (args is ["--use-core" or "--use-model", var path]) {
+                using var lease=ProgramLease.Acquire(AppPaths.Home,typeof(Program).Assembly.Location,Environment.GetEnvironmentVariable("Q_PET_PROGRAM_UPDATE_TOKEN"));
+                new ModelLibrary(DataDirectory, AppDirectory).Select(args[0], path); Console.WriteLine("Q-PET model configuration saved."); return 0;
+            }
             if (args is [] or ["--mcp"]) { await McpAsync(); return 0; }
             Console.Error.WriteLine("QPet.Panel --mcp | --url | --use-core FILE | --use-model FILE"); return 2;
         }
@@ -107,15 +135,21 @@ internal static class Program
 
     private static async Task<string> OpenAsync()
     {
+        // A long-lived MCP client can survive several updates. Resolve on each
+        // request, then bind the selection under its program read lease.
+        var active = ProgramLease.ResolveActive(AppPaths.Home);
+        var assembly = active?.Assembly ?? typeof(Program).Assembly.Location;
+        using var lease = ProgramLease.Acquire(AppPaths.Home, assembly,
+            Environment.GetEnvironmentVariable("Q_PET_PROGRAM_UPDATE_TOKEN"));
         if (await FindPanelAsync(180) is { } open) return open;
-        var start = new ProcessStartInfo(Environment.ProcessPath!)
+        var start = new ProcessStartInfo(active?.Dotnet ?? Environment.ProcessPath!)
         {
             // ShellExecute detaches this local helper from the MCP stdio pipe on Windows.
             UseShellExecute = true,
             WindowStyle = ProcessWindowStyle.Hidden,
-            WorkingDirectory = AppDirectory
+            WorkingDirectory = Path.GetDirectoryName(assembly)!
         };
-        start.ArgumentList.Add(typeof(Program).Assembly.Location); start.ArgumentList.Add("--serve");
+        start.ArgumentList.Add(assembly); start.ArgumentList.Add("--serve");
         using var child = Process.Start(start) ?? throw new InvalidOperationException("无法启动本机面板。");
         for (var attempt = 0; attempt < 16; attempt++) if (await FindPanelAsync(650) is { } ready) return ready;
         throw new TimeoutException("本机面板未就绪。");
@@ -144,6 +178,8 @@ internal static class Program
 
     private static async Task ServeAsync()
     {
+        using var programLease = ProgramLease.Acquire(AppPaths.Home, typeof(Program).Assembly.Location,
+            Environment.GetEnvironmentVariable("Q_PET_PROGRAM_UPDATE_TOKEN"));
         using var single = new Mutex(false, @"Local\" + PipeName, out bool created);
         if (!created) return;
         var builder = WebApplication.CreateSlimBuilder();
@@ -153,7 +189,7 @@ internal static class Program
         var models = new ModelLibrary(DataDirectory, AppDirectory); models.Refresh();
         var sessions = Environment.GetEnvironmentVariable("Q_PET_SESSIONS_DIR") ?? Path.Combine(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"), "sessions");
         await using var service = new PanelService(DataDirectory, sessions, models);
-        using var suite = new CompanionSuite(DataDirectory, AppPaths.Home);
+        using var suite = new CompanionSuite(DataDirectory);
         CooperationHost? bridgeHost=null;
         string? bridgeError=null;
         var bridgeRetry=DateTimeOffset.MinValue;
@@ -235,34 +271,42 @@ internal static class Program
             return Results.Json(suite.AcknowledgeReview(reportId), Json);
         });
         app.MapGet("/api/suite/upstreams/update", () => Results.Json(suite.UpdateState(), Json));
-        app.MapPost("/api/suite/upstreams/preview", async (HttpRequest request, CancellationToken ct) =>
+        app.MapPost("/api/suite/upstreams/update/preview", async (HttpRequest request, CancellationToken ct) =>
         {
             using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
             var value = body.RootElement;
-            if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 1 ||
-                !value.TryGetProperty("channel", out var channel) || channel.ValueKind != JsonValueKind.String ||
-                channel.GetString() is not ("stable" or "advanced"))
-                throw new ArgumentException("请选择稳定或高级模式，再生成更新预览。");
-            return Results.Json(await suite.PreviewUpdateAsync(channel.GetString()!, ct), Json);
+            if (value.ValueKind != JsonValueKind.Object) throw new ArgumentException("请选择组件稳定、整套稳定或高级更新模式。");
+            var fields = value.EnumerateObject().ToArray();
+            var mode = "stable";
+            if (fields.Length != 0)
+            {
+                if (fields.Length != 1 || fields[0].Name != "mode" || fields[0].Value.ValueKind != JsonValueKind.String ||
+                    fields[0].Value.GetString() is not ("stable" or "advanced" or "whole" or "whole-release"))
+                    throw new ArgumentException("预览仅接受组件稳定、整套稳定或高级更新模式，不接受自定义路径、仓库或命令。");
+                mode = fields[0].Value.GetString()!;
+            }
+            return Results.Json(await suite.PreviewUpdateAsync(mode, ct), Json);
         });
         app.MapPost("/api/suite/upstreams/update", async (HttpRequest request, CancellationToken ct) =>
         {
             using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
             var value = body.RootElement;
             if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 3 ||
-                !value.TryGetProperty("previewId", out var id) || id.ValueKind != JsonValueKind.String ||
-                !value.TryGetProperty("previewDigest", out var digest) || digest.ValueKind != JsonValueKind.String ||
-                !value.TryGetProperty("confirmAdvanced", out var confirm) || confirm.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
-                id.GetString() is not { Length: 32 } previewId || digest.GetString() is not { Length: 64 } previewDigest ||
-                !previewId.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ||
-                !previewDigest.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
-                throw new ArgumentException("请先查看更新预览，再确认这一版本；此接口不接受自定义源码或命令。");
-            return Results.Json(await suite.StartUpdateAsync(new(previewId, previewDigest, confirm.GetBoolean()), ct), Json);
+                !value.TryGetProperty("planId", out var id) || id.ValueKind != JsonValueKind.String || id.GetString() is not { Length: 32 } planId ||
+                !value.TryGetProperty("planHash", out var hash) || hash.ValueKind != JsonValueKind.String || hash.GetString() is not { Length: 64 } planHash ||
+                !value.TryGetProperty("confirmAdvanced", out var advanced) || advanced.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new ArgumentException("请先查看预览，再确认相同的计划编号、校验值和高级模式选择。");
+            return Results.Json(await suite.ConfirmUpdateAsync(planId, planHash, advanced.GetBoolean(), ct), Json);
         });
         app.MapPost("/api/suite/upstreams/rollback", async (HttpRequest request, CancellationToken ct) =>
         {
             await RequireEmptyMaintenanceRequest(request, ct);
             return Results.Json(await suite.RollbackUpdateAsync(ct), Json);
+        });
+        app.MapPost("/api/suite/upstreams/recover", async (HttpRequest request, CancellationToken ct) =>
+        {
+            await RequireEmptyMaintenanceRequest(request, ct);
+            return Results.Json(await suite.RecoverUpdateAsync(ct), Json);
         });
         app.MapGet("/api/cooperation",()=>Results.Json(new{
             runtime=service.Social.Cooperation.Snapshot,tasks=service.Social.Cooperation.RecentTasks,

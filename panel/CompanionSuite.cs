@@ -13,14 +13,13 @@ internal sealed class SuiteOperationException(string message) : IOException(mess
 
 // This local control surface only invokes the installed, fixed suite entry points.
 // Neither an executable, a script path, nor arbitrary command-line text comes from HTTP.
-internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = null) : IDisposable
+internal sealed class CompanionSuite(string dataDirectory) : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly JsonElement EmptyPatch = JsonSerializer.SerializeToElement(new { });
     private readonly SemaphoreSlim operation = new(1, 1);
     private static readonly string[] Components = ["All", "llbot", "astrbot", "maibot"];
     private readonly string dataRoot = Path.GetFullPath(dataDirectory);
-    private readonly string homeRoot = Path.GetFullPath(qpetHome ?? dataDirectory);
     private readonly Dictionary<string, UpstreamMaintenance> upstreamControllers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, UpstreamReview> reviewControllers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, LocalUpstreamUpdate> updateControllers = new(StringComparer.OrdinalIgnoreCase);
@@ -45,14 +44,14 @@ internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = nu
         {
             var configured = Environment.GetEnvironmentVariable("Q_PET_SUITE_ROOT");
             if (!string.IsNullOrWhiteSpace(configured)) return LocalUpstreamUpdate.ResolveAnchor(AbsoluteDirectory(configured));
-            var location = Path.Combine(homeRoot, "suite-location.json");
+            var location = Path.Combine(dataRoot, "suite-location.json");
             if (File.Exists(location))
             {
                 var value = ReadObject(location);
                 if (value["root"]?.GetValue<string>() is { Length: > 0 } path)
                     return LocalUpstreamUpdate.ResolveAnchor(AbsoluteDirectory(path));
             }
-            return Path.Combine(homeRoot, "suite");
+            return Path.Combine(dataRoot, "suite");
         }
     }
 
@@ -64,7 +63,7 @@ internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = nu
         {
             var anchor = AnchorRoot;
             if (!updateControllers.TryGetValue(anchor, out var controller))
-                updateControllers[anchor] = controller = new LocalUpstreamUpdate(anchor, homeRoot);
+                updateControllers[anchor] = controller = new LocalUpstreamUpdate(anchor, dataRoot);
             return controller;
         }
     }
@@ -122,23 +121,26 @@ internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = nu
         return Reviews().MarkRead(reportId);
     }
 
-    internal Task<LocalUpstreamUpdate.Snapshot> PreviewUpdateAsync(string channel, CancellationToken ct) =>
-        UpdateOperationAsync(() => Updates().PreviewAsync(channel, ct), ct);
+    internal Task<LocalUpstreamUpdate.Snapshot> PreviewUpdateAsync(string mode, CancellationToken ct) =>
+        RunUpdateOperationAsync(() => Updates().PreviewAsync(mode, ct), ct);
 
-    internal Task<LocalUpstreamUpdate.Snapshot> StartUpdateAsync(LocalUpstreamUpdate.UpdateRequest request, CancellationToken ct) =>
-        UpdateOperationAsync(() => Updates().StartAsync(request, ct), ct);
+    internal Task<LocalUpstreamUpdate.Snapshot> ConfirmUpdateAsync(string planId, string planHash, bool confirmAdvanced, CancellationToken ct) =>
+        RunUpdateOperationAsync(() => Updates().ConfirmAsync(planId, planHash, confirmAdvanced, ct), ct);
 
     internal Task<LocalUpstreamUpdate.Snapshot> RollbackUpdateAsync(CancellationToken ct) =>
-        UpdateOperationAsync(() => Updates().RollbackAsync(ct), ct);
+        RunUpdateOperationAsync(() => Updates().RollbackAsync(ct), ct);
 
-    private async Task<LocalUpstreamUpdate.Snapshot> UpdateOperationAsync(Func<Task<LocalUpstreamUpdate.Snapshot>> action, CancellationToken ct)
+    internal Task<LocalUpstreamUpdate.Snapshot> RecoverUpdateAsync(CancellationToken ct) =>
+        RunUpdateOperationAsync(() => Updates().RecoverAsync(ct), ct);
+
+    private async Task<LocalUpstreamUpdate.Snapshot> RunUpdateOperationAsync(Func<Task<LocalUpstreamUpdate.Snapshot>> start, CancellationToken ct)
     {
         await operation.WaitAsync(ct);
         try
         {
             RequireInstalled();
-            if (Reviews().Get().Running) throw new SuiteOperationException("上游变更检查仍在运行，请等待报告完成后更新。");
-            return await action();
+            if (Reviews().Get().Running) throw new SuiteOperationException("上游变更分析仍在运行，请等待报告完成后更新组件。");
+            return await start();
         }
         finally { operation.Release(); }
     }
@@ -149,7 +151,7 @@ internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = nu
         if (update.Running)
             throw new SuiteOperationException("本机更新任务仍在运行，请等待完成后再修改设置或启动、停止组件。");
         if (update.RecoveryRequired)
-            throw new SuiteOperationException("上次更新尚需恢复，请保留运行目录并使用更新或回退入口完成恢复后再修改设置。");
+            throw new SuiteOperationException("上次更新尚需恢复，请保留运行目录并使用“恢复中断更新”后再修改设置。");
     }
 
     internal void TickMaintenance(CancellationToken lifetimeToken)
@@ -538,10 +540,10 @@ internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = nu
             if (string.IsNullOrWhiteSpace(reply)) throw new SuiteOperationException("模型未返回完整的变更分析报告。");
             return settings.Key.Length == 0 ? reply : reply.Replace(settings.Key, "[已省略]", StringComparison.Ordinal);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new SuiteOperationException("模型变更分析超时，保留上次报告。"); }
-        catch (HttpRequestException) { throw new SuiteOperationException("无法连接已保存的模型 API，保留上次报告。"); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new SuiteOperationException("模型摘要超时，将使用本次规则报告。"); }
+        catch (HttpRequestException) { throw new SuiteOperationException("无法连接已保存的模型 API，将使用本次规则报告。"); }
         catch (ProviderFailureException) { throw new SuiteOperationException("模型未返回可解析的最终分析内容。"); }
-        catch (JsonException) { throw new SuiteOperationException("模型响应格式无效，保留上次报告。"); }
+        catch (JsonException) { throw new SuiteOperationException("模型响应格式无效，将使用本次规则报告。"); }
     }
 
     internal async Task<object> GetModelsAsync(JsonElement patch, CancellationToken ct)

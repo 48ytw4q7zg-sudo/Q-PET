@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -22,7 +23,7 @@ from upstream_lib import git
 
 
 GENERATION_CHECK = r"""
-param([string]$SelectedRoot, [string]$InactiveRoot, [string]$QPetHome, [string]$Resolver, [switch]$WithPanel)
+param([string]$SelectedRoot, [string]$InactiveRoot)
 $ErrorActionPreference = 'Stop'
 $selected = Get-Content -LiteralPath (Join-Path $SelectedRoot 'state/install.json') -Raw | ConvertFrom-Json
 $inactive = if ($InactiveRoot) { Get-Content -LiteralPath (Join-Path $InactiveRoot 'state/install.json') -Raw | ConvertFrom-Json } else { $null }
@@ -45,24 +46,7 @@ foreach ($component in @('astrbot', 'maibot')) {
         if ($oldProcesses.Count) { throw 'The inactive generation still has a backend process.' }
     }
 }
-if ($WithPanel) {
-    Import-Module $Resolver -Force -DisableNameChecking
-    $program = Get-QPetProgram -Root $SelectedRoot -QPetHome $QPetHome
-    $panelPattern = '(?:^|[\s"])' + [regex]::Escape($program.assembly) + '(?:[\s"]|$)'
-    $panels = @($processes | Where-Object {
-        $_.ExecutablePath -ieq $program.dotnet -and $_.CommandLine -match $panelPattern -and $_.CommandLine -match '(?:^|\s)--serve(?:\s|$)'
-    })
-    if ($panels.Count -ne 1) { throw 'The selected generation does not own exactly one actual panel DLL/private dotnet process.' }
-    if ($inactive) {
-        $previousProgram = Get-QPetProgram -Root $InactiveRoot -QPetHome $QPetHome
-        $inactivePattern = '(?:^|[\s"])' + [regex]::Escape($previousProgram.assembly) + '(?:[\s"]|$)'
-        if (@($processes | Where-Object { $_.ExecutablePath -ieq $previousProgram.dotnet -and
-            $_.CommandLine -match $inactivePattern -and $_.CommandLine -match '(?:^|\s)--serve(?:\s|$)' }).Count) {
-            throw 'The inactive generation still has a panel process.'
-        }
-    }
-}
-Write-Output 'Actual backend and requested panel executable paths match the selected generation.'
+Write-Output 'Actual backend executable paths match the selected generation.'
 """
 
 
@@ -103,10 +87,10 @@ def main():
     if settings["qq"]["enabled"] or settings["model"]["enabled"] or (anchor / local.POINTER).exists():
         raise RuntimeError("The local update gate requires a fresh, unconfigured source installation.")
     with local.LifecycleLocks(anchor, home) as locks:
-        exercise(repository, anchor, home, locks)
+        exercise(repository, anchor, home, locks, whole=True)
 
 
-def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleLocks):
+def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleLocks, *, whole=False):
     runtime = local.WindowsRuntime(anchor, home, time.monotonic() + 3600)
     created = {}
     for directory in (anchor / "instances/llbot", anchor / "instances/astrbot/data", anchor / "instances/maibot", home / "social"):
@@ -117,12 +101,7 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         sentinel.write_bytes(b"Q-PET preserved private fixture\0" + os.urandom(64))
         created[sentinel] = sentinel.read_bytes()
     initial_settings = local.read(anchor / "config/suite.json")
-    # Exercise same-schema private extensions through the real configure and
-    # restart boundary, not only through the Python file-copy fixtures.
-    initial_settings["futurePrivateUpdateFixture"] = {"nested": [1, {"keep": "unknown-field"}]}
-    initial_settings["model"]["futurePrivateUpdateFixture"] = {"keep": True}
-    local.atomic(anchor / "config/suite.json", initial_settings)
-    retained_runtime = (home / "desktop/runtime.json").read_bytes()
+    initial_program = local.read(home / "desktop/runtime.json") if whole else None
     expected_commit = git(repository, "rev-parse", "HEAD").stdout.decode().strip()
     generation_check = Path(os.environ["RUNNER_TEMP"]) / ("qpet-generation-" + uuid.uuid4().hex + ".ps1")
     generation_check.write_text(GENERATION_CHECK, encoding="utf-8")
@@ -148,19 +127,17 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
             runtime.log_directory = saved_directory
         print(proof, flush=True)
 
-    def verify_generation(selected, inactive=None, with_panel=False):
+    def verify_generation(selected, inactive=None):
         command = [runtime.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(generation_check),
-                   "-SelectedRoot", str(selected), "-QPetHome", str(home),
-                   "-Resolver", str(repository / "tools/suite/QPetProgram.psm1")]
+                   "-SelectedRoot", str(selected)]
         if inactive is not None:
             command.extend(["-InactiveRoot", str(inactive)])
-        if with_panel:
-            command.append("-WithPanel")
-        verify_probe(command, "Actual backend and requested panel executable paths match the selected generation.")
+        verify_probe(command, "Actual backend executable paths match the selected generation.")
 
     def reviewed_candidate(value):
         value.source = repository
         value.report["toCommit"] = expected_commit
+        value.whole = whole  # Internal CI dependency injection, never a CLI/API switch.
         return {"stage": {"status": "ready"}}
 
     start, panel = runtime.start, runtime.panel
@@ -172,16 +149,36 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
 
     def guarded_start(root, state):
         verify_locks()
+        if whole:
+            desktop = local.read(home / "desktop/runtime.json")
+            environment = {key: value for key, value in os.environ.items() if key not in {"Q_PET_PROGRAM_UPDATE_TOKEN", "Q_PET_DATA_DIR"}}
+            environment["Q_PET_HOME"] = str(home)
+            blocked = subprocess.run([desktop["dotnet"], desktop["assembly"], "--url"], env=environment,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+            if blocked.returncode == 0:
+                raise RuntimeError("A normal program start bypassed the durable update/recovery gate.")
         start(root, state)
 
     def guarded_panel(root, state):
         verify_locks()
         panel(root, state)
+        if whole:
+            if state.get("desktop") and not runtime.inspect(root).get("desktop"):
+                raise RuntimeError("The updated desktop did not become an owned live process.")
+            try:
+                with local.exclusive(home / local.suite_program.LEASE_LOCK):
+                    raise RuntimeError("A running panel/desktop did not exclude a program writer on Windows.")
+            except local.LocalFailure as error:
+                if error.code != "update_busy": raise
 
     try:
         # Real installed processes establish a meaningful stop/restart boundary;
         # both use the verified default configuration with QQ/model disabled.
         runtime.start(anchor, {"components": ["astrbot", "maibot"], "desktop": False})
+        if whole:
+            runtime.panel(anchor, {"components": ["astrbot", "maibot"], "desktop": True})
+            if not runtime.inspect(anchor).get("desktop"):
+                raise RuntimeError("The whole-suite gate must begin with a real running Electron desktop.")
         verify_generation(anchor)
         transaction = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, locks=locks)
         runtime.start, runtime.panel = guarded_start, guarded_panel
@@ -193,11 +190,13 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
             raise RuntimeError("The actual active pointer did not select the tested candidate.")
         # A healthy port and a new wrapper PID are insufficient: the wrapper
         # must not have followed the still-old activation pointer at startup.
-        verify_generation(transaction.new, anchor, with_panel=True)
-        selected_program = local.program_runtime(transaction.new, home, anchor)
-        if (selected_program["legacy"] or selected_program["sourceCommit"] != expected_commit
-                or (home / "desktop/runtime.json").read_bytes() != retained_runtime):
-            raise RuntimeError("The whole-program update changed the retained entry or selected an unverified program.")
+        verify_generation(transaction.new, anchor)
+        if whole:
+            updated_program = local.read(home / "desktop/runtime.json")
+            if (updated_program["assembly"] == initial_program["assembly"]
+                    or transaction.new not in Path(updated_program["dotnet"]).parents
+                    or local.suite_program.current_owner(home) != transaction.job):
+                raise RuntimeError("The activated runtime did not include the staged Q-PET build.")
         local.require_preserved(initial_settings, local.read(transaction.new / "config/suite.json"))
         for path, content in created.items():
             if path.read_bytes() != content:
@@ -208,23 +207,45 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         newer.write_bytes(b"new conversation after activation")
         shared = home / "social/qpet-post-update-fixture.bin"
         shared.write_bytes(b"new Q-PET history after activation")
+        if whole:
+            # Reuse the already built generations: fail after rollback changed
+            # the actual program directory, then exercise real journal recovery.
+            interrupted = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, rollback=True, locks=locks)
+            def fail_old_panel_once(root, state):
+                runtime.panel = guarded_panel
+                if root == anchor: raise local.LocalFailure("health_failed")
+                guarded_panel(root, state)
+            runtime.panel = fail_old_panel_once
+            try:
+                interrupted.execute()
+            except local.LocalFailure as error:
+                if error.code != "health_failed": raise
+                interrupted.recover(error.code)
+            else:
+                raise RuntimeError("The rollback failure injection did not reach the actual program switch.")
+            finally:
+                runtime.panel = guarded_panel
+            if local.active_root(anchor, home) != transaction.new or local.suite_program.current_owner(home) != transaction.job:
+                raise RuntimeError("A failed real program switch did not restore the previous active program and components.")
+            if not local.read(anchor / local.REPORT).get("autoRolledBack"):
+                raise RuntimeError("The failure recovery lacked health-verified rollback evidence.")
+            verify_generation(transaction.new, anchor)
         rollback = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, rollback=True, locks=locks)
         rollback.execute()
         report = local.read(anchor / local.REPORT)
         if report["status"] != "rolled_back" or local.active_root(anchor, home) != anchor or not report["retainedNewerData"]:
             raise RuntimeError("The actual rollback did not restore the previous runtime.")
-        verify_generation(anchor, transaction.new, with_panel=True)
-        if ((home / "desktop/runtime.json").read_bytes() != retained_runtime
-                or not local.program_runtime(anchor, home, anchor)["legacy"]
-                or not Path(selected_program["assembly"]).is_file()):
-            raise RuntimeError("Rollback changed the original entry or discarded the retained program generation.")
+        verify_generation(anchor, transaction.new)
+        if whole and (local.read(home / "desktop/runtime.json") != initial_program or local.suite_program.current_owner(home) != "legacy"):
+            raise RuntimeError("Rollback did not restore the original Q-PET program.")
         if newer.read_bytes() != b"new conversation after activation" or shared.read_bytes() != b"new Q-PET history after activation":
             raise RuntimeError("Rollback discarded data created after activation.")
         print(json.dumps({"actualWindowsInstall": True, "isolatedRuntimeSmokes": 5,
             "activatedAndHealthVerified": True, "rollbackHealthVerified": True,
             "actualGenerationProcessesVerified": True,
-            "actualProgramGenerationProcessesVerified": True, "stablePersonalHomeAndEntryVerified": True,
             "actualWindowsLifecycleLocksVerified": True,
+            "actualRunningDesktopVerified": whole, "actualProgramStartupGateVerified": whole,
+            "actualProgramFailureRecoveryVerified": whole,
             "privateFilesPreserved": len(created), "newerDataRetained": True, "commit": expected_commit}))
     finally:
         try:

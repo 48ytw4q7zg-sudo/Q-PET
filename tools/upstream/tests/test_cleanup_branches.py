@@ -158,9 +158,11 @@ class GitFixture(unittest.TestCase):
                 raise workflow.WorkflowError("GitHub API returned HTTP 404 for report content.")
             return {"encoding": "base64", "content": base64.b64encode(result.stdout.encode()).decode()}
         if method == "POST" and path == "/git/blobs":
-            value = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.remote,
-                                   input=body["content"].encode("utf-8"), stdout=subprocess.PIPE, check=True)
-            return {"sha": value.stdout.decode("ascii").strip()}
+            # The GitHub blob API stores exact UTF-8 bytes. Text-mode pipes
+            # translate LF to CRLF on Windows and do not model that API.
+            result = subprocess.run(["git", "-C", str(self.remote), "hash-object", "-w", "--stdin"],
+                                    input=body["content"].encode("utf-8"), capture_output=True, check=True)
+            return {"sha": result.stdout.decode("ascii").strip()}
         if method == "POST" and path == "/git/trees":
             return {"sha": self.create_tree(body["tree"], body.get("base_tree"))}
         if method == "POST" and path == "/git/commits":

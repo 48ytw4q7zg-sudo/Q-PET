@@ -55,7 +55,7 @@ CATEGORY_PATTERNS = (
     ("database", r"(^|[/_.-])(db|database|alembic|migrations?)([/_.-]|$)"),
     ("protocol", r"onebot|websocket|(^|[/_.-])ws([/_.-]|$)|protocol|gateway|openapi|scope|receipt|(^|/)(files?|media)(/|[.])"),
     ("cooperation", r"plugin|session|host|sdk|api|cooperat|agent|maisaka|planner|reasoning|chat_loop|desktop_pet"),
-    ("build", r"build|package|lock|requirements|pyproject|(^|/)uv[.]|deploy|(^|/)docker"),
+    ("build", r"build|package|lock|requirements|pyproject|dependencies|dependency|toolchain|(^|/)uv[.]|deploy|(^|/)docker"),
     ("documentation", r"(^|/)(docs?|documentation)(/|$)|(^|/)(readme|changelog|changes|history)([.]|$)|[.]mdx?$"),
 )
 MAPPINGS = {
@@ -66,6 +66,7 @@ MAPPINGS = {
     "cooperation": "panel/Integration/CooperationHost.cs、各组件协作插件",
     "build": "tools/suite/source_build.py、deploy/components.lock.json",
     "documentation": "UPSTREAM-UPDATES.md、组件部署与接口验证说明",
+    "source": "对应 vendor 源码、integrations/ 调用方及本地源码构建",
 }
 CHECKS = (
     "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
@@ -95,7 +96,9 @@ def valid_path(value):
 
 
 def categories(path):
-    return [name for name, pattern in CATEGORY_PATTERNS if re.search(pattern, path, re.IGNORECASE)]
+    if not path:
+        return []
+    return [name for name, pattern in CATEGORY_PATTERNS if re.search(pattern, path, re.IGNORECASE)] or ["source"]
 
 
 def report_path(week):
@@ -244,11 +247,17 @@ def _source(source, lock, previous, client, week):
                 added += counts[0]
                 deleted += counts[1]
                 matches = list(dict.fromkeys(categories(path) + categories(previous_path)))
+                patch = item.get("patch", "")
+                if "documentation" in matches and (not isinstance(patch, str) or not patch.strip() or len(patch) > 400):
+                    reason = "文档差异缺少完整的有界补丁；不能只按文件后缀排除接口、配置或构建变化。"
+                    if reason not in row["uncertainty"]:
+                        row["uncertainty"].append(reason)
                 if matches:
                     entries.append({"path": path, "previousPath": previous_path, "status": clean(item.get("status"), 30),
                                     "additions": counts[0], "deletions": counts[1], "categories": matches,
                                     "patch": clean(item.get("patch"), 400)})
             order = {name: index for index, (name, _) in enumerate(CATEGORY_PATTERNS)}
+            order["source"] = len(order)
             entries.sort(key=lambda item: (min(order[name] for name in item["categories"]), item["path"]))
             status = comparison.get("status", "unknown")
             if status not in {"ahead", "behind", "diverged", "identical"}:
@@ -290,6 +299,16 @@ def _source(source, lock, previous, client, week):
 
 def _assess(row):
     matched = {name for item in row["changes"]["files"] for name in item["categories"]}
+    document_patches = "\n".join(item["patch"] for item in row["changes"]["files"] if "documentation" in item["categories"])
+    if re.search(r"onebot|websocket|鉴权|认证|心跳|重连|echo|api[ _-]?token|forward[ _-]?ws", document_patches, re.IGNORECASE):
+        matched.add("protocol")
+    if re.search(r"schema|migrat|配置|迁移|数据库", document_patches, re.IGNORECASE):
+        matched.add("configuration")
+    if re.search(r"licen[cs]e|copyright|copyleft|许可证|授权", document_patches, re.IGNORECASE):
+        matched.add("license")
+    if re.search(r"build|toolchain|dependenc|构建|编译|依赖", document_patches, re.IGNORECASE):
+        matched.add("build")
+    unclassified = row["changes"]["returnedFiles"] > row["changes"]["relevantCount"]
     critical = bool(matched & {"license", "configuration", "database"})
     removed = any(item["status"] == "removed" for item in row["changes"]["files"])
     stable = row["stable"]
@@ -304,6 +323,10 @@ def _assess(row):
         reasons.append("OneBot/接口/协作代码变化；需验证鉴权、WebSocket 心跳重连、echo/回执及组件协作。")
     if "build" in matched:
         reasons.append("工具链或依赖发生变化；需验证本地固定源码构建。")
+    if "source" in matched:
+        reasons.append("其他源码变化尚未经 Q-PET 契约测试确认；需验证受管构建和调用方。")
+    if unclassified:
+        reasons.append("存在关注路径规则未覆盖的变更；仍须审查源码与调用方，不能据此判定本周无影响。")
     if removed:
         reasons.append("关注范围文件被删除，调用方可能仍依赖旧接口。")
     if newer:
@@ -312,9 +335,11 @@ def _assess(row):
         reasons.append("观察到预览版；即使 GitHub prerelease=false，带预览后缀的标签也不进入稳定更新候选。")
     if row["uncertainty"]:
         reasons.append("证据存在缺口，不能判定完整兼容。")
-    row["potentialImpact"] = bool(matched or newer or row["previews"] or row["uncertainty"])
-    row["risk"] = "high" if critical or removed or major else "unknown" if row["uncertainty"] else "medium" if matched - {"documentation"} or newer or row["previews"] else "low"
+    row["potentialImpact"] = bool(matched or unclassified or newer or row["previews"] or row["uncertainty"])
+    row["risk"] = "high" if critical or removed or major else "unknown" if row["uncertainty"] else "medium" if matched - {"documentation"} or unclassified or newer or row["previews"] else "low"
     row["impactScope"] = [value for key, value in MAPPINGS.items() if key in matched] or ["相关组件的部署、协议和源码构建说明"]
+    if unclassified and "source" not in matched:
+        row["impactScope"].append("对应 vendor 源码、integrations/ 调用方及本地源码构建")
     row["summary"] = ("本周无影响" if not row["potentialImpact"] else
                       f"规则观察返回 {row['changes']['returnedFiles']} 个变更文件，关注 {row['changes']['relevantCount']} 个；风险 {row['risk']}，尚未执行兼容性测试。")
     if not reasons:
@@ -511,9 +536,28 @@ def render(value):
 
 def _history_text(text, week):
     marker = f"<!-- qpet-upstream-weekly:v1 week={week} -->\n"
-    if not isinstance(text, str) or not text.startswith(marker) or len(text.encode("utf-8")) > MAX_MARKDOWN:
+    if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_MARKDOWN:
         raise EvidenceError("Historical weekly Markdown identity or size is invalid.")
-    body = text[len(marker):]
+    if text.startswith(marker):
+        body = text[len(marker):]
+    else:
+        # The previous six-source generator used a UTC ISO week and no HTML
+        # marker. Retain verified bytes under that original week, without
+        # relabelling them as the new Singapore-time report format.
+        prefix = f"# Q-PET 上游周报 {week}\n\n检查时间（UTC）："
+        try:
+            if not text.startswith(prefix):
+                raise ValueError()
+            stamp = text[len(prefix):].split("\n", 1)[0]
+            generated = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            year, number, _ = generated.isocalendar()
+            expected = [source["id"] for source in SOURCES if source["kind"] == "component"]
+            if (generated.utcoffset() != dt.timedelta(0) or week != f"{year:04d}-W{number:02d}"
+                    or re.findall(r"^## ([A-Za-z0-9-]+)$", text, re.MULTILINE) != expected):
+                raise ValueError()
+        except (ValueError, TypeError):
+            raise EvidenceError("Historical weekly Markdown identity or time is invalid.") from None
+        body = text
     if "<" in body or ">" in body or "![" in body or "\0" in body:
         raise EvidenceError("Historical weekly Markdown contains unsafe active markup.")
     for url in re.findall(r"\]\(([^)]+)\)", body):
@@ -574,6 +618,10 @@ def issue_marker(week):
 
 def _find_issue(api, marker):
     matches = []
+    found = re.fullmatch(r"<!-- qpet-upstream-weekly-issue:v1 week=(\d{4}-W\d{2}) -->", marker)
+    if not found:
+        raise EvidenceError("Invalid weekly issue marker.")
+    markers = {marker, "<!-- qpet-upstream-weekly:" + found[1] + " -->"}
     for page in range(1, 11):
         values = api.request("GET", "/issues?" + urlencode({"state": "all", "per_page": 100, "page": page}))
         if not isinstance(values, list) or len(values) > 100:
@@ -581,9 +629,7 @@ def _find_issue(api, marker):
         matches += [item for item in values if isinstance(item, dict) and "pull_request" not in item
                     and isinstance(item.get("user"), dict) and item["user"].get("login") == "github-actions[bot]"
                     and isinstance(item.get("body"), str) and item["body"].splitlines()
-                    and item["body"].splitlines()[0] == marker]
-        # A quoted marker or a display name alone cannot authorize modifying an
-        # existing issue. An inconsistent bot identity also forbids a new write.
+                    and item["body"].splitlines()[0] in markers]
         if any(type(item["user"].get("id")) is not int or item["user"]["id"] != 41898282
                or item["user"].get("type") != "Bot" for item in matches):
             raise EvidenceError("Weekly issue bot identity could not be verified; no issue was changed.")

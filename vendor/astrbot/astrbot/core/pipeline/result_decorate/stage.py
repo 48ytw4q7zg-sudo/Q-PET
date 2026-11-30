@@ -205,10 +205,9 @@ class ResultDecorateStage(Stage):
                         comp.text = self.reply_prefix + comp.text
                         break
 
-            # Q-PET native plugin events grant one plain-text reply. Keep the
-            # safety checks, plugin hooks and text prefix above, but do not
-            # convert it to media, forward nodes, mentions or quoted messages.
-            # Other events still use the user's unchanged global preferences.
+            # The scoped Q-PET bridge accepts one plain-text reply. Keep
+            # content checks, plugin hooks and the text prefix above, but do
+            # not turn this result into media, forwards, mentions or quotes.
             if getattr(event, "qpet_native_plugins_only", False) is True:
                 return
 

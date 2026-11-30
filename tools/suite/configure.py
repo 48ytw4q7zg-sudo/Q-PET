@@ -113,11 +113,7 @@ def merge_dict(original: dict, patch: dict) -> dict:
 
 
 def supported_fields(value: Any, template: Any, *, reject_unknown: bool = False) -> Any:
-    """Project known fields for validation, or enforce the API patch allowlist.
-
-    Opaque fields already saved on disk are retained separately. They must not
-    become writable through a patch or appear in public configuration state.
-    """
+    """Project saved fields, or enforce the recursive HTTP patch allowlist."""
     if not isinstance(value, dict) or not isinstance(template, dict):
         return copy.deepcopy(value)
     if reject_unknown and set(value) - set(template):
@@ -177,8 +173,8 @@ def migrate_config(config: dict) -> dict:
     result = copy.deepcopy(config)
     if not isinstance(result, dict):
         raise ConfigError("统一配置必须是对象。")
-    # Reject the saved version before merging a caller's patch. Otherwise a
-    # schemaVersion=1 patch could silently downgrade an unreadable future file.
+    # Check disk schema before applying a request. A schemaVersion=1 request
+    # must not downgrade an unreadable future document to our current schema.
     if type(result.get("schemaVersion")) is not int or result["schemaVersion"] != SCHEMA_VERSION:
         raise ConfigError("统一配置版本不受支持。")
     defaults = default_config()
@@ -195,6 +191,16 @@ def migrate_config(config: dict) -> dict:
         if cooperation.get(key) == "":
             cooperation[key] = defaults["cooperation"][key]
     return result
+
+
+def runtime_config(saved: dict) -> dict:
+    """Project an on-disk document onto the known schema before using it.
+
+    Unknown fields belong to the user's persisted document, never to process
+    options, generated upstream configuration or public HTTP responses. HTTP
+    patches still pass the strict merge_input/validate_input path unchanged.
+    """
+    return supported_fields(saved, default_config())
 
 
 def is_account(value: Any) -> bool:
@@ -353,12 +359,6 @@ def validate_capabilities(config: dict) -> None:
             raise ConfigError("角色名称、设定或表达风格格式不正确。")
     if persona["mode"] == "shared" and not all(persona[key].strip() for key in ("name", "prompt", "voice")):
         raise ConfigError("启用统一角色前请填写名称、角色设定和表达风格。")
-
-
-def validate_saved_config(config: dict) -> dict:
-    """Validate/normalize owned fields while retaining opaque saved extensions."""
-    known = validate_input(supported_fields(config, default_config()))
-    return merge_dict(config, known)
 
 
 def _json_pairs(pairs: list[tuple[str, Any]]) -> dict:
@@ -978,7 +978,7 @@ def public_state(config: dict, configured: bool) -> dict:
     return {
         "schemaVersion": SCHEMA_VERSION, "configured": configured,
         "qqEnabled": config["qq"]["enabled"], "modelEnabled": config["model"]["enabled"],
-        "ports": {name: config["ports"][name] for name in DEFAULT_PORTS},
+        "ports": dict(config["ports"]),
         "groupCounts": {name: len(config["qq"][name + "Groups"]) for name in ("qpet", "astrbot", "maibot")},
         "cooperationEnabled": config["cooperation"]["enabled"],
         "cooperationGroups": len(config["cooperation"]["groups"]),
@@ -1060,7 +1060,7 @@ def ensure_fresh_instances(files: Files, version: str) -> None:
         raise ConfigError("检测到已有 MaiBot 工作区；请使用新的套件安装目录。")
 
 
-def prepare(files: Files, config: dict, configured: bool) -> dict:
+def prepare(files: Files, config: dict, configured: bool, saved: dict | None = None) -> dict:
     if config["cooperation"]["enabled"] and files.read("state/install.json").get("sourceMode") != "Vendor":
         raise ConfigError("协作模式需要本地源码构建版；请运行 Install-QPetSuite.cmd 安装 Vendor 模式后再启用。")
     version = llbot_version()
@@ -1071,7 +1071,7 @@ def prepare(files: Files, config: dict, configured: bool) -> dict:
     files.put("state/persona.json", persona)
     state = public_state(config, configured)
     state["capabilities"] = capability_state(files, config)
-    files.put("config/suite.json", config)
+    files.put("config/suite.json", merge_dict(saved, config) if saved is not None else config)
     files.put("state/configuration.json", state)
     return state
 
@@ -1084,19 +1084,19 @@ def run(root: Path, command: str, patch: dict | None = None) -> dict:
         state = files.read("state/configuration.json")
         if not state and not private_path.exists():
             return {"ok": True, "schemaVersion": SCHEMA_VERSION, "configured": False, "ports": dict(DEFAULT_PORTS)}
-        config = validate_saved_config(merge_input(files.read("config/suite.json"), {}))
+        config = validate_input(merge_input(runtime_config(files.read("config/suite.json")), {}))
         return {"ok": True, **public_state(config, bool(state.get("configured"))),
                 "capabilities": capability_state(files, config)}
     if command == "init":
         if private_path.exists():
             original = files.read("config/suite.json")
-            config = validate_saved_config(merge_input(original, {}))
+            config = validate_input(merge_input(runtime_config(original), {}))
             previous = files.read("state/configuration.json")
-            unchanged = config == original and files.read("state/persona.json").get("fingerprint") == effective_persona(config)["fingerprint"]
+            unchanged = merge_dict(original, config) == original and files.read("state/persona.json").get("fingerprint") == effective_persona(config)["fingerprint"]
             # Reinstallation can change artifact paths/working directories even
             # when suite.json is identical. Reapply owned runtime fields after
             # the installer has stopped workers; retain all unrelated settings.
-            state = prepare(files, config, bool(previous.get("configured")))
+            state = prepare(files, config, bool(previous.get("configured")), saved=original)
             provision_astrbot_key(files, config, commit_files=True)
             return {"ok": True, **state, "unchanged": unchanged, "migrated": not unchanged, "reapplied": True}
         ensure_fresh_instances(files, llbot_version())
@@ -1106,8 +1106,9 @@ def run(root: Path, command: str, patch: dict | None = None) -> dict:
         return {"ok": True, **state}
     if not private_path.exists():
         raise ConfigError("尚未初始化统一配置，请先运行安装脚本或 init。")
-    config = validate_saved_config(merge_input(files.read("config/suite.json"), {} if patch is None else patch))
-    state = prepare(files, config, True)
+    original = files.read("config/suite.json")
+    config = validate_input(merge_input(runtime_config(original), {} if patch is None else patch))
+    state = prepare(files, config, True, saved=original)
     if command == "apply":
         provision_astrbot_key(files, config, commit_files=True)
     elif command != "validate":
