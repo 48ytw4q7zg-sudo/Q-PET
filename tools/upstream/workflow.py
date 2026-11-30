@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as dt
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -32,11 +34,63 @@ class WorkflowError(RuntimeError):
     pass
 
 
+class GitHubRequestError(WorkflowError):
+    def __init__(self, message: str, *, uncertain: bool = False, reason: str = "unknown"):
+        super().__init__(message)
+        self.uncertain = uncertain
+        self.reason = reason
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Publication carries a repository write token. Redirect targets must
         # never receive that header, even if an API response supplies one.
         return None
+
+
+def github_error_diagnostics(error: HTTPError) -> dict[str, str]:
+    """Classify a bounded GitHub error without reflecting server-controlled text."""
+    reason = "unknown"
+    try:
+        payload = error.read(16 * 1024)
+        # A full buffer may be a truncated response. Do not parse or echo it.
+        value = json.loads(payload) if len(payload) < 16 * 1024 else None
+        message = value.get("message", "") if isinstance(value, dict) else ""
+        message = message.casefold() if isinstance(message, str) else ""
+        denied_scope = message.partition(" without ")[2]
+        if (error.code == 403 and message.startswith("refusing to allow ") and "workflow" in message
+                and "workflow" in denied_scope and ("permission" in denied_scope or "scope" in denied_scope)):
+            reason = "workflow-write-restricted"
+        elif error.code in (403, 422) and "github actions is not permitted to create or approve pull requests" in message:
+            reason = "actions-pr-creation-disabled"
+        elif error.code == 429 or (error.code == 403 and ("rate limit exceeded" in message or "secondary rate limit" in message)):
+            reason = "rate-limited"
+        elif error.code == 403 and message.startswith(("resource not accessible by integration",
+                                                      "resource not accessible by personal access token")):
+            reason = "integration-permission-denied"
+        elif any(term in message for term in ("protected branch", "protected reference", "repository rule violations")):
+            reason = "protected-reference"
+        elif error.code in (409, 422) and any(term in message for term in (
+                "not a fast forward", "reference already exists", "reference update failed")):
+            reason = "reference-conflict"
+    except (HTTPException, OSError, ValueError, TypeError, RecursionError):
+        pass
+    details = {"reason": reason}
+    permission = r"(?:actions|administration|checks|contents|issues|metadata|pull_requests|statuses|workflows)=(?:read|write|none)"
+    allowed_headers = {
+        "X-Accepted-GitHub-Permissions": permission + r"(?:[,;] *" + permission + r")*",
+        "X-GitHub-Request-Id": r"[0-9a-fA-F]{1,16}(?::[0-9a-fA-F]{1,16}){4}",
+        "Retry-After": r"[0-9]{1,10}",
+        "X-RateLimit-Remaining": r"[0-9]{1,10}",
+        "X-RateLimit-Reset": r"[0-9]{1,10}",
+    }
+    for name, pattern in allowed_headers.items():
+        value = error.headers.get(name) if error.headers is not None else None
+        if (isinstance(value, str) and 0 < len(value) <= 256
+                and all(32 <= ord(character) <= 126 for character in value)
+                and re.fullmatch(pattern, value.strip())):
+            details[name] = value.strip()
+    return details
 
 
 class GitHub:
@@ -58,15 +112,22 @@ class GitHub:
             with self.opener.open(request, timeout=45) as response:
                 payload = response.read(8 * 1024 * 1024 + 1)
                 if len(payload) > 8 * 1024 * 1024:
-                    raise WorkflowError("GitHub API response exceeded the maintenance limit.")
+                    raise GitHubRequestError("GitHub API response exceeded the maintenance limit.", uncertain=True)
                 return json.loads(payload) if payload else None
         except HTTPError as error:
             if missing and error.code == 404:
                 return None
-            # Do not print request headers, tokens, or arbitrary response bodies.
-            raise WorkflowError(f"GitHub API returned HTTP {error.code} for {method} {path.split('?')[0]}.") from None
-        except OSError:
-            raise WorkflowError(f"GitHub API did not confirm {method} {path.split('?')[0]} because the connection failed.") from None
+            # Only fixed reason names and validated public response metadata
+            # are printable. Never reflect a response message, URL or token.
+            diagnostic = github_error_diagnostics(error)
+            details = json.dumps(diagnostic, sort_keys=True)
+            raise GitHubRequestError(
+                f"GitHub API returned HTTP {error.code} for {method} {path.split('?')[0]}. Diagnostics: {details}",
+                uncertain=500 <= error.code <= 599, reason=diagnostic["reason"]) from None
+        except (OSError, HTTPException, ValueError):
+            raise GitHubRequestError(
+                f"GitHub API did not confirm {method} {path.split('?')[0]} because the response could not be verified.",
+                uncertain=True) from None
 
 
 def git(directory: Path, *arguments: str, env=None) -> str:
@@ -180,9 +241,21 @@ def restore_report(api: GitHub, policy: dict, path: Path) -> None:
         save_report(path, value)
 
 
+def report_main_sha(api: GitHub) -> str:
+    reference = api.request("GET", "/git/ref/heads/main")
+    identity = reference.get("object") if isinstance(reference, dict) else None
+    if (not isinstance(reference, dict) or reference.get("ref") != "refs/heads/main"
+            or not isinstance(identity, dict) or identity.get("type") != "commit"
+            or not isinstance(identity.get("sha"), str) or not SHA.fullmatch(identity["sha"])):
+        raise WorkflowError("The main reference has an invalid commit identity.")
+    return identity["sha"]
+
+
 def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: str | None = None) -> str:
-    """Append a report change under notes while preserving the parent's tree."""
+    """Overlay report data on verified main while retaining the notes history."""
     reference = status_ref(policy)
+    if policy.get("defaultBranch", "main") != "main":
+        raise WorkflowError("Upstream report snapshots must use the fixed main branch.")
     payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if len(payload.encode("utf-8")) > 1024 * 1024 or report.get("schemaVersion") != 1 or not isinstance(report.get("lastAttempt"), dict):
         raise WorkflowError("Upstream report format or size is invalid.")
@@ -191,9 +264,10 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     if old is not None:
         if expected_legacy is not None:
             raise WorkflowError("Another writer already created the report notes; migration was not retried.")
-        identity = old.get("object", {})
-        if (old.get("ref") != reference or identity.get("type") != "commit"
-                or not SHA.fullmatch(identity.get("sha", ""))):
+        identity = old.get("object") if isinstance(old, dict) else None
+        if (not isinstance(old, dict) or old.get("ref") != reference or not isinstance(identity, dict)
+                or identity.get("type") != "commit" or not isinstance(identity.get("sha"), str)
+                or not SHA.fullmatch(identity["sha"])):
             raise WorkflowError("The previous upstream report has an invalid commit identity.")
         parents = [identity["sha"]]
     else:
@@ -202,7 +276,6 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
             parents = [legacy["object"]["sha"]]
         if expected_legacy is not None and parents != [expected_legacy]:
             raise WorkflowError("The legacy report branch changed during migration; it was retained.")
-    base_tree = None
     if parents:
         parent = api.request("GET", "/git/commits/" + parents[0])
         if (not isinstance(parent, dict) or parent.get("sha") != parents[0]
@@ -210,15 +283,22 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
                 or not isinstance(parent["tree"].get("sha"), str)
                 or not SHA.fullmatch(parent["tree"]["sha"])):
             raise WorkflowError("The previous upstream report has an invalid tree identity.")
-        base_tree = parent["tree"]["sha"]
+    main = report_main_sha(api)
+    source = api.request("GET", "/git/commits/" + main)
+    if (not isinstance(source, dict) or source.get("sha") != main
+            or not isinstance(source.get("tree"), dict)
+            or not isinstance(source["tree"].get("sha"), str) or not SHA.fullmatch(source["tree"]["sha"])):
+        raise WorkflowError("The main commit has an invalid tree identity.")
+    base_tree = source["tree"]["sha"]
     blob = api.request("POST", "/git/blobs", {"content": payload, "encoding": "utf-8"})
     if not SHA.fullmatch(blob.get("sha", "")):
         raise WorkflowError("GitHub did not confirm the report blob.")
-    tree_body = {"tree": [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]}
-    if base_tree is not None:
-        # Omitting base_tree would delete every other parent path, including
-        # workflows inherited during legacy migration. Only the report changes.
-        tree_body["base_tree"] = base_tree
+    # Only the report differs from this trusted main snapshot. Inheriting the
+    # historical notes tree would also republish obsolete workflow blobs after
+    # their former branches are deleted. Main is a tree source, never a parent
+    # or write destination; the sole previous notes/legacy parent keeps history.
+    tree_body = {"base_tree": base_tree,
+                 "tree": [{"path": STATUS_PATH, "mode": "100644", "type": "blob", "sha": blob["sha"]}]}
     tree = api.request("POST", "/git/trees", tree_body)
     if not SHA.fullmatch(tree.get("sha", "")):
         raise WorkflowError("GitHub did not confirm the report tree.")
@@ -228,6 +308,8 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     if (not SHA.fullmatch(head) or committed.get("tree", {}).get("sha") != tree["sha"]
             or [parent.get("sha") for parent in committed.get("parents", [])] != parents):
         raise WorkflowError("GitHub did not confirm the report commit identity.")
+    if report_main_sha(api) != main:
+        raise WorkflowError("The main branch changed during report publication; no reference was updated.")
     if old is None:
         updated = api.request("POST", "/git/refs", {"ref": reference, "sha": head})
     else:
@@ -333,6 +415,9 @@ def record_publication_failure(api: GitHub, policy: dict, report_path: Path, rep
     stage = report["stage"]
     extra = (f"Candidate branch: `{stage['branch']}`. Candidate: `{stage['candidateCommit']}`. "
              "This run did not start validation or merging. The candidate branch may already exist.")
+    if isinstance(error, GitHubRequestError) and error.reason == "actions-pr-creation-disabled":
+        extra += (" GitHub explicitly denied Actions-created pull requests. Check Settings → Actions → General → "
+                  "Workflow permissions, or use check-only mode. No setting was changed.")
     # Every destination is independent, and a secondary reporting failure must
     # never replace the publication error that stopped the validation gate.
     for destination, action in (
@@ -343,6 +428,39 @@ def record_publication_failure(api: GitHub, policy: dict, report_path: Path, rep
             action()
         except Exception:
             print("Could not record the publication failure in " + destination + "; the original failure is retained.", file=sys.stderr)
+
+
+def create_candidate_pr(api: GitHub, *, branch: str, default_branch: str, base: str,
+                        candidate: str, tree: str, body: str) -> dict:
+    try:
+        pr = api.request("POST", "/pulls", {"title": "Update compatible upstream sources", "head": branch,
+                                           "base": default_branch, "body": body})
+        if not isinstance(pr, dict) or type(pr.get("number")) is not int or pr["number"] < 1:
+            raise GitHubRequestError("GitHub did not confirm POST /pulls with a valid candidate PR number.", uncertain=True)
+    except GitHubRequestError as error:
+        if not error.uncertain:
+            raise
+        # A dropped or unparseable acknowledgement can still mean GitHub
+        # created the PR. Never retry the write or adopt an unverified PR.
+        query = urlencode({"state": "open", "head": api.repository.split("/")[0] + ":" + branch,
+                           "base": default_branch, "per_page": 2})
+        try:
+            matches = api.request("GET", "/pulls?" + query)
+            if not isinstance(matches, list) or len(matches) != 1:
+                raise WorkflowError("No unique candidate PR was observed.")
+            pr = matches[0]
+            current_main = api.request("GET", "/git/ref/heads/" + default_branch)["object"]["sha"]
+            actual_tree = api.request("GET", "/git/commits/" + candidate)["tree"]["sha"]
+            verify_candidate_identity(pr, current_main, base=base, head=candidate, tree=tree,
+                                      actual_tree=actual_tree, repository=api.repository, default_branch=default_branch)
+            if pr["head"]["ref"] != branch:
+                raise WorkflowError("The observed PR points to a different branch.")
+        except (WorkflowError, KeyError, TypeError, AttributeError, ValueError):
+            raise error from None
+    number = pr.get("number") if isinstance(pr, dict) else None
+    if type(number) is not int or number < 1:
+        raise WorkflowError("GitHub did not return a valid candidate PR number.")
+    return {"number": number, "html_url": f"https://github.com/{api.repository}/pull/{number}"}
 
 
 def publish(root: Path, report_path: Path, worktree: Path) -> None:
@@ -404,8 +522,8 @@ def publish(root: Path, report_path: Path, worktree: Path) -> None:
     body += "The weekly workflow will validate this exact commit using the complete Windows/Linux, actual runtime and full source-install gates before merging. Runtime credentials and chat data are excluded.\n"
     try:
         git(worktree, "push", "https://github.com/" + policy["repository"] + ".git", "HEAD:refs/heads/" + branch, env=environment)
-        pr = api.request("POST", "/pulls", {"title": "Update compatible upstream sources", "head": branch,
-                                           "base": policy["defaultBranch"], "body": body})
+        pr = create_candidate_pr(api, branch=branch, default_branch=policy["defaultBranch"], base=base,
+                                 candidate=candidate, tree=tree, body=body)
         report["stage"].update({"prNumber": pr["number"], "prUrl": pr["html_url"], "status": "testing"})
         save_report(report_path, report)
         publish_report(api, policy, report)
