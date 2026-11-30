@@ -736,22 +736,21 @@ class AtomicFinalizationTests(unittest.TestCase):
         self.assertIsNone(self.merged_sha)
         self.assertEqual(self.run_git("rev-parse", "main", directory=self.remote), self.base)
 
-    def test_cleanup_uses_exact_confirmed_candidate_and_merge_without_hiding_merge_result(self):
+    def test_confirmed_merge_retains_candidate_until_manual_archive_and_confirmation(self):
         self.policy["cleanupMergedBranches"] = True
-        invoked = []
         actual_run = subprocess.run
+
         def worker(command, *args, **kwargs):
-            if len(command) > 1 and str(command[1]).endswith("cleanup_branches.py"):
-                invoked.append(command)
-                return SimpleNamespace(returncode=0, stdout=json.dumps({"branches": [
-                    {"name": self.branch, "sha": self.head, "status": "kept_open_pr"}]}))
+            self.assertFalse(len(command) > 1 and str(command[1]).endswith("cleanup_branches.py"))
             return actual_run(command, *args, **kwargs)
+
         with patch.object(workflow.subprocess, "run", side_effect=worker):
             self.finalize()
-        self.assertEqual(len(invoked), 1)
-        self.assertEqual(invoked[0][-6:], ["--branch", self.branch, "--expected-head", self.head, "--expected-main", self.merged_sha])
         self.assertEqual(self.stages[-1]["status"], "merged")
-        self.assertEqual(self.stages[-1]["branchCleanup"]["status"], "kept_open_pr")
+        self.assertEqual(self.stages[-1]["branchCleanup"], {
+            "status": "awaiting_manual_archive_and_confirmation",
+            "name": self.branch, "sha": self.head, "mainCommit": self.merged_sha,
+        })
 
     def test_pending_pr_confirmation_never_launches_branch_cleanup(self):
         self.policy["cleanupMergedBranches"] = True

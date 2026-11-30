@@ -635,21 +635,11 @@ def finalize(root: Path, number: int, head: str, base: str, tree: str, validatio
     if policy.get("cleanupMergedBranches") is True:
         cleanup_result = {"status": "awaiting_pr_confirmation"}
         if confirmed:
-            try:
-                completed = subprocess.run([sys.executable, str(root / "tools/upstream/cleanup_branches.py"),
-                    "--repo", str(root), "--apply", "--branch", pr["head"]["ref"],
-                    "--expected-head", head, "--expected-main", merged_sha],
-                    capture_output=True, text=True, encoding="utf-8", timeout=300)
-                result = json.loads(completed.stdout) if completed.returncode == 0 and len(completed.stdout) < 64 * 1024 else None
-                rows = result.get("branches", []) if isinstance(result, dict) else []
-                if len(rows) == 1 and rows[0].get("name") == pr["head"]["ref"]:
-                    cleanup_result = rows[0]
-                else:
-                    cleanup_result = {"status": "unconfirmed"}
-            except (OSError, ValueError, subprocess.SubprocessError):
-                cleanup_result = {"status": "unconfirmed"}
-            if cleanup_result.get("status") == "unconfirmed":
-                print("Main was updated, but candidate branch cleanup was not confirmed; no deletion was retried.", file=sys.stderr)
+            # Publishing a tested merge never authorizes branch deletion.
+            # The separately run cleanup workflow produces an exact archive
+            # and confirmation plan for the maintainer.
+            cleanup_result = {"status": "awaiting_manual_archive_and_confirmation",
+                              "name": pr["head"]["ref"], "sha": head, "mainCommit": merged_sha}
     changes = {"status": "merged" if confirmed else "main_updated_pending_pr", "validation": validation,
                "mergeCommit": merged_sha}
     if cleanup_result is not None:
