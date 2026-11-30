@@ -13,13 +13,14 @@ internal sealed class SuiteOperationException(string message) : IOException(mess
 
 // This local control surface only invokes the installed, fixed suite entry points.
 // Neither an executable, a script path, nor arbitrary command-line text comes from HTTP.
-internal sealed class CompanionSuite(string dataDirectory) : IDisposable
+internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = null) : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly JsonElement EmptyPatch = JsonSerializer.SerializeToElement(new { });
     private readonly SemaphoreSlim operation = new(1, 1);
     private static readonly string[] Components = ["All", "llbot", "astrbot", "maibot"];
     private readonly string dataRoot = Path.GetFullPath(dataDirectory);
+    private readonly string homeRoot = Path.GetFullPath(qpetHome ?? dataDirectory);
     private readonly Dictionary<string, UpstreamMaintenance> upstreamControllers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, UpstreamReview> reviewControllers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, LocalUpstreamUpdate> updateControllers = new(StringComparer.OrdinalIgnoreCase);
@@ -44,14 +45,14 @@ internal sealed class CompanionSuite(string dataDirectory) : IDisposable
         {
             var configured = Environment.GetEnvironmentVariable("Q_PET_SUITE_ROOT");
             if (!string.IsNullOrWhiteSpace(configured)) return LocalUpstreamUpdate.ResolveAnchor(AbsoluteDirectory(configured));
-            var location = Path.Combine(dataRoot, "suite-location.json");
+            var location = Path.Combine(homeRoot, "suite-location.json");
             if (File.Exists(location))
             {
                 var value = ReadObject(location);
                 if (value["root"]?.GetValue<string>() is { Length: > 0 } path)
                     return LocalUpstreamUpdate.ResolveAnchor(AbsoluteDirectory(path));
             }
-            return Path.Combine(dataRoot, "suite");
+            return Path.Combine(homeRoot, "suite");
         }
     }
 
@@ -63,7 +64,7 @@ internal sealed class CompanionSuite(string dataDirectory) : IDisposable
         {
             var anchor = AnchorRoot;
             if (!updateControllers.TryGetValue(anchor, out var controller))
-                updateControllers[anchor] = controller = new LocalUpstreamUpdate(anchor, dataRoot);
+                updateControllers[anchor] = controller = new LocalUpstreamUpdate(anchor, homeRoot);
             return controller;
         }
     }

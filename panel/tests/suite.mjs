@@ -252,7 +252,7 @@ test('current main requires the exact successful CI head; an older passed head i
   assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: older, status: 'completed', conclusion: 'success' } }), /尚未找到此提交/);
   assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: main, status: 'in_progress' } }), /尚未完成/);
   assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: main, status: 'completed', conclusion: 'failure' } }), /未通过/);
-  assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: main, status: 'completed', conclusion: 'success' } }), /已通过.*重新安装/);
+  assert.match(upstreamMainDescription({ mainCommit: main, mainCheck: { commit: main, status: 'completed', conclusion: 'success' } }), /已通过.*预览整套升级.*尚未切换/);
   const attested = upstreamMainDescription({ mainCommit: main, mainValidationSource: 'upstream-integration', mainCheck: { commit: main, status: 'completed', conclusion: 'success' } });
   assert.match(attested, /上游整套验证已通过/);
   assert.doesNotMatch(attested, /完整 CI 已通过/);
@@ -298,6 +298,6 @@ test('maintenance distinguishes discovery, validation, protected merge and local
   assert.match(upstreamStageDescription({ stage: 'merge_blocked' }), /被阻止.*未自动覆盖/);
   assert.match(upstreamStageDescription({ stage: 'identity_changed' }), /提交已改变/);
   assert.match(upstreamStageDescription({ stage: 'main_updated_pending_pr' }), /已写入 main.*等待.*本机尚未更新/);
-  assert.match(upstreamStageDescription({ stage: 'merged' }), /已合并到 main.*重新安装/);
+  assert.match(upstreamStageDescription({ stage: 'merged' }), /已合并到 main.*预览整套升级.*尚未切换/);
   assert.match(upstreamStageDescription({ stage: 'untrusted arbitrary stage' }), /尚无/);
 });

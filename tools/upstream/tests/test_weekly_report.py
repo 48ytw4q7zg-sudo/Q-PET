@@ -85,6 +85,33 @@ def report(client=None, previous=None, at=NOW):
 
 
 class WeeklyRulesTests(unittest.TestCase):
+    def test_historical_rule_profiles_remain_readable_without_relabeling_their_evidence(self):
+        # Captured from the actual synthetic collectors at b872853 (extended
+        # v1), fc4af94 (extended v2), and 878cd21 (compact unversioned v1).
+        fixtures = Path(__file__).parent / "fixtures/weekly"
+        for name in ("rules-v1-extended.json", "rules-v1-compact.json", "rules-v2-extended.json"):
+            with self.subTest(profile=name):
+                historical = json.loads((fixtures / name).read_text("utf-8"))
+                original = copy.deepcopy(historical)
+                weekly.validate(historical)
+                weekly._history_text(weekly.render(historical), historical["week"])
+                current = report(EvidenceClient(changed=False), previous=historical, at=NOW + dt.timedelta(days=7))
+                self.assertEqual(current.get("rulesVersion"), 2)
+                self.assertEqual(historical, original)
+                weekly.validate(json.loads(json.dumps(current)))
+                weekly._history_text(weekly.render(current), current["week"])
+                forged = copy.deepcopy(historical)
+                forged["sources"][0]["reasons"] = ["A different assessment was substituted."]
+                with self.assertRaises(weekly.EvidenceError):
+                    weekly.validate(forged)
+
+    def test_fresh_rules_are_explicit_and_unknown_versions_are_rejected(self):
+        value = report()
+        self.assertEqual(value.get("rulesVersion"), 2)
+        for version in (True, False, 0, 3, 2.0, "2", None):
+            with self.subTest(version=version), self.assertRaises(weekly.EvidenceError):
+                weekly.validate({**value, "rulesVersion": version})
+
     def test_same_week_document_recheck_retains_the_week_start_comparison(self):
         previous = report(EvidenceClient(changed=False), at=NOW-dt.timedelta(days=7))
         first = report(previous=previous)
@@ -161,6 +188,8 @@ class WeeklyRulesTests(unittest.TestCase):
                 self.assertTrue(all(any(item["path"] == name for item in row["changes"]["files"]) for row in value["sources"]))
         self.assertEqual(weekly.categories(""), [])
         for patch, risk in (("", "unknown"), ("+ " + "x" * 401, "unknown"),
+                            ("+ Authentication and bearer token rotation changed", "medium"),
+                            ("+ Configuration values changed", "high"),
                             ("+ configuration schema migration changed", "high")):
             value = report(ChangedPath("README.md", patch), previous=baseline)
             with self.subTest(document_patch=patch[:20]):
@@ -325,6 +354,23 @@ class IssueApi:
 
 
 class WeeklyArchiveTests(cleanup_tests.GitFixture):
+    def test_historical_v1_and_current_v2_publish_and_preserve_the_previous_archive(self):
+        historical = json.loads((Path(__file__).parent / "fixtures/weekly/rules-v1-extended.json").read_text("utf-8"))
+        prior = workflow.publish_report(self.api, self.policy, {
+            "schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": historical})
+        path = weekly.report_path(historical["week"])
+        original = subprocess.run(["git", "cat-file", "blob", prior + ":" + path], cwd=self.remote,
+                                  capture_output=True, check=True).stdout
+        current = report(previous=historical, at=NOW + dt.timedelta(days=7))
+        commit = workflow.publish_report(self.api, self.policy, {
+            "schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": current})
+        archived = subprocess.run(["git", "cat-file", "blob", commit + ":" + path], cwd=self.remote,
+                                  capture_output=True, check=True).stdout
+        self.assertEqual(archived, original)
+        restored = workflow.decode_report(self.request("GET", "/contents/" + workflow.STATUS_PATH + "?ref=" + commit))
+        self.assertEqual(restored["weekly"], current)
+        self.assertEqual(restored["weekly"]["rulesVersion"], 2)
+
     def test_real_document_link_shapes_survive_repeat_publication_and_next_week_history(self):
         first_week = report()
         first_week["sources"][0]["documents"][0]["excerpt"] = (

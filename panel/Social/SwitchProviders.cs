@@ -35,7 +35,7 @@ internal sealed partial class LocalModel
     }
     private async Task<T> Cli<T>(string mode,object input,CancellationToken ct)
     {
-        var suite=new CompanionSuite(Path.GetDirectoryName(Path.GetFullPath(root))!);
+        var suite=new CompanionSuite(Path.GetDirectoryName(Path.GetFullPath(root))!,AppPaths.Home);
         var python=suite.PythonExecutable() ?? (Environment.GetEnvironmentVariable("PATH")??"").Split(Path.PathSeparator)
             .Select(p=>p.Trim('"')).Where(Path.IsPathFullyQualified).Select(p=>Path.Combine(p,"python.exe"))
             .FirstOrDefault(p=>File.Exists(p)&&!p.Contains("\\WindowsApps\\",StringComparison.OrdinalIgnoreCase))

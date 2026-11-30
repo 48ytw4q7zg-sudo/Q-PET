@@ -30,7 +30,7 @@ class PlanRuntime(fixture.FakeRuntime):
 
 def source_tree(version="1.0.0"):
     files = {
-        "tools/Install-QPetSuite.ps1": b"# fixture installer, not executed\n",
+        "tools/Install-QPetSuite.ps1": b"param([switch]$StageQPet) # fixture installer, not executed\n",
         "tools/upstream/manage.py": b"# fixture\n",
         "tools/upstream/local_update.py": b"PLAN_PROTOCOL = 1\nWHOLE_SUITE_PROTOCOL = 1\n",
         "deploy/upstream-policy.json": b"{}\n",

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Existing ordinary PR suite run to verify using current main
+        description: Existing ordinary PR or main suite run to verify using trusted main
         required: true
         type: string
 
@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   attest:
+    name: Attest complete suite results
     if: github.repository == '48ytw4q7zg-sudo/Q-PET' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -37,9 +38,13 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             .github/workflows/suite.yml
-            tools/upstream
-      - name: Verify GitHub evidence and publish the fixed status context
+            tools/upstream/attest_suite.py
+      - name: Verify exact source and publish the independent status
+        id: proof
         env:
           GH_TOKEN: ${{ github.token }}
           QPET_SUITE_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
         run: python3 tools/upstream/attest_suite.py --run-id "$QPET_SUITE_RUN_ID"
+      - name: Attested Q-PET source ${{ steps.proof.outputs.source_head }} tree ${{ steps.proof.outputs.source_tree }} suite ${{ steps.proof.outputs.source_run }} attempt ${{ steps.proof.outputs.source_attempt }} workflow ${{ steps.proof.outputs.workflow_blob }}
+        if: steps.proof.outputs.state == 'success'
+        run: echo 'The independent controller verified these immutable source and run identities.'

@@ -74,6 +74,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
         bool PotentialImpact, string Risk, bool Complete, WeeklySource[] Sources)
     {
         public int SchemaVersion { get; init; } = 1;
+        public int RulesVersion { get; init; } = 1;
         public bool ModelAssisted { get; init; }
         public string Url => Regex.IsMatch(Week ?? "", "^[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])$") &&
             WeeklySha(ReportCommit)
@@ -492,7 +493,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
     {
         try
         {
-            if (value.SchemaVersion != 1 || value.ModelAssisted || value.GeneratedAt == default || value.Week != WeekOf(value.GeneratedAt) ||
+            if (value.SchemaVersion != 1 || value.RulesVersion is not (1 or 2) || value.ModelAssisted || value.GeneratedAt == default || value.Week != WeekOf(value.GeneratedAt) ||
                 !WeeklySha(value.BaseCommit) || !WeeklySha(value.ReportCommit) ||
                 value.Risk is not ("low" or "medium" or "high" or "unknown") || value.Sources is null || value.Sources.Length != WeeklySources.Count)
                 return false;
@@ -523,7 +524,11 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
             throw new InvalidDataException("Q-PET 官方周报元数据无效。");
         }
         var expected = new[] { "schemaVersion", "week", "generatedAt", "baseCommit", "modelAssisted", "potentialImpact", "risk", "complete", "sources" };
-        Require(node is JsonObject value && value.Count == expected.Length && expected.All(value.ContainsKey));
+        Require(node is JsonObject value && expected.All(value.ContainsKey) &&
+            value.Count == expected.Length + (value.ContainsKey("rulesVersion") ? 1 : 0));
+        var rulesVersion = 1;
+        if (node.AsObject().ContainsKey("rulesVersion"))
+            Require(node["rulesVersion"] is JsonValue rules && rules.TryGetValue<int>(out rulesVersion) && rulesVersion is 1 or 2);
         Require(node["schemaVersion"] is JsonValue schema && schema.TryGetValue<int>(out var version) && version == 1);
         Require(!Boolean(node["modelAssisted"]));
         var timestamp = Text(node["generatedAt"]);
@@ -547,7 +552,7 @@ internal sealed class UpstreamMaintenance(string suiteRoot, HttpMessageHandler? 
                 Text(item["headCommit"]), Boolean(item["potentialImpact"]), Text(item["risk"]), item["uncertainty"]!.AsArray().Count == 0));
         }
         var result = new WeeklyReport(Text(node["week"]), generated, Text(node["baseCommit"]), reportCommit,
-            Boolean(node["potentialImpact"]), Text(node["risk"]), Boolean(node["complete"]), rows.ToArray());
+            Boolean(node["potentialImpact"]), Text(node["risk"]), Boolean(node["complete"]), rows.ToArray()) { RulesVersion = rulesVersion };
         Require(ValidWeekly(result));
         return result;
     }

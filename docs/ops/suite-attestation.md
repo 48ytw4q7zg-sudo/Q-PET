@@ -64,10 +64,16 @@ It has no candidate checkout input and never writes a success status. Existing
 runs and uncertain acknowledgements are reconciled by bounded readback; reruns do
 not repeat a possibly accepted dispatch. Main drift fails closed.
 
+Main push and manual suite runs are also attested by the trusted controller. They publish both fixed contexts under the same evidence and revocation checks, so the integration gate becomes selectable after the verified bootstrap main run.
 Stable update previews independently require all five successful jobs, each with
 the actual main event/base/head source binding, and the same latest successful
-run/attempt before and after job collection. A dispatch acknowledgement or an
-older passing run cannot substitute for those checks.
+run/attempt before and after job collection. The status is only a discovery
+pointer: the installed verifier also checks the actual independent attestor run,
+immutable policy and privileged workflow blobs, successful source/tree/run/attempt
+proof step, current proof identity and repeated source evidence reads. A dispatch
+acknowledgement, forged green context or older passing run cannot substitute for
+those checks. Details and bootstrap limits are recorded in
+[independent-suite-proof.md](independent-suite-proof.md).
 
 ## Missing events and workflow changes
 

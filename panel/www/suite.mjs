@@ -83,7 +83,7 @@ export function upstreamMainDescription(value) {
   const run = value.mainCheck;
   if (!run || run.commit !== value.mainCommit) return `${label} ${sha}：尚未找到此提交的完整 CI 结果。`;
   if (run.status !== 'completed') return `${label} ${sha}：此提交的 CI 尚未完成。`;
-  if (run.conclusion === 'success') return `${label} ${sha}：此提交的${value.mainValidationSource === 'upstream-integration' ? '上游整套验证' : '完整 CI'}已通过；仍需重新安装才能更新本机。`;
+  if (run.conclusion === 'success') return `${label} ${sha}：此提交的${value.mainValidationSource === 'upstream-integration' ? '上游整套验证' : '完整 CI'}已通过；可在下方检查并预览整套升级，本机尚未切换。`;
   return `${label} ${sha}：此提交的 CI 未通过（${run.conclusion || '结果未知'}）。`;
 }
 
@@ -178,7 +178,7 @@ export function upstreamStageDescription(report) {
     prepared: '源码候选已准备，尚未开始完整验证。',
     ready: '源码候选已准备，尚未开始完整验证。',
     testing: '候选正在执行完整验证；尚未合并或安装。',
-    merged: '候选已合并到 main；本机更新仍需重新安装。',
+    merged: '候选已合并到 main；可在下方检查并预览整套升级，本机尚未切换。',
     awaiting_review: '候选完整验证已通过，等待审核合并。',
     validation_failed: '候选完整验证未通过；未自动合并，现有安装不变。',
     merge_blocked: '候选合并被阻止，请查看 GitHub 规则与工作流详情；未自动覆盖 main。',
@@ -286,9 +286,9 @@ export function initSuite() {
         <div id="suite-review-report"></div>
       </section>
       <section class="suite-maintenance-section" aria-labelledby="suite-update-title">
-        <h3 id="suite-update-title">本机整套与组件更新</h3>
-        <p class="suite-private-note">可选择只更新组件，或连同 Q-PET 面板和桌宠一起更新。先预览版本、范围、风险与文件清单，确认后才构建、备份并切换。个人设置、登录会话、插件数据与历史会保留；冲突或验证失败停止切换，切换失败自动回退。构建需要时间和额外磁盘空间。</p>
-        <label>更新来源<select id="suite-update-mode"><option value="stable">组件稳定 · Q-PET main 已通过完整 CI 的源码</option><option value="whole">整套稳定 · main 完整 CI 通过的 Q-PET 与全部组件</option><option value="whole-release">整套发布版 · 已发布并通过完整 CI 的安装包</option><option value="advanced">组件高级 · 拉取上游最新稳定版并在本机验证</option></select></label>
+        <h3 id="suite-update-title">整套与组件更新</h3>
+        <p class="suite-private-note">默认升级 Q-PET 面板、桌宠、桌面启动器和六个上游组件。先预览版本、风险与文件清单，确认后才构建、备份并切换。个人设置、登录会话、插件数据与历史会保留；冲突或验证失败停止切换，切换失败自动回退。切换时桌宠会短暂退出后重新打开；构建需要时间和额外磁盘空间。</p>
+        <label>更新来源<select id="suite-update-mode"><option value="whole">整套稳定 · main 完整 CI 通过的 Q-PET 与全部组件</option><option value="stable">组件稳定 · 仅更新上游组件与控制器</option><option value="whole-release">整套发布版 · 已发布并通过完整 CI 的安装包</option><option value="advanced">组件高级 · 拉取上游最新稳定版并在本机验证</option></select></label>
         <div class="suite-toolbar"><button type="button" data-suite-action="update-start">检查并预览更新</button><button type="button" data-suite-action="update-rollback">回退到保留版本</button><button type="button" data-suite-action="update-recover" hidden>恢复中断更新</button></div>
         <p id="suite-update-status" class="suite-status" role="status" aria-live="polite"></p>
         <p id="suite-update-progress" class="suite-private-note"></p>
@@ -299,7 +299,7 @@ export function initSuite() {
           <p id="suite-update-plan-validation" class="suite-upstream-links"></p>
           <details><summary id="suite-update-plan-file-count">源码文件变更</summary><ul id="suite-update-plan-files"></ul></details>
           <label id="suite-update-advanced-choice" class="suite-check" hidden><input id="suite-update-confirm-advanced" type="checkbox">再次确认：此高级候选尚未通过仓库整套 CI，将从上游源码构建；本机测试全部通过才切换。</label>
-          <button type="button" data-suite-action="update-apply">确认这份计划并更新</button>
+          <button type="button" data-suite-action="update-apply">确认这份计划并升级整套</button>
         </div>
       </section>
     </details>
@@ -481,6 +481,7 @@ export function initSuite() {
     if (plan && previousPlan !== plan.planHash) {
       const risks = { low: '低', medium: '中', high: '高' };
       const scope = plan.scope === 'qpet-program-and-upstream-components' ? 'Q-PET 桌宠程序、桌面启动器与全部上游组件' : '上游组件与套件控制器';
+      mount.querySelector('[data-suite-action="update-apply"]').textContent = plan.scope === 'qpet-program-and-upstream-components' ? '确认这份计划并升级整套' : '确认这份计划并更新组件';
       mount.querySelector('#suite-update-plan-summary').textContent = `${({ stable: '组件稳定', advanced: '组件高级', whole: '整套稳定', 'whole-release': '整套发布版' })[plan.mode] || ''}模式 · 范围：${scope} · 候选 ${plan.candidateCommit} · 风险 ${risks[plan.risk] || '待确认'} · 预览有效至 ${timeLabel(plan.expiresAt)}。确认后若候选、CI 或本机源码变化，将要求重新预览。`;
       const versions = mount.querySelector('#suite-update-plan-versions'); versions.replaceChildren();
       for (const row of plan.versions || []) {

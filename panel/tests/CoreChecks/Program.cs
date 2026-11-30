@@ -37,6 +37,12 @@ try
         Console.WriteLine($"Upstream review checks passed: {assertions} assertions.");
         return;
     }
+    if (args is ["--suite-home-only"])
+    {
+        await SuiteHomeBindingChecks.RunAsync(root, Check);
+        Console.WriteLine($"Suite home/data binding checks passed: {assertions} assertions.");
+        return;
+    }
     await SettingsPreservationChecks.RunAsync(root, Check);
     ProgramLeaseChecks.Run(root, Check);
     await SwitchPersistenceChecks.RunAsync(root, Check);
@@ -44,6 +50,7 @@ try
     QqCredentialChecks.Run(root,Check);
     await LocalModelChecks.RunAsync(root,Check);
     await SuiteChecks.RunAsync(root,Check);
+    await SuiteHomeBindingChecks.RunAsync(root,Check);
     await UpstreamChecks.RunAsync(root,Check);
     await UpstreamReviewChecks.RunAsync(root,Check);
     await LocalUpstreamUpdateChecks.RunAsync(root,Check);

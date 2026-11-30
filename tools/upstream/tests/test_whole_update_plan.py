@@ -105,6 +105,20 @@ class WholePlanTests(unittest.TestCase):
         self.assertFalse(self.runtime.calls)
         self.assertFalse(self.release_lookup.called)
 
+    def test_candidate_installer_without_staging_is_refused_before_build(self):
+        self.new_tree["tools/Install-QPetSuite.ps1"] = ("100644",
+            b"param([switch]$SkipQPet) # historical installer writes the live program\n")
+        ledger = "".join(hashlib.sha256(payload).hexdigest() + "  " + name + "\n"
+            for name, (_, payload) in sorted(self.new_tree.items()) if name != "SHA256SUMS.txt")
+        self.new_tree["SHA256SUMS.txt"] = ("100644", ledger.encode())
+        for number, mode in enumerate(("whole", "whole-release"), 20):
+            with self.subTest(mode=mode), patch.object(local, "snapshot", return_value=(self.new_tree, {})):
+                with self.assertRaisesRegex(local.LocalFailure, "updater_unsupported"):
+                    self.transaction(number).preview(mode)
+            self.assertFalse(self.runtime.calls)
+            self.assertFalse((self.anchor / local.JOURNAL).exists())
+            self.assertEqual((self.home / "desktop/main.cjs").read_bytes(), b"original-desktop")
+
     def test_external_personal_data_override_cannot_claim_a_complete_backup(self):
         with patch.dict("os.environ", {"Q_PET_DATA_DIR": str(self.base / "outside-data")}), self.assertRaisesRegex(local.LocalFailure, "program_bootstrap_required"):
             self.whole_preview()

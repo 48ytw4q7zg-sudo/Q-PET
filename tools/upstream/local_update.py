@@ -406,7 +406,9 @@ def require_plan_protocol(tree: dict, *, whole: bool = False) -> None:
             whole_versions = [node.value.value for node in module.body if isinstance(node, ast.Assign)
                 and any(isinstance(target, ast.Name) and target.id == "WHOLE_SUITE_PROTOCOL" for target in node.targets)
                 and isinstance(node.value, ast.Constant)]
-            if whole_versions != [WHOLE_SUITE_PROTOCOL]: raise LocalFailure("updater_unsupported")
+            if (whole_versions != [WHOLE_SUITE_PROTOCOL]
+                    or b"[switch]$StageQPet" not in tree["tools/Install-QPetSuite.ps1"][1]):
+                raise LocalFailure("updater_unsupported")
     except (KeyError, SyntaxError, UnicodeError):
         raise LocalFailure("updater_unsupported") from None
 

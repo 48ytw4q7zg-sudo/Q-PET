@@ -23,7 +23,7 @@ from upstream_lib import git
 
 
 GENERATION_CHECK = r"""
-param([string]$SelectedRoot, [string]$InactiveRoot)
+param([string]$SelectedRoot, [string]$InactiveRoot, [string]$QPetHome, [string]$ExpectedPanel, [int]$PreviousDesktopPid = 0)
 $ErrorActionPreference = 'Stop'
 $selected = Get-Content -LiteralPath (Join-Path $SelectedRoot 'state/install.json') -Raw | ConvertFrom-Json
 $inactive = if ($InactiveRoot) { Get-Content -LiteralPath (Join-Path $InactiveRoot 'state/install.json') -Raw | ConvertFrom-Json } else { $null }
@@ -45,6 +45,21 @@ foreach ($component in @('astrbot', 'maibot')) {
         })
         if ($oldProcesses.Count) { throw 'The inactive generation still has a backend process.' }
     }
+}
+if ($QPetHome) {
+    $program = Get-Content -LiteralPath (Join-Path $QPetHome 'desktop/runtime.json') -Raw | ConvertFrom-Json
+    $stamp = Get-Content -LiteralPath (Join-Path $QPetHome 'desktop-status.json') -Raw | ConvertFrom-Json
+    if ($program.assembly -ine $ExpectedPanel) { throw 'The selected Q-PET program is not the expected build.' }
+    $electron = Join-Path $QPetHome 'desktop/node_modules/electron/dist/electron.exe'
+    $desktop = @($processes | Where-Object { $_.ProcessId -eq [int]$stamp.pid -and $_.ExecutablePath -ieq $electron })
+    if ($desktop.Count -ne 1 -or @('sprite', 'live2d', 'loading') -cnotcontains $stamp.renderer) { throw 'The real Electron desktop is not running with a renderer stamp.' }
+    if ($PreviousDesktopPid -and @($processes | Where-Object { $_.ProcessId -eq $PreviousDesktopPid }).Count) { throw 'The previous Electron process survived the program switch.' }
+    $panels = @($processes | Where-Object {
+        $_.ExecutablePath -and [IO.Path]::GetFileName($_.ExecutablePath) -ieq 'dotnet.exe' -and
+        $_.CommandLine -and $_.CommandLine.IndexOf($ExpectedPanel, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+        $_.CommandLine -match '(?i)(?:^|\s)"?--serve"?(?:\s|$)'
+    })
+    if (!$panels.Count) { throw 'The exact selected Q-PET assembly has no serving panel process.' }
 }
 Write-Output 'Actual backend executable paths match the selected generation.'
 """
@@ -127,11 +142,14 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
             runtime.log_directory = saved_directory
         print(proof, flush=True)
 
-    def verify_generation(selected, inactive=None):
+    def verify_generation(selected, inactive=None, previous_desktop=0):
         command = [runtime.shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(generation_check),
                    "-SelectedRoot", str(selected)]
         if inactive is not None:
             command.extend(["-InactiveRoot", str(inactive)])
+        if whole:
+            expected = initial_program["assembly"] if selected == anchor else str(home / "builds" / ("whole-" + selected.parent.name) / "QPet.Panel.dll")
+            command.extend(["-QPetHome", str(home), "-ExpectedPanel", expected, "-PreviousDesktopPid", str(previous_desktop)])
         verify_probe(command, "Actual backend executable paths match the selected generation.")
 
     def reviewed_candidate(value):
@@ -179,6 +197,7 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
             runtime.panel(anchor, {"components": ["astrbot", "maibot"], "desktop": True})
             if not runtime.inspect(anchor).get("desktop"):
                 raise RuntimeError("The whole-suite gate must begin with a real running Electron desktop.")
+        initial_desktop = local.read(home / "desktop-status.json")["pid"] if whole else 0
         verify_generation(anchor)
         transaction = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, locks=locks)
         runtime.start, runtime.panel = guarded_start, guarded_panel
@@ -190,7 +209,7 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
             raise RuntimeError("The actual active pointer did not select the tested candidate.")
         # A healthy port and a new wrapper PID are insufficient: the wrapper
         # must not have followed the still-old activation pointer at startup.
-        verify_generation(transaction.new, anchor)
+        verify_generation(transaction.new, anchor, initial_desktop)
         if whole:
             updated_program = local.read(home / "desktop/runtime.json")
             if (updated_program["assembly"] == initial_program["assembly"]
@@ -210,6 +229,7 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
         if whole:
             # Reuse the already built generations: fail after rollback changed
             # the actual program directory, then exercise real journal recovery.
+            candidate_desktop = local.read(home / "desktop-status.json")["pid"]
             interrupted = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, rollback=True, locks=locks)
             def fail_old_panel_once(root, state):
                 runtime.panel = guarded_panel
@@ -229,13 +249,14 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
                 raise RuntimeError("A failed real program switch did not restore the previous active program and components.")
             if not local.read(anchor / local.REPORT).get("autoRolledBack"):
                 raise RuntimeError("The failure recovery lacked health-verified rollback evidence.")
-            verify_generation(transaction.new, anchor)
+            verify_generation(transaction.new, anchor, candidate_desktop)
+        candidate_desktop = local.read(home / "desktop-status.json")["pid"] if whole else 0
         rollback = local.Transaction(anchor, home, uuid.uuid4().hex, runtime, rollback=True, locks=locks)
         rollback.execute()
         report = local.read(anchor / local.REPORT)
         if report["status"] != "rolled_back" or local.active_root(anchor, home) != anchor or not report["retainedNewerData"]:
             raise RuntimeError("The actual rollback did not restore the previous runtime.")
-        verify_generation(anchor, transaction.new)
+        verify_generation(anchor, transaction.new, candidate_desktop)
         if whole and (local.read(home / "desktop/runtime.json") != initial_program or local.suite_program.current_owner(home) != "legacy"):
             raise RuntimeError("Rollback did not restore the original Q-PET program.")
         if newer.read_bytes() != b"new conversation after activation" or shared.read_bytes() != b"new Q-PET history after activation":
@@ -245,6 +266,7 @@ def exercise(repository: Path, anchor: Path, home: Path, locks: local.LifecycleL
             "actualGenerationProcessesVerified": True,
             "actualWindowsLifecycleLocksVerified": True,
             "actualRunningDesktopVerified": whole, "actualProgramStartupGateVerified": whole,
+            "actualDesktopProcessUpgradeAndRollbackVerified": whole,
             "actualProgramFailureRecoveryVerified": whole,
             "privateFilesPreserved": len(created), "newerDataRetained": True, "commit": expected_commit}))
     finally:

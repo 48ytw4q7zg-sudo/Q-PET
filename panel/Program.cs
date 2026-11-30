@@ -189,7 +189,7 @@ internal static class Program
         var models = new ModelLibrary(DataDirectory, AppDirectory); models.Refresh();
         var sessions = Environment.GetEnvironmentVariable("Q_PET_SESSIONS_DIR") ?? Path.Combine(Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"), "sessions");
         await using var service = new PanelService(DataDirectory, sessions, models);
-        using var suite = new CompanionSuite(DataDirectory);
+        using var suite = new CompanionSuite(DataDirectory, AppPaths.Home);
         CooperationHost? bridgeHost=null;
         string? bridgeError=null;
         var bridgeRetry=DateTimeOffset.MinValue;

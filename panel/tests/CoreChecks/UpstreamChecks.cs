@@ -226,14 +226,28 @@ internal static class UpstreamChecks
                 weeklyView?["risk"]?.GetValue<string>() == "high" && weeklyView?["url"]?.GetValue<string>() ==
                     $"https://github.com/{project}/blob/{reportSha}/docs/upstream-reports/{week}.md",
                 "eight fixed weekly sources project a computed commit-pinned Markdown link");
+            foreach (var rulesVersion in new[] { 1, 2 })
+            {
+                weekly["rulesVersion"] = rulesVersion;
+                clock = clock.AddMinutes(16);
+                var versioned = await service.CheckAsync(CancellationToken.None);
+                var projected = JsonSerializer.SerializeToNode(versioned, json)?["report"]?["weekly"];
+                check(versioned.LastAttemptStatus == "ok" && projected?["rulesVersion"]?.GetValue<int>() == rulesVersion &&
+                    projected?["url"]?.GetValue<string>() == $"https://github.com/{project}/blob/{reportSha}/docs/upstream-reports/{week}.md",
+                    "live weekly metadata keeps its supported assessment version and immutable link: " + rulesVersion);
+                var count = calls.Count;
+                check(JsonSerializer.SerializeToNode(service.Get(), json)?["report"]?["weekly"]?.ToJsonString() == projected?.ToJsonString() && calls.Count == count,
+                    "versioned weekly cache roundtrips without collecting again: " + rulesVersion);
+            }
             var cacheFile = Path.Combine(stateDirectory, "upstream-check.json");
             var validCache = File.ReadAllText(cacheFile);
-            foreach (var field in new[] { "reportCommit", "modelAssisted", "schemaVersion" })
+            foreach (var field in new[] { "reportCommit", "modelAssisted", "schemaVersion", "rulesVersion" })
             {
                 var forged = JsonNode.Parse(validCache)!;
                 forged["report"]!["weekly"]![field] = field switch
                 {
                     "modelAssisted" => JsonValue.Create(true), "schemaVersion" => JsonValue.Create(2),
+                    "rulesVersion" => JsonValue.Create(3),
                     _ => JsonValue.Create("https://untrusted.example.invalid/report"),
                 };
                 File.WriteAllText(cacheFile, forged.ToJsonString());
@@ -263,7 +277,7 @@ internal static class UpstreamChecks
             check(service.Get().Report?.Weekly is null && service.Get().Error.Length == 0 && File.ReadAllText(cacheFile) == validCache,
                 "maintenance drops an outdated weekly projection without destroying the cached baseline");
             clock = currentClock;
-            foreach (var weeklyInvalid in new[] { "old-week", "future", "repository", "duplicate", "aggregate", "model", "url", "base-newline", "head-newline" })
+            foreach (var weeklyInvalid in new[] { "old-week", "future", "repository", "duplicate", "aggregate", "model", "url", "base-newline", "head-newline", "rules-bool", "rules-new" })
             {
                 clock = clock.AddMinutes(16);
                 weekly = WeeklyFixture(weeklyInvalid == "old-week" ? clock.AddDays(-7) : weeklyInvalid == "future" ? clock.AddDays(7) : clock,
@@ -275,6 +289,8 @@ internal static class UpstreamChecks
                 if (weeklyInvalid == "url") weekly["url"] = "https://untrusted.example.invalid/report";
                 if (weeklyInvalid == "base-newline") weekly["baseCommit"] = new string('a', 40) + "\n";
                 if (weeklyInvalid == "head-newline") weekly["sources"]![0]!["headCommit"] = new string('b', 40) + "\n";
+                if (weeklyInvalid == "rules-bool") weekly["rulesVersion"] = true;
+                if (weeklyInvalid == "rules-new") weekly["rulesVersion"] = 3;
                 var rejected = await service.CheckAsync(CancellationToken.None);
                 check(rejected.LastAttemptStatus == "failed" && rejected.Stale &&
                     !JsonSerializer.Serialize(rejected, json).Contains("untrusted.example.invalid"),

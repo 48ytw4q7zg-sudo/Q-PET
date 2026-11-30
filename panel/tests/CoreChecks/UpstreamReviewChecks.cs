@@ -614,7 +614,31 @@ internal static class UpstreamReviewChecks
                     "historical weekly evidence remains readable after its original week ends");
                 clock = at;
             }
-            weekly = UpstreamChecks.WeeklyFixture(clock); ready = false;
+            ready = false;
+            foreach (var rulesVersion in new[] { 1, 2 })
+            {
+                weekly = UpstreamChecks.WeeklyFixture(clock, "llbot-docs", "high");
+                weekly["rulesVersion"] = rulesVersion;
+                var name = "official-rules-version-" + rulesVersion;
+                var paid = modelCalls;
+                using var versioned = Service(name);
+                var result = await versioned.CheckAsync(CancellationToken.None);
+                var view = JsonSerializer.SerializeToNode(result, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                check(result.Report is { PotentialImpact: true, Risk: "high", ModelAssisted: false } && result.Unread &&
+                    view?["report"]?["officialWeekly"]?["rulesVersion"]?.GetValue<int>() == rulesVersion && modelCalls == paid,
+                    "versioned official documentation impact remains available without a model key: " + rulesVersion);
+                versioned.MarkRead(result.Report!.Id);
+                var requested = calls.Count;
+                var at = clock;
+                clock = clock.AddDays(7);
+                using var historical = Service(name);
+                var restored = historical.Get();
+                check(restored.Report?.Id == result.Report.Id && restored.Error.Length == 0 && !restored.Unread &&
+                    restored.NextDueAt == result.NextDueAt && modelCalls == paid && calls.Count == requested,
+                    "versioned historical weekly reports preserve acknowledgement and cadence without another API call: " + rulesVersion);
+                clock = at;
+            }
+            weekly = UpstreamChecks.WeeklyFixture(clock);
             using (var quiet = Service("official-quiet"))
             {
                 var result = await quiet.CheckAsync(CancellationToken.None);
