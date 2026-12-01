@@ -1,0 +1,655 @@
+{
+  "schemaVersion": 1,
+  "rulesVersion": 2,
+  "week": "2026-W49",
+  "generatedAt": "2026-11-30T12:00:00+00:00",
+  "baseCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "modelAssisted": false,
+  "potentialImpact": true,
+  "risk": "medium",
+  "complete": true,
+  "sources": [
+    {
+      "id": "llbot",
+      "name": "LLBot",
+      "repository": "LuckyLilliaDev/LuckyLilliaBot",
+      "kind": "component",
+      "baseline": {
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": "1.0.0",
+        "origin": "integration-lock"
+      },
+      "defaultBranch": "release/docs",
+      "headCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stable": {
+        "version": "1.0.0",
+        "tag": "v1.0.0",
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "kind": "stable-release",
+        "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v1.0.0",
+        "summary": "Stable source"
+      },
+      "previews": [],
+      "changes": {
+        "status": "identical",
+        "aheadBy": 0,
+        "behindBy": 0,
+        "returnedFiles": 0,
+        "additions": 0,
+        "deletions": 0,
+        "relevantCount": 0,
+        "files": [],
+        "truncated": false
+      },
+      "documents": [
+        {
+          "path": "README.md",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/README.md",
+          "excerpt": "Official immutable documentation"
+        }
+      ],
+      "summary": "本周无影响",
+      "impactScope": [
+        "相关组件的部署、协议和源码构建说明"
+      ],
+      "risk": "low",
+      "potentialImpact": false,
+      "uncertainty": [],
+      "reasons": [
+        "固定官方来源与关注路径在本次证据范围内未发现影响。"
+      ],
+      "validation": [
+        "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
+        "python -m unittest discover -s tools/suite/tests -p test_source_build.py",
+        "python -m unittest discover -s tools/upstream/tests -p test_local_update_preservation.py",
+        "tools/suite/tests/smoke_cooperative_runtime.py：在测试安装验证实际 Q-PET、MaiBot、AstrBot 协作链"
+      ],
+      "links": [
+        {
+          "label": "官方仓库",
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot"
+        },
+        {
+          "label": "默认分支不可变提交",
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "label": "文档：README.md",
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/README.md"
+        }
+      ]
+    },
+    {
+      "id": "ntqq",
+      "name": "LLBot NTQQ",
+      "repository": "LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol",
+      "kind": "component",
+      "baseline": {
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": "1.0.0",
+        "origin": "integration-lock"
+      },
+      "defaultBranch": "release/docs",
+      "headCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stable": {
+        "version": "1.0.0",
+        "tag": "v1.0.0",
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "kind": "stable-release",
+        "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/tag/v1.0.0",
+        "summary": "Stable source"
+      },
+      "previews": [],
+      "changes": {
+        "status": "identical",
+        "aheadBy": 0,
+        "behindBy": 0,
+        "returnedFiles": 0,
+        "additions": 0,
+        "deletions": 0,
+        "relevantCount": 0,
+        "files": [],
+        "truncated": false
+      },
+      "documents": [
+        {
+          "path": "README.md",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/README.md",
+          "excerpt": "Official immutable documentation"
+        }
+      ],
+      "summary": "本周无影响",
+      "impactScope": [
+        "相关组件的部署、协议和源码构建说明"
+      ],
+      "risk": "low",
+      "potentialImpact": false,
+      "uncertainty": [],
+      "reasons": [
+        "固定官方来源与关注路径在本次证据范围内未发现影响。"
+      ],
+      "validation": [
+        "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
+        "python -m unittest discover -s tools/suite/tests -p test_source_build.py",
+        "python -m unittest discover -s tools/upstream/tests -p test_local_update_preservation.py",
+        "tools/suite/tests/smoke_cooperative_runtime.py：在测试安装验证实际 Q-PET、MaiBot、AstrBot 协作链"
+      ],
+      "links": [
+        {
+          "label": "官方仓库",
+          "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol"
+        },
+        {
+          "label": "默认分支不可变提交",
+          "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "label": "文档：README.md",
+          "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/README.md"
+        }
+      ]
+    },
+    {
+      "id": "onebot11",
+      "name": "LLBot OneBot11",
+      "repository": "LuckyLilliaDev/lucky-lillia-plugin-onebot11",
+      "kind": "component",
+      "baseline": {
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": "1.0.0",
+        "origin": "integration-lock"
+      },
+      "defaultBranch": "release/docs",
+      "headCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stable": {
+        "version": "1.0.0",
+        "tag": "v1.0.0",
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "kind": "official-tag-observation",
+        "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/tree/v1.0.0",
+        "summary": "仅为官方 GitHub 源码标签观察，不证明 npm 已发布稳定版本；更新候选仍由受管导入器验证。"
+      },
+      "previews": [],
+      "changes": {
+        "status": "identical",
+        "aheadBy": 0,
+        "behindBy": 0,
+        "returnedFiles": 0,
+        "additions": 0,
+        "deletions": 0,
+        "relevantCount": 0,
+        "files": [],
+        "truncated": false
+      },
+      "documents": [
+        {
+          "path": "README.md",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/README.md",
+          "excerpt": "Official immutable documentation"
+        }
+      ],
+      "summary": "本周无影响",
+      "impactScope": [
+        "相关组件的部署、协议和源码构建说明"
+      ],
+      "risk": "low",
+      "potentialImpact": false,
+      "uncertainty": [],
+      "reasons": [
+        "固定官方来源与关注路径在本次证据范围内未发现影响。"
+      ],
+      "validation": [
+        "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
+        "python -m unittest discover -s tools/suite/tests -p test_source_build.py",
+        "python -m unittest discover -s tools/upstream/tests -p test_local_update_preservation.py",
+        "tools/suite/tests/smoke_cooperative_runtime.py：在测试安装验证实际 Q-PET、MaiBot、AstrBot 协作链"
+      ],
+      "links": [
+        {
+          "label": "官方仓库",
+          "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11"
+        },
+        {
+          "label": "默认分支不可变提交",
+          "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "label": "文档：README.md",
+          "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/README.md"
+        }
+      ]
+    },
+    {
+      "id": "astrbot",
+      "name": "AstrBot",
+      "repository": "AstrBotDevs/AstrBot",
+      "kind": "component",
+      "baseline": {
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": "1.0.0",
+        "origin": "integration-lock"
+      },
+      "defaultBranch": "release/docs",
+      "headCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stable": {
+        "version": "1.0.0",
+        "tag": "v1.0.0",
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "kind": "stable-release",
+        "url": "https://github.com/AstrBotDevs/AstrBot/releases/tag/v1.0.0",
+        "summary": "Stable source"
+      },
+      "previews": [],
+      "changes": {
+        "status": "identical",
+        "aheadBy": 0,
+        "behindBy": 0,
+        "returnedFiles": 0,
+        "additions": 0,
+        "deletions": 0,
+        "relevantCount": 0,
+        "files": [],
+        "truncated": false
+      },
+      "documents": [
+        {
+          "path": "docs/zh/dev/openapi.md",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "url": "https://github.com/AstrBotDevs/AstrBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/docs/zh/dev/openapi.md",
+          "excerpt": "Official immutable documentation"
+        },
+        {
+          "path": "docs/zh/dev/openapi-scopes.md",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "url": "https://github.com/AstrBotDevs/AstrBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/docs/zh/dev/openapi-scopes.md",
+          "excerpt": "Official immutable documentation"
+        },
+        {
+          "path": "docs/zh/platform/aiocqhttp.md",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "url": "https://github.com/AstrBotDevs/AstrBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/docs/zh/platform/aiocqhttp.md",
+          "excerpt": "Official immutable documentation"
+        },
+        {
+          "path": "docs/zh/deploy/astrbot/package.md",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "url": "https://github.com/AstrBotDevs/AstrBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/docs/zh/deploy/astrbot/package.md",
+          "excerpt": "Official immutable documentation"
+        }
+      ],
+      "summary": "本周无影响",
+      "impactScope": [
+        "相关组件的部署、协议和源码构建说明"
+      ],
+      "risk": "low",
+      "potentialImpact": false,
+      "uncertainty": [],
+      "reasons": [
+        "固定官方来源与关注路径在本次证据范围内未发现影响。"
+      ],
+      "validation": [
+        "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
+        "python -m unittest discover -s tools/suite/tests -p test_source_build.py",
+        "python -m unittest discover -s tools/upstream/tests -p test_local_update_preservation.py",
+        "tools/suite/tests/smoke_cooperative_runtime.py：在测试安装验证实际 Q-PET、MaiBot、AstrBot 协作链"
+      ],
+      "links": [
+        {
+          "label": "官方仓库",
+          "url": "https://github.com/AstrBotDevs/AstrBot"
+        },
+        {
+          "label": "默认分支不可变提交",
+          "url": "https://github.com/AstrBotDevs/AstrBot/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "label": "文档：docs/zh/dev/openapi.md",
+          "url": "https://github.com/AstrBotDevs/AstrBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/docs/zh/dev/openapi.md"
+        },
+        {
+          "label": "文档：docs/zh/dev/openapi-scopes.md",
+          "url": "https://github.com/AstrBotDevs/AstrBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/docs/zh/dev/openapi-scopes.md"
+        },
+        {
+          "label": "文档：docs/zh/platform/aiocqhttp.md",
+          "url": "https://github.com/AstrBotDevs/AstrBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/docs/zh/platform/aiocqhttp.md"
+        },
+        {
+          "label": "文档：docs/zh/deploy/astrbot/package.md",
+          "url": "https://github.com/AstrBotDevs/AstrBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/docs/zh/deploy/astrbot/package.md"
+        }
+      ]
+    },
+    {
+      "id": "maibot",
+      "name": "MaiBot",
+      "repository": "Mai-with-u/MaiBot",
+      "kind": "component",
+      "baseline": {
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": "1.0.0",
+        "origin": "integration-lock"
+      },
+      "defaultBranch": "release/docs",
+      "headCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stable": {
+        "version": "1.0.0",
+        "tag": "v1.0.0",
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "kind": "stable-release",
+        "url": "https://github.com/Mai-with-u/MaiBot/releases/tag/v1.0.0",
+        "summary": "Stable source"
+      },
+      "previews": [],
+      "changes": {
+        "status": "identical",
+        "aheadBy": 0,
+        "behindBy": 0,
+        "returnedFiles": 0,
+        "additions": 0,
+        "deletions": 0,
+        "relevantCount": 0,
+        "files": [],
+        "truncated": false
+      },
+      "documents": [
+        {
+          "path": "README.md",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "url": "https://github.com/Mai-with-u/MaiBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/README.md",
+          "excerpt": "Official immutable documentation"
+        }
+      ],
+      "summary": "本周无影响",
+      "impactScope": [
+        "相关组件的部署、协议和源码构建说明"
+      ],
+      "risk": "low",
+      "potentialImpact": false,
+      "uncertainty": [],
+      "reasons": [
+        "固定官方来源与关注路径在本次证据范围内未发现影响。"
+      ],
+      "validation": [
+        "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
+        "python -m unittest discover -s tools/suite/tests -p test_source_build.py",
+        "python -m unittest discover -s tools/upstream/tests -p test_local_update_preservation.py",
+        "tools/suite/tests/smoke_cooperative_runtime.py：在测试安装验证实际 Q-PET、MaiBot、AstrBot 协作链"
+      ],
+      "links": [
+        {
+          "label": "官方仓库",
+          "url": "https://github.com/Mai-with-u/MaiBot"
+        },
+        {
+          "label": "默认分支不可变提交",
+          "url": "https://github.com/Mai-with-u/MaiBot/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "label": "文档：README.md",
+          "url": "https://github.com/Mai-with-u/MaiBot/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/README.md"
+        }
+      ]
+    },
+    {
+      "id": "maiOneBot",
+      "name": "MaiBot OneBot adapter",
+      "repository": "Mai-with-u/MaiBot-SnowLuma-Adapter",
+      "kind": "component",
+      "baseline": {
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": "1.0.0",
+        "origin": "integration-lock"
+      },
+      "defaultBranch": "release/docs",
+      "headCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stable": {
+        "version": "1.0.0",
+        "tag": "v1.0.0",
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "kind": "stable-release",
+        "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/releases/tag/v1.0.0",
+        "summary": "Stable source"
+      },
+      "previews": [],
+      "changes": {
+        "status": "identical",
+        "aheadBy": 0,
+        "behindBy": 0,
+        "returnedFiles": 0,
+        "additions": 0,
+        "deletions": 0,
+        "relevantCount": 0,
+        "files": [],
+        "truncated": false
+      },
+      "documents": [
+        {
+          "path": "README.md",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/README.md",
+          "excerpt": "Official immutable documentation"
+        }
+      ],
+      "summary": "本周无影响",
+      "impactScope": [
+        "相关组件的部署、协议和源码构建说明"
+      ],
+      "risk": "low",
+      "potentialImpact": false,
+      "uncertainty": [],
+      "reasons": [
+        "固定官方来源与关注路径在本次证据范围内未发现影响。"
+      ],
+      "validation": [
+        "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
+        "python -m unittest discover -s tools/suite/tests -p test_source_build.py",
+        "python -m unittest discover -s tools/upstream/tests -p test_local_update_preservation.py",
+        "tools/suite/tests/smoke_cooperative_runtime.py：在测试安装验证实际 Q-PET、MaiBot、AstrBot 协作链"
+      ],
+      "links": [
+        {
+          "label": "官方仓库",
+          "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter"
+        },
+        {
+          "label": "默认分支不可变提交",
+          "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "label": "文档：README.md",
+          "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/README.md"
+        }
+      ]
+    },
+    {
+      "id": "llbot-docs",
+      "name": "LLBot 独立文档",
+      "repository": "LuckyLilliaDev/LuckyLilliaDoc",
+      "kind": "documentation",
+      "baseline": {
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": "",
+        "origin": "previous-weekly-report"
+      },
+      "defaultBranch": "release/docs",
+      "headCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "stable": null,
+      "previews": [],
+      "changes": {
+        "status": "identical",
+        "aheadBy": 0,
+        "behindBy": 0,
+        "returnedFiles": 0,
+        "additions": 0,
+        "deletions": 0,
+        "relevantCount": 0,
+        "files": [],
+        "truncated": false
+      },
+      "documents": [
+        {
+          "path": "content/docs/config.mdx",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/content/docs/config.mdx",
+          "excerpt": "Official immutable documentation"
+        },
+        {
+          "path": "content/docs/develop.mdx",
+          "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/content/docs/develop.mdx",
+          "excerpt": "Official immutable documentation"
+        }
+      ],
+      "summary": "本周无影响",
+      "impactScope": [
+        "相关组件的部署、协议和源码构建说明"
+      ],
+      "risk": "low",
+      "potentialImpact": false,
+      "uncertainty": [],
+      "reasons": [
+        "固定官方来源与关注路径在本次证据范围内未发现影响。"
+      ],
+      "validation": [
+        "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
+        "python -m unittest discover -s tools/suite/tests -p test_source_build.py",
+        "python -m unittest discover -s tools/upstream/tests -p test_local_update_preservation.py",
+        "tools/suite/tests/smoke_cooperative_runtime.py：在测试安装验证实际 Q-PET、MaiBot、AstrBot 协作链"
+      ],
+      "links": [
+        {
+          "label": "官方仓库",
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc"
+        },
+        {
+          "label": "默认分支不可变提交",
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "label": "文档：content/docs/config.mdx",
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/content/docs/config.mdx"
+        },
+        {
+          "label": "文档：content/docs/develop.mdx",
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/content/docs/develop.mdx"
+        }
+      ]
+    },
+    {
+      "id": "maibot-docs",
+      "name": "MaiBot 独立文档",
+      "repository": "Mai-with-u/docs",
+      "kind": "documentation",
+      "baseline": {
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": "",
+        "origin": "previous-weekly-report"
+      },
+      "defaultBranch": "release/docs",
+      "headCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "stable": null,
+      "previews": [],
+      "changes": {
+        "status": "ahead",
+        "aheadBy": 194,
+        "behindBy": 0,
+        "returnedFiles": 1,
+        "additions": 1,
+        "deletions": 0,
+        "relevantCount": 1,
+        "files": [
+          {
+            "path": "docs/onebot-guide.md",
+            "previousPath": "",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 0,
+            "categories": [
+              "protocol",
+              "documentation"
+            ],
+            "patch": "+ OneBot route = \"session\"\n"
+          }
+        ],
+        "truncated": false
+      },
+      "documents": [
+        {
+          "path": "zh/develop/plugin/message-gateway.md",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "url": "https://github.com/Mai-with-u/docs/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/zh/develop/plugin/message-gateway.md",
+          "excerpt": "Official immutable documentation"
+        },
+        {
+          "path": "zh/develop/plugin/tools.md",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "url": "https://github.com/Mai-with-u/docs/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/zh/develop/plugin/tools.md",
+          "excerpt": "Official immutable documentation"
+        },
+        {
+          "path": "zh/manual/deployment/uv-tool.md",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "url": "https://github.com/Mai-with-u/docs/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/zh/manual/deployment/uv-tool.md",
+          "excerpt": "Official immutable documentation"
+        },
+        {
+          "path": "zh/manual/adapters/qq-local-client.md",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "url": "https://github.com/Mai-with-u/docs/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/zh/manual/adapters/qq-local-client.md",
+          "excerpt": "Official immutable documentation"
+        }
+      ],
+      "summary": "规则观察返回 1 个变更文件，关注 1 个；风险 medium，尚未执行兼容性测试。",
+      "impactScope": [
+        "panel/Social/QqBridge.cs、panel/Integration/CooperationHost.cs",
+        "UPSTREAM-UPDATES.md、组件部署与接口验证说明"
+      ],
+      "risk": "medium",
+      "potentialImpact": true,
+      "uncertainty": [],
+      "reasons": [
+        "OneBot/接口/协作代码变化；需验证鉴权、WebSocket 心跳重连、echo/回执及组件协作。"
+      ],
+      "validation": [
+        "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
+        "python -m unittest discover -s tools/suite/tests -p test_source_build.py",
+        "python -m unittest discover -s tools/upstream/tests -p test_local_update_preservation.py",
+        "tools/suite/tests/smoke_cooperative_runtime.py：在测试安装验证实际 Q-PET、MaiBot、AstrBot 协作链"
+      ],
+      "links": [
+        {
+          "label": "官方仓库",
+          "url": "https://github.com/Mai-with-u/docs"
+        },
+        {
+          "label": "默认分支不可变提交",
+          "url": "https://github.com/Mai-with-u/docs/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "label": "代码与文档差异",
+          "url": "https://github.com/Mai-with-u/docs/compare/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "label": "文档：zh/develop/plugin/message-gateway.md",
+          "url": "https://github.com/Mai-with-u/docs/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/zh/develop/plugin/message-gateway.md"
+        },
+        {
+          "label": "文档：zh/develop/plugin/tools.md",
+          "url": "https://github.com/Mai-with-u/docs/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/zh/develop/plugin/tools.md"
+        },
+        {
+          "label": "文档：zh/manual/deployment/uv-tool.md",
+          "url": "https://github.com/Mai-with-u/docs/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/zh/manual/deployment/uv-tool.md"
+        },
+        {
+          "label": "文档：zh/manual/adapters/qq-local-client.md",
+          "url": "https://github.com/Mai-with-u/docs/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/zh/manual/adapters/qq-local-client.md"
+        }
+      ]
+    }
+  ]
+}

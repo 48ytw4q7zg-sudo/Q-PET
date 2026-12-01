@@ -818,7 +818,7 @@ internal static class UpstreamReviewChecks
             }
             phase = "normal";
             modelMode = "valid";
-            foreach (var corrupt in new[] { "null-evidence", "null-component", "null-validation", "forged-link", "duplicate-evidence", "missing-report", "null-change-paths", "unknown-change-area", "notice-evidence-version" })
+            foreach (var corrupt in new[] { "null-evidence", "null-component", "null-validation", "forged-link", "duplicate-evidence", "missing-report", "null-change-paths", "unknown-change-area", "notice-evidence-version", "weekly-evidence-version" })
             {
                 var corruptedRoot = Path.Combine(temporaryRoot, "upstream-review-corrupt-" + corrupt, "state");
                 Directory.CreateDirectory(corruptedRoot);
@@ -834,6 +834,7 @@ internal static class UpstreamReviewChecks
                     case "null-change-paths": value["report"]!["evidence"]![2]!["changes"]!["paths"] = null; break;
                     case "unknown-change-area": value["report"]!["evidence"]![2]!["changes"]!["areas"] = new JsonArray("execute-model-command"); break;
                     case "notice-evidence-version": value["report"]!["noticeEvidenceVersion"] = 2; break;
+                    case "weekly-evidence-version": value["report"]!["weeklyEvidenceVersion"] = 2; break;
                 }
                 var broken = value.ToJsonString();
                 var file = Path.Combine(corruptedRoot, "upstream-review.json");
@@ -976,6 +977,7 @@ internal static class UpstreamReviewChecks
                 var value = UpstreamChecks.WeeklyFixture(clock, "maibot-docs", "high");
                 foreach (var row in value["sources"]!.AsArray())
                 {
+                    row!["patchEvidenceVersion"] = 1;
                     var affected = row!["id"]!.GetValue<string>() == "maibot-docs";
                     row["changes"] = JsonSerializer.SerializeToNode(new
                     {
@@ -1315,6 +1317,77 @@ internal static class UpstreamReviewChecks
                 var verified = await migrated.CheckAsync(CancellationToken.None, manual: true);
                 check(!verified.Unread && !verified.NoticePending && verified.Report is { NoticeEvidenceVersion: 1 },
                     "verified weekly evidence resumes semantic deduplication across report and baseline changes: " + scenario);
+            }
+            {
+                // Captured from actual old/new Python collectors. The old docs
+                // patch contained U+200B, which its producer silently removed.
+                var fixtureRoot = Path.Combine(AppContext.BaseDirectory, "Fixtures");
+                var oldFixture = Path.Combine(fixtureRoot, "weekly-legacy-lossy-docs.json");
+                var newFixture = Path.Combine(fixtureRoot, "weekly-versioned-clean-docs.json");
+                ready = false; phase = "unchanged"; weeklyFailure = "";
+                foreach (var component in local.Components)
+                {
+                    component.InstalledCommit = new string('d', 40);
+                    component.InstalledVersion = "2.0.0";
+                }
+                weekly = JsonNode.Parse(File.ReadAllText(oldFixture))!.AsObject();
+                clock = DateTimeOffset.Parse(weekly["generatedAt"]!.GetValue<string>());
+                weeklyCommit = new string('1', 40);
+                using var freshConsumer = Service("fresh-consumer-old-producer");
+                var first = await freshConsumer.CheckAsync(CancellationToken.None);
+                check(first.Report?.OfficialWeekly is not null && first.NoticePending,
+                    "new consumer accepts the actual complete legacy producer report before migration");
+                freshConsumer.ClaimNotice(first.Report!.Id); freshConsumer.MarkRead(first.Report.Id);
+                clock = clock.AddMinutes(16);
+                var sameLegacy = await freshConsumer.CheckAsync(CancellationToken.None, manual: true);
+                check(!sameLegacy.Unread && !sameLegacy.NoticePending,
+                    "the identical legacy producer archive is not re-notified after acknowledgement");
+                weekly = JsonNode.Parse(File.ReadAllText(newFixture))!.AsObject();
+                clock = DateTimeOffset.Parse(weekly["generatedAt"]!.GetValue<string>()).AddMinutes(17);
+                weeklyCommit = new string('2', 40);
+                var next = await freshConsumer.CheckAsync(CancellationToken.None);
+                check(next.Report?.OfficialWeekly?.ReportCommit == weeklyCommit,
+                    "the next scheduled check actually reads the new immutable weekly archive after the manual cooldown");
+                check(next.Unread && next.NoticePending,
+                    "new consumer must not promote a legacy weekly producer to lossless evidence and swallow a changed documentation source");
+                check(freshConsumer.ClaimNotice(next.Report!.Id).Claimed,
+                    "the first observed legacy documentation change remains durably deliverable");
+                freshConsumer.MarkRead(next.Report.Id);
+                clock = clock.AddDays(7);
+                weekly["week"] = UpstreamMaintenance.WeekOf(clock);
+                weekly["generatedAt"] = clock.ToString("O");
+                weeklyCommit = new string('3', 40);
+                weekly["sources"]![7]!["headCommit"] = new string('e', 40);
+                var sameCompleteImpact = await freshConsumer.CheckAsync(CancellationToken.None);
+                check(!sameCompleteImpact.Unread && !sameCompleteImpact.NoticePending,
+                    "after a versioned producer establishes complete evidence, unrelated heads do not repeat the documentation warning");
+                foreach (var scenario in new[] { "same-archive", "new-archive" })
+                {
+                    var name = "actual-87-cache-" + scenario;
+                    var stateRoot = Path.Combine(temporaryRoot, "upstream-review-" + name, "state");
+                    Directory.CreateDirectory(stateRoot);
+                    // This is the actual persisted 87c cache from a fresh read
+                    // of the old 5ba report, including its misleading local v1
+                    // proof and original durable acknowledgement/claim IDs.
+                    File.Copy(Path.Combine(fixtureRoot, "weekly-cache-from-87c.json"), Path.Combine(stateRoot, "upstream-review.json"));
+                    using var legacyConsumer = Service(name);
+                    weekly = JsonNode.Parse(File.ReadAllText(oldFixture))!.AsObject();
+                    clock = DateTimeOffset.Parse(weekly["generatedAt"]!.GetValue<string>()).AddMinutes(16);
+                    weeklyCommit = new string('1', 40);
+                    var original = legacyConsumer.Get();
+                    check(original is { Unread: false, NoticePending: false, Report: { NoticeEvidenceVersion: 1, WeeklyEvidenceVersion: 0 } },
+                        "actual 87c cache keeps its original read and claim state before migration: " + scenario);
+                    if (scenario == "new-archive")
+                    {
+                        weekly = JsonNode.Parse(File.ReadAllText(newFixture))!.AsObject();
+                        clock = DateTimeOffset.Parse(weekly["generatedAt"]!.GetValue<string>());
+                        weeklyCommit = new string('2', 40);
+                    }
+                    var migrated = await legacyConsumer.CheckAsync(CancellationToken.None, manual: true);
+                    var changedArchive = scenario == "new-archive";
+                    check(migrated.Report is { WeeklyEvidenceVersion: 1 } && migrated.Unread == changedArchive && migrated.NoticePending == changedArchive,
+                        "an actual old consumer projection inherits acknowledgement only for the same immutable archive: " + scenario);
+                }
             }
         }
         finally { await server.StopAsync(); }

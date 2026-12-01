@@ -200,6 +200,44 @@ class WeeklyRulesTests(unittest.TestCase):
                 self.assertTrue(row["potentialImpact"])
                 self.assertFalse(row["uncertainty"])
 
+    def test_legacy_lossy_document_report_keeps_its_unreviewed_baseline(self):
+        class DocumentationHead(EvidenceClient):
+            def __init__(self, head):
+                super().__init__(changed=False)
+                self.head = head
+
+            def get(self, repository, suffix):
+                delegated = suffix.replace("?ref=" + self.head, "?ref=" + BEFORE) if repository == "Mai-with-u/docs" else suffix
+                value = super().get(repository, delegated)
+                if repository == "Mai-with-u/docs":
+                    if unquote(urlsplit(suffix).path) == "/commits/release/docs":
+                        value["sha"] = self.head
+                    if suffix.startswith("/compare/"):
+                        value["files"] = [{"filename": "docs/onebot-guide.md", "status": "modified",
+                                           "additions": 1, "deletions": 0, "patch": '+ OneBot route = "session"\n'}]
+                return value
+
+        warm = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        for row in warm["sources"]:
+            row.pop("patchEvidenceVersion", None)
+        # The initial fixed-document observation may still seed a comparison.
+        historical = report(DocumentationHead(AFTER), previous=warm)
+        for row in historical["sources"]:
+            row.pop("patchEvidenceVersion", None)
+        # Exact canonical digest captured from the actual 5ba6951 collector
+        # when its raw patch contained sess\u200bion. Do not relabel its proof.
+        self.assertEqual(hashlib.sha256(json.dumps(historical, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
+                         "9241a4210018bebc1908736b7d709f9d8d3140950577a0bde44abd3470b6716f")
+        weekly.validate(historical)
+        client = DocumentationHead("d" * 40)
+        recovered = report(client, previous=historical, at=NOW + dt.timedelta(days=7))
+        row = next(row for row in recovered["sources"] if row["id"] == "maibot-docs")
+        self.assertEqual(row["baseline"]["commit"], BEFORE)
+        self.assertIn(("Mai-with-u/docs", f"/compare/{BEFORE}...{'d' * 40}?per_page=10"), client.calls)
+        self.assertEqual(row["patchEvidenceVersion"], 1)
+        self.assertTrue(row["potentialImpact"])
+        self.assertFalse(row["uncertainty"])
+
     def test_documentation_baseline_survives_repeated_failures_and_same_week_recovery(self):
         class MissingCompare(EvidenceClient):
             def get(self, repository, suffix):
@@ -286,6 +324,40 @@ class WeeklyRulesTests(unittest.TestCase):
         for version in (True, False, 0, 3, 2.0, "2", None):
             with self.subTest(version=version), self.assertRaises(weekly.EvidenceError):
                 weekly.validate({**value, "rulesVersion": version})
+
+    def test_fresh_collection_identifies_loss_aware_patch_evidence_per_source(self):
+        value = report()
+        self.assertEqual(value["schemaVersion"], 1)
+        self.assertEqual(value["rulesVersion"], 2)
+        self.assertNotIn("patchEvidenceVersion", value)
+        for row in value["sources"]:
+            with self.subTest(source=row["id"]):
+                self.assertIs(type(row.get("patchEvidenceVersion")), int)
+                self.assertEqual(row["patchEvidenceVersion"], 1)
+        weekly.validate(json.loads(json.dumps(value)))
+
+    def test_patch_evidence_version_is_optional_without_relabelling_old_reports(self):
+        historical = report()
+        for row in historical["sources"]:
+            row.pop("patchEvidenceVersion", None)
+        original = copy.deepcopy(historical)
+        weekly.validate(historical)
+        self.assertEqual(historical, original)
+        current = copy.deepcopy(historical)
+        current["sources"][0]["patchEvidenceVersion"] = 1
+        weekly.validate(current)
+        self.assertNotEqual(weekly.notification_impact(current), weekly.notification_impact(historical))
+        self.assertEqual(weekly._align_proven_interval(weekly.notification_impact(historical), current),
+                         weekly.notification_impact(current))
+        self.assertNotEqual(weekly._content_marker(current), weekly._content_marker(historical))
+
+    def test_patch_evidence_version_rejects_unknown_values_and_wrong_types(self):
+        value = report()
+        for version in (True, False, 0, 2, 1.0, "1", None, {}, []):
+            invalid = copy.deepcopy(value)
+            invalid["sources"][0]["patchEvidenceVersion"] = version
+            with self.subTest(version=version), self.assertRaises(weekly.EvidenceError):
+                weekly.validate(invalid)
 
     def test_same_week_document_recheck_retains_the_week_start_comparison(self):
         previous = report(EvidenceClient(changed=False), at=NOW-dt.timedelta(days=7))
@@ -589,7 +661,7 @@ class WeeklyRulesTests(unittest.TestCase):
     def test_invalid_impact_marker_fails_without_notification_writes(self):
         value = report()
         for marker in ('{"rulesVersion":true,"sources":{}}', '{"rulesVersion":2,"sources":{"outside":"bad"}}'):
-            for version in (2, 3):
+            for version in (1, 2, 3, 4):
                 api = IssueApi()
                 weekly.sync_issue(api, value, AFTER)
                 api.items[0]["body"] = "\n".join("<!-- qpet-upstream-impact:v" + str(version) + " " + marker + " -->"
@@ -782,6 +854,35 @@ class IssueApi:
 
 
 class WeeklySemanticIssueTests(unittest.TestCase):
+    @staticmethod
+    def document_report(head, previous, at=NOW):
+        class DocumentationHead(EvidenceClient):
+            def __init__(self):
+                super().__init__(changed=False)
+
+            def get(self, repository, suffix):
+                delegated = suffix.replace("?ref=" + head, "?ref=" + BEFORE) if repository == "Mai-with-u/docs" else suffix
+                value = super().get(repository, delegated)
+                if repository == "Mai-with-u/docs":
+                    if unquote(urlsplit(suffix).path) == "/commits/release/docs":
+                        value["sha"] = head
+                    if suffix.startswith("/compare/"):
+                        value["files"] = [{"filename": "docs/onebot-guide.md", "status": "modified",
+                                           "additions": 1, "deletions": 0, "patch": '+ OneBot route = "session"\n'}]
+                return value
+        return report(DocumentationHead(), previous=previous, at=at)
+
+    @classmethod
+    def legacy_document_report(cls):
+        warm = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        historical = cls.document_report(AFTER, warm)
+        for row in historical["sources"]:
+            row.pop("patchEvidenceVersion", None)
+        # Captured from the real 5ba6951 producer with a lost U+200B character.
+        assert hashlib.sha256(json.dumps(historical, ensure_ascii=False, sort_keys=True).encode()).hexdigest() == \
+            "9241a4210018bebc1908736b7d709f9d8d3140950577a0bde44abd3470b6716f"
+        return historical
+
     @staticmethod
     def complete_report(client=None):
         warm = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
@@ -1018,6 +1119,11 @@ class WeeklySemanticIssueTests(unittest.TestCase):
                         json.dumps(per_source, sort_keys=True, separators=(",", ":"))):
             with self.subTest(format="sha256" if payload.startswith("sha256") else "per-source"):
                 value = self.complete_report()
+                # These captured old markers predate the producer proof field.
+                for row in value["sources"]:
+                    row.pop("patchEvidenceVersion", None)
+                self.assertEqual(hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
+                                 "3c7ac0ba4b5c5e3f5af1fe4c5402a2abeca8b3dcb8c80b9b294f59635a29f274")
                 api = self.legacy_api(value, impact_marker=False)
                 lines = api.items[0]["body"].splitlines()
                 lines.insert(2, "<!-- qpet-upstream-impact:v2 " + payload + " -->")
@@ -1056,6 +1162,8 @@ class WeeklySemanticIssueTests(unittest.TestCase):
         row["uncertainty"], row["reasons"] = [], []
         weekly._assess(row)
         old["complete"] = all(not source["uncertainty"] for source in old["sources"])
+        for source in old["sources"]:
+            source.pop("patchEvidenceVersion", None)
         weekly.validate(old)
         current = report(ProtocolPatch('+ route = "session"\n', "c" * 40),
                          previous=old, at=NOW + dt.timedelta(days=7))
@@ -1071,6 +1179,79 @@ class WeeklySemanticIssueTests(unittest.TestCase):
                 later = self.moved_tip(current)
                 self.assertEqual(weekly.sync_issue(api, later, "f" * 40, previous=current)["status"], "unchanged")
                 self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
+
+    def test_new_consumer_does_not_promote_unproven_old_producer_evidence(self):
+        old = self.legacy_document_report()
+        current = self.document_report("d" * 40, old, NOW + dt.timedelta(days=7))
+        for previous in (None, old):
+            with self.subTest(previous_notes=previous is not None):
+                api = IssueApi()
+                weekly.sync_issue(api, old, AFTER)
+                self.assertEqual(weekly.sync_issue(api, current, "e" * 40, previous=previous)["status"], "created")
+                self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 2)
+                self.assertIn("<!-- qpet-upstream-impact:v4 ", api.items[-1]["body"])
+
+    def test_real_v3_notice_does_not_prove_cross_head_equivalence(self):
+        old = self.legacy_document_report()
+        current = self.document_report("d" * 40, old, NOW + dt.timedelta(days=7))
+        # Actual 87c57e3 v3 output for the exact 5ba6951 document report above.
+        marker = '<!-- qpet-upstream-impact:v3 {"rulesVersion":2,"sources":{"maibot-docs":"634410833ae599b130d741f76cf7e0ae9fade73c44fb4830f968aa9a4d2b6358"}} -->'
+        for previous in (None, old):
+            with self.subTest(previous_notes=previous is not None):
+                api = self.legacy_api(old, impact_marker=False)
+                api.items[0]["body"] += marker + "\n"
+                self.assertEqual(weekly.sync_issue(api, current, "e" * 40, previous=previous)["status"], "created")
+                self.assertTrue(any(path == "/contents/third_party/upstream-status.json?ref=" + AFTER for _, path, _ in api.calls))
+
+    def test_same_immutable_interval_can_gain_proof_without_repeating_a_notice(self):
+        old = self.legacy_document_report()
+        current = self.document_report(AFTER, old, NOW + dt.timedelta(days=7))
+        for legacy in (False, True):
+            for previous in (None, old):
+                with self.subTest(legacy=legacy, previous_notes=previous is not None):
+                    api = self.legacy_api(old) if legacy else IssueApi()
+                    if not legacy:
+                        weekly.sync_issue(api, old, AFTER)
+                    api.items[0]["state"] = "closed"
+                    before = copy.deepcopy(api.items)
+                    api.calls.clear()
+                    old_bytes, current_bytes = json.dumps(old, sort_keys=True), json.dumps(current, sort_keys=True)
+                    self.assertEqual(weekly.sync_issue(api, current, "e" * 40, previous=previous)["status"], "unchanged")
+                    self.assertEqual(api.items, before)
+                    self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+                    self.assertEqual(json.dumps(old, sort_keys=True), old_bytes)
+                    self.assertEqual(json.dumps(current, sort_keys=True), current_bytes)
+                    changed = copy.deepcopy(current)
+                    changed["sources"][-1]["validation"].append("Verify the changed OneBot contract.")
+                    self.assertEqual(weekly.sync_issue(api, changed, "f" * 40, previous=previous)["status"], "created")
+
+    def test_proven_complete_source_still_ignores_unrelated_head_progress(self):
+        warm = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        first = self.document_report(AFTER, warm)
+        later = self.document_report("d" * 40, first, NOW + dt.timedelta(days=7))
+        api = IssueApi()
+        weekly.sync_issue(api, first, AFTER)
+        self.assertEqual(weekly.sync_issue(api, later, "e" * 40, previous=first)["status"], "unchanged")
+        self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
+
+    def test_unknown_mixed_or_malformed_impact_versions_are_rejected(self):
+        value = self.complete_report()
+        payload = '{"rulesVersion":2,"sources":{}}'
+        for markers in (
+            ["<!-- qpet-upstream-impact:v5 " + payload + " -->"],
+            ["<!-- qpet-upstream-impact:v1 sha256=" + "a" * 64 + " -->", "<!-- qpet-upstream-impact:v4 " + payload + " -->"],
+            ["<!-- qpet-upstream-impact:v3 " + payload + " -->", "<!-- qpet-upstream-impact:v4 " + payload + " -->"],
+            ["<!-- qpet-upstream-impact:v4 {broken} -->"],
+        ):
+            with self.subTest(markers=markers):
+                api = IssueApi()
+                weekly.sync_issue(api, value, AFTER)
+                lines = [line for line in api.items[0]["body"].splitlines() if not line.startswith("<!-- qpet-upstream-impact:")]
+                api.items[0]["body"] = "\n".join(lines[:2] + markers + lines[2:]) + "\n"
+                api.calls.clear()
+                with self.assertRaises(weekly.EvidenceError):
+                    weekly.sync_issue(api, next_week(value), "e" * 40)
+                self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
 
 
 class WeeklyNotificationRecoveryTests(unittest.TestCase):

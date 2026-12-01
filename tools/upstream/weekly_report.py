@@ -173,6 +173,11 @@ def _complete_comparison(changes, uncertainty):
                     and item["patch"].strip() and len(item["patch"]) < 400 for item in files))
 
 
+def _complete_patch_evidence(source):
+    return (type(source.get("patchEvidenceVersion")) is int and source["patchEvidenceVersion"] == 1
+            and _complete_comparison(source["changes"], source["uncertainty"]))
+
+
 def _documentation_baseline(source, prior, *, same_week):
     baseline = prior.get("baseline", {}).get("commit", "")
     # Rechecks must retain this week's original interval. Across weeks, an
@@ -192,7 +197,9 @@ def _documentation_baseline(source, prior, *, same_week):
     # bounded excerpts cannot prove that the previous interval was covered.
     if any(not item["patch"].strip() or len(item["patch"]) >= 400 for item in changes.get("files", [])):
         return baseline
-    if _complete_comparison(changes, uncertainty):
+    # A short legacy excerpt may already have lost code-significant characters.
+    # Only a loss-aware producer can prove the entire previous interval covered.
+    if _complete_patch_evidence(prior):
         return head
     # First collection has no interval to compare. A complete immutable
     # document observation can seed the next week, while that first report
@@ -211,6 +218,7 @@ def _source(source, lock, previous, client, week):
     baseline = pinned.get("sourceCommit", "") if source["kind"] == "component" else _documentation_baseline(
         source, prior, same_week=bool(previous and previous.get("week") == week))
     row = {"id": source["id"], "name": source["name"], "repository": repository, "kind": source["kind"],
+           "patchEvidenceVersion": 1,  # This producer records lossy patch sanitization as uncertainty.
            "baseline": {"commit": baseline, "version": pinned.get("version", ""), "origin": "integration-lock" if pinned else "previous-weekly-report"},
            "defaultBranch": "", "headCommit": "", "stable": None, "previews": [],
            "changes": {"status": "unavailable", "aheadBy": 0, "behindBy": 0, "returnedFiles": 0, "additions": 0, "deletions": 0,
@@ -485,12 +493,15 @@ def _validate(value):
     seen = set()
     source_keys = {"id", "name", "repository", "kind", "baseline", "defaultBranch", "headCommit", "stable", "previews", "changes",
                    "documents", "summary", "impactScope", "risk", "potentialImpact", "uncertainty", "reasons", "validation", "links"}
+    optional_keys = {"patchEvidenceVersion"}
     extended_keys = {"previewBaseline", "untrustedInstructionDetected"}
-    extended_history = isinstance(value["sources"][0], dict) and set(value["sources"][0]) == source_keys | extended_keys
+    extended_history = isinstance(value["sources"][0], dict) and set(value["sources"][0]) - optional_keys == source_keys | extended_keys
     for row in value["sources"]:
-        if (not isinstance(row, dict) or set(row) != source_keys | (extended_keys if extended_history else set())
+        if (not isinstance(row, dict) or set(row) - optional_keys != source_keys | (extended_keys if extended_history else set())
                 or row.get("id") not in SOURCE_BY_ID or row["id"] in seen):
             raise EvidenceError("Invalid or repeated upstream report identity.")
+        if "patchEvidenceVersion" in row and (type(row["patchEvidenceVersion"]) is not int or row["patchEvidenceVersion"] != 1):
+            raise EvidenceError("Unsupported source patch evidence version.")
         seen.add(row["id"])
         if extended_history:
             if type(row["untrustedInstructionDetected"]) is not bool:
@@ -801,7 +812,7 @@ def notification_impact(value):
         observed["previews"] = [{key: item for key, item in release.items() if key != "url"} for release in row["previews"]]
         observed["changes"] = {key: row["changes"][key] for key in ("status", "files", "truncated")}
         observed["documents"] = [{"path": item["path"], "excerpt": item["excerpt"]} for item in row["documents"]]
-        if not _complete_comparison(row["changes"], row["uncertainty"]):
+        if not _complete_patch_evidence(row):
             observed["headCommit"] = row["headCommit"]
             observed["baseline"]["commit"] = row["baseline"]["commit"]
             observed["coverage"] = {key: row["changes"][key] for key in ("returnedFiles", "relevantCount")}
@@ -818,42 +829,58 @@ def _new_impacts(current, previous):
 
 
 def _legacy_notice_impact(historical, current):
-    # Authenticating the stored report does not prove that its old producer
-    # retained every original patch character. Before v3, apparently complete
-    # excerpts could already have lost Cf/control characters without a flag.
-    # Only the same immutable interval can establish quiet legacy migration;
-    # otherwise issue one new observation and let v3 deduplicate future checks.
-    rows = {row["id"]: row for row in current["sources"]}
-    for row in historical["sources"]:
-        observed = rows[row["id"]]
-        if observed["potentialImpact"] and _complete_comparison(row["changes"], row["uncertainty"]):
-            if (not SHA.fullmatch(row["headCommit"]) or not SHA.fullmatch(row["baseline"]["commit"])
-                    or row["headCommit"] != observed["headCommit"]
-                    or row["baseline"]["commit"] != observed["baseline"]["commit"]):
-                return None
-    return notification_impact(historical)
+    # Recompute authenticated history with the producer-aware projection;
+    # none of the old marker algorithms proved loss-aware patch collection.
+    return _align_proven_interval(notification_impact(historical), current)
+
+
+def _align_proven_interval(impact, current):
+    if impact["rulesVersion"] != current.get("rulesVersion", 1):
+        return impact
+    eligible = [row for row in current["sources"] if row["potentialImpact"] and _complete_patch_evidence(row)
+                and SHA.fullmatch(row["headCommit"]) and SHA.fullmatch(row["baseline"]["commit"])]
+    if not eligible:
+        return impact
+    # An opaque digest retains head, baseline and coverage as well as all risk,
+    # patch and validation evidence. Only an exact match to that same interval
+    # may gain today's proof in memory; never rewrite the historical report.
+    opaque = notification_impact({**current, "sources": [
+        {key: item for key, item in row.items() if key != "patchEvidenceVersion"} for row in current["sources"]]})
+    proven = notification_impact(current)
+    aligned = dict(impact["sources"])
+    for row in eligible:
+        source = row["id"]
+        if aligned.get(source) == opaque["sources"][source]:
+            aligned[source] = proven["sources"][source]
+    return {"rulesVersion": impact["rulesVersion"], "sources": aligned}
 
 
 def _notice_impact(api, existing, value, previous):
     lines = existing["body"].splitlines()
-    markers = [line for line in lines if line.startswith(("<!-- qpet-upstream-impact:v2 ", "<!-- qpet-upstream-impact:v3 "))]
+    markers = [line for line in lines if line.startswith("<!-- qpet-upstream-impact:")]
     if markers:
         if len(markers) != 1 or len(markers[0]) > 4096 or not markers[0].endswith(" -->"):
             raise EvidenceError("Existing notification impact identity is invalid.")
         try:
-            current = markers[0].startswith("<!-- qpet-upstream-impact:v3 ")
-            payload = markers[0][len("<!-- qpet-upstream-impact:v3 "):-4]
-            # Two concurrent v2 producers used different shapes and semantics.
-            # Neither old digest can be reinterpreted as the new projection.
-            if current or not re.fullmatch(r"sha256=[0-9a-f]{64}", payload):
+            marker = re.fullmatch(r"<!-- qpet-upstream-impact:v([1-4]) (.+) -->", markers[0])
+            if marker is None:
+                raise ValueError()
+            version, payload = marker.groups()
+            # v1 and one v2 producer used a scalar digest. Both v2 shapes and
+            # v3 must authenticate their original archive, not reuse its digest.
+            if version in {"1", "2"} and re.fullmatch(r"sha256=[0-9a-f]{64}", payload):
+                pass
+            else:
+                if version == "1":
+                    raise ValueError()
                 impact = json.loads(payload)
                 if (not isinstance(impact, dict) or set(impact) != {"rulesVersion", "sources"}
                         or type(impact["rulesVersion"]) is not int or impact["rulesVersion"] not in {1, RULES_VERSION}
                         or not isinstance(impact["sources"], dict) or not set(impact["sources"]) <= set(SOURCE_BY_ID)
                         or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item) for item in impact["sources"].values())):
                     raise ValueError()
-                if current:
-                    return impact
+                if version == "4":
+                    return _align_proven_interval(impact, value)
         except (ValueError, TypeError, RecursionError):
             raise EvidenceError("Existing notification impact identity is invalid.") from None
     match = re.fullmatch(r"<!-- qpet-upstream-weekly(?:-issue:v1 week=|:)(\d{4}-W\d{2}) -->", lines[0])
@@ -1029,13 +1056,13 @@ def sync_issue(api, value, report_commit, *, previous=None, notification_state=N
     marker = issue_marker(value["week"])
     fingerprint = _content_marker(value)
     impact = notification_impact(value)
-    impact_marker = "<!-- qpet-upstream-impact:v3 " + json.dumps(impact, sort_keys=True, separators=(",", ":")) + " -->"
+    impact_marker = "<!-- qpet-upstream-impact:v4 " + json.dumps(impact, sort_keys=True, separators=(",", ":")) + " -->"
     observation_marker = "<!-- qpet-upstream-observation:v1 commit=" + report_commit + " -->"
     existing = _find_issue(api, marker, include_previous=True)
     if existing is not None:
         lines = existing["body"].splitlines()
         prior_impact = _notice_impact(api, existing, value, previous)
-        recurring = previous is not None and _new_impacts(impact, notification_impact(previous))
+        recurring = previous is not None and _new_impacts(impact, _align_proven_interval(notification_impact(previous), value))
         already_notified = observation_marker in lines and fingerprint in lines
         if (already_notified or (not recurring and prior_impact is not None and not _new_impacts(impact, prior_impact)
                                 and _notice_after_recovery(api, existing, cleared, value))):

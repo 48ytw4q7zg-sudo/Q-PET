@@ -87,6 +87,10 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         // Older fine digests did not prove that display cleaning was lossless.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public int NoticeEvidenceVersion { get; init; }
+        // Separate from local collection: v1 projections require an explicit
+        // weekly producer version before discarding source identity.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int WeeklyEvidenceVersion { get; init; }
     }
     internal sealed record Snapshot(bool Available, bool Enabled, bool ModelReady, bool Running,
         DateTimeOffset? LastAttemptAt, DateTimeOffset? NextDueAt, DateTimeOffset? LastSuccessAt,
@@ -296,9 +300,11 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         var recorded = previous.NoticeImpacts is not null && report.NoticeImpacts is not null;
         var before = NoticeProjection(previous, recorded);
         var legacy = !recorded || previous.NoticeEvidenceVersion != 1 || report.NoticeEvidenceVersion != 1;
+        bool Unproven(string key) => legacy || key.StartsWith("weekly/", StringComparison.Ordinal) &&
+            (previous.WeeklyEvidenceVersion != 1 || report.WeeklyEvidenceVersion != 1);
         bool UnprovenSourceChanged(string key)
         {
-            if (!legacy || !(key.StartsWith("local/", StringComparison.Ordinal) || key.StartsWith("weekly/", StringComparison.Ordinal)))
+            if (!Unproven(key) || !(key.StartsWith("local/", StringComparison.Ordinal) || key.StartsWith("weekly/", StringComparison.Ordinal)))
                 return false;
             var head = NoticeHead(previous, key);
             return !IsSha(head) || head != NoticeHead(report, key) ||
@@ -309,7 +315,18 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 previous.OfficialWeekly?.ReportCommit != report.OfficialWeekly?.ReportCommit;
         }
         return NoticeProjection(report, recorded).Any(item =>
-            !before.TryGetValue(item.Key, out var digest) || digest != item.Value || UnprovenSourceChanged(item.Key));
+        {
+            if (!before.TryGetValue(item.Key, out var digest)) return true;
+            // A projection upgrade alone must not re-alert an acknowledged,
+            // identical immutable archive. A new archive remains unproven until
+            // the producer-aware projection has established its own baseline.
+            if (item.Key.StartsWith("weekly/", StringComparison.Ordinal) && Unproven(item.Key) &&
+                previous.OfficialWeekly is { } archived && IsSha(archived.ReportCommit) &&
+                archived.ReportCommit == report.OfficialWeekly?.ReportCommit &&
+                IsSha(NoticeHead(previous, item.Key)) && NoticeHead(previous, item.Key) == NoticeHead(report, item.Key))
+                return false;
+            return digest != item.Value || UnprovenSourceChanged(item.Key);
+        });
     }
 
     private static string NoticeHead(Report report, string key) => key.StartsWith("local/", StringComparison.Ordinal)
@@ -348,15 +365,18 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 projection["baseline"] = Fields(source?["baseline"], "commit", "version", "origin");
             var changes = source?["changes"] as JsonObject;
             var files = changes?["files"] as JsonArray;
-            var complete = source?["uncertainty"] is JsonArray { Count: 0 } &&
+            var complete = source?["patchEvidenceVersion"] is JsonValue proof &&
+                proof.TryGetValue<int>(out var proofVersion) && proofVersion == 1 &&
+                source?["uncertainty"] is JsonArray { Count: 0 } &&
                 changes?["truncated"] is JsonValue truncated && truncated.TryGetValue<bool>(out var isTruncated) && !isTruncated &&
                 Text(changes["status"]) is "ahead" or "identical" && files is { Count: <= 8 } &&
                 changes["relevantCount"] is JsonValue relevant && relevant.TryGetValue<int>(out var relevantCount) && relevantCount == files.Count &&
                 changes["returnedFiles"] is JsonValue returned && returned.TryGetValue<int>(out var returnedCount) && returnedCount >= relevantCount && returnedCount < 300 &&
                 files.All(file => file is JsonObject && SafeSourcePath(Text(file["path"])) &&
                     !string.IsNullOrWhiteSpace(Text(file["patch"])) && Text(file["patch"]).Length < 400);
-            // Missing coverage or bounded patch prefixes cannot establish equal
-            // unseen content, even when the producer omitted its truncation flag.
+            // A new consumer cannot recover characters discarded by an older
+            // producer. Only explicitly versioned, complete evidence may ignore
+            // changed heads; missing coverage and bounded prefixes stay distinct.
             if (!complete)
             {
                 projection["headCommit"] = source?["headCommit"]?.DeepClone();
@@ -1034,6 +1054,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         return rules with
         {
             OfficialWeekly = weekly,
+            WeeklyEvidenceVersion = 1,
             NoticeImpacts = (rules.NoticeImpacts ?? NoticeProjection(rules)).Concat(impacts ?? [])
                 .ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal),
             PotentialImpact = rules.PotentialImpact || weekly.PotentialImpact,
@@ -1117,7 +1138,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     }
     private static bool ValidReport(Report report)
     {
-        if (report.NoticeEvidenceVersion is not (0 or 1)) return false;
+        if (report.NoticeEvidenceVersion is not (0 or 1) || report.WeeklyEvidenceVersion is not (0 or 1)) return false;
         if (report.NoticeImpacts is { } impacts && (impacts.Count > 64 || impacts.Any(item =>
             !Regex.IsMatch(item.Key, "\\A(?:local/(?:llbot|ntqq|onebot11|astrbot|maibot|maiOneBot)|weekly/(?:llbot|ntqq|onebot11|astrbot|maibot|maiOneBot|llbot-docs|maibot-docs)|limitation/[a-f0-9]{64})\\z") ||
             !Regex.IsMatch(item.Value ?? "", "\\A[a-f0-9]{64}\\z")))) return false;
