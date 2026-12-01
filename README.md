@@ -6,6 +6,8 @@
 
 ## 第一次使用
 
+**已有 Q-PET？** 先读[保留旧设置的升级步骤](INSTALL-WINDOWS.md#已有安装先确认再升级)。不要把新源码解压到正在使用的目录上；[最近发布包](https://github.com/48ytw4q7zg-sudo/Q-PET/releases/latest)不一定包含主分支已经验证的功能。
+
 1. 在 **Windows x64** 上把整个仓库解压到短路径，例如 `D:\Q-PET`。不要直接在压缩包预览里运行脚本。
 2. 双击 **`Install-QPetSuite.cmd`**。安装器自动准备私有 .NET 10、Node 24、uv、Python 3.12/3.13、Yarn、pnpm、Bun、Git、FFmpeg/ffprobe，构建仓库内源码和前端，再安装桌宠。首次安装需要联网下载工具、依赖和已校验的 NTQQ 原生资源；下载 ZIP 使用者也无需另外安装 Git 才能加载插件。
 3. 进入桌宠设置的 **统一组件**，先勾选 **启用实时模型**。填写 OpenAI 兼容 API 根地址和 API Key，点击 **获取模型列表**，选完整模型 ID，再点 **测试所选模型**。测试不会自动开启实时模型。可用本机代理，也可直接用远端 HTTPS 服务；不必额外安装 CLIProxyAPI 或 CC Switch。

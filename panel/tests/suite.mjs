@@ -4,7 +4,7 @@ import { parseGroups, validateGroupOwnership, modelPatch, suitePatch, capability
   upstreamDescription, upstreamMainDescription, upstreamMainLink, safeUpstreamLink, cooperationReceiptDescription, upstreamStageDescription,
   upstreamReviewDescription, upstreamReportDescription, localUpdateDescription, reviewEvidenceLinks, canStartReview, reviewMethodLabel, updateConfirmation, officialWeeklyLink } from '../www/suite.mjs';
 import { socialSettingsPatch } from '../www/social.mjs';
-import { maintenanceBubble } from '../www/maintenance-notice.mjs';
+import { maintenanceBubble, claimMaintenanceBubble } from '../www/maintenance-notice.mjs';
 
 test('official weekly archives use only computed immutable project links', () => {
   const reportCommit = 'f'.repeat(40), week = '2026-W49';
@@ -67,7 +67,7 @@ test('rules reports remain usable without an API key and offline checks do not c
 
 test('desktop notifications require a new completed impact report and wait for chat/media bubbles', () => {
   const report = { id: 'a'.repeat(32), potentialImpact: true, modelAssisted: false, summary: 'untrusted upstream text' };
-  const review = { report, unread: true, attemptStatus: 'completed' };
+  const review = { report, unread: true, noticePending: true, attemptStatus: 'completed' };
   assert.equal(maintenanceBubble(review, '', false)?.id, report.id);
   assert.doesNotMatch(maintenanceBubble(review, '', false).text, /untrusted/);
   assert.equal(maintenanceBubble(review, report.id, false), null);
@@ -76,6 +76,27 @@ test('desktop notifications require a new completed impact report and wait for c
   assert.equal(maintenanceBubble({ ...review, attemptStatus: 'deferred' }, '', false), null);
   assert.equal(maintenanceBubble({ ...review, report: { ...report, potentialImpact: false } }, '', false), null);
   assert.equal(maintenanceBubble({ ...review, unread: false }, '', false), null);
+  assert.equal(maintenanceBubble({ ...review, noticePending: false }, '', false), null);
+  assert.equal(maintenanceBubble({ ...review, noticePending: undefined }, '', false), null);
+});
+
+test('desktop bubbles require this request to win a durable claim without marking the report read', async () => {
+  const report = { id: 'a'.repeat(32), potentialImpact: true };
+  const review = { report, unread: true, noticePending: true, attemptStatus: 'completed' };
+  let claims = 0;
+  const claim = async id => {
+    assert.equal(id, report.id);
+    return { claimed: ++claims === 1, review: { ...review, noticePending: false } };
+  };
+  assert.equal(await claimMaintenanceBubble(review, '', true, claim), null);
+  assert.equal(await claimMaintenanceBubble({ ...review, noticePending: false }, '', false, claim), null);
+  assert.equal(claims, 0);
+  const first = await claimMaintenanceBubble(review, '', false, claim);
+  assert.equal(first?.id, report.id);
+  assert.equal(await claimMaintenanceBubble(review, '', false, claim), null);
+  assert.equal(await claimMaintenanceBubble(review, '', false, async () => ({ claimed: false, review: { ...review, noticePending: false } })), null);
+  assert.equal(await claimMaintenanceBubble(review, '', false, async () => ({ claimed: true, review: { ...review, report: { ...report, id: 'b'.repeat(32) } } })), null);
+  assert.equal(await claimMaintenanceBubble(review, '', false, async () => ({ claimed: true, review: { ...review, unread: false } })), null);
 });
 
 test('upstream reports distinguish notes, legacy records, unrecorded reports and bundled baselines', () => {

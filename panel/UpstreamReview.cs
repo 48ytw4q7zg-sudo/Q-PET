@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -27,6 +28,9 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private const int MessageFramingReserve = 1024;
     private const int StateByteLimit = 512 * 1024;
     private const string WeeklyEvidenceGap = "Q-PET 官方周报：本次未取得可核对的当前八来源周报，独立文档影响仍待确认。";
+    private const string ModelUnavailable = "模型 API 未启用或配置不可用；本次使用规则报告，未调用模型。";
+    private const string ModelBudget = "公开证据超过保守的输入 token 预算；本次使用规则报告，未调用模型。";
+    private const string ModelFailed = "模型摘要未完成（接口异常、超时、限流或格式不合规）；已降级为本次规则报告，不自动重复调用。";
     private static readonly string[] ChangeAreas = ["license", "protocol", "configuration", "cooperation", "build", "documentation"];
     private static readonly Regex StableTag = new("^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", RegexOptions.CultureInvariant);
     private static readonly (string Id, string Name, string Repository)[] Sources =
@@ -78,13 +82,17 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public UpstreamMaintenance.WeeklyReport? OfficialWeekly { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? OfficialWeeklyImpact { get; init; }
     }
     internal sealed record Snapshot(bool Available, bool Enabled, bool ModelReady, bool Running,
         DateTimeOffset? LastAttemptAt, DateTimeOffset? NextDueAt, DateTimeOffset? LastSuccessAt,
         string AttemptStatus, string Error, bool Unread, Report? Report)
     {
         public DateTimeOffset? SourceRetryAt { get; init; }
+        public bool NoticePending { get; init; }
     }
+    internal sealed record NoticeClaim(bool Claimed, Snapshot Review);
     private sealed class State
     {
         public State() { }
@@ -96,6 +104,8 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         public string AttemptStatus { get; set; } = "never";
         public string Error { get; set; } = "";
         public string ReadReportId { get; set; } = "";
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? NotifiedReportId { get; set; }
         public Report? Report { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public DateTimeOffset? SourceRetryAt { get; set; }
@@ -104,14 +114,17 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         // model assistance merely to satisfy an older reader's validation.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public RulesResult? Rules { get; set; }
+        [JsonExtensionData]
+        public Dictionary<string, JsonElement>? Extensions { get; set; }
     }
     private sealed record RulesResult(int SchemaVersion, DateTimeOffset AttemptedAt, string Status, Report? Report, string ReadReportId);
     private sealed record Attempt(DateTimeOffset? LastAttemptAt, DateTimeOffset? NextDueAt, string Status, string Error);
     private sealed record Collected(Evidence[] Evidence, string[] Limitations)
     {
         public UpstreamMaintenance.WeeklyReport? OfficialWeekly { get; init; }
+        public string? OfficialWeeklyImpact { get; init; }
     }
-    private sealed record WeeklyCollection(UpstreamMaintenance.WeeklyReport? Report, string? Limitation);
+    private sealed record WeeklyCollection(UpstreamMaintenance.WeeklyReport? Report, string? Limitation, string? Impact = null);
     private sealed class ReviewFailure(string message) : IOException(message);
     private sealed class EvidenceMissing : IOException { }
 
@@ -139,6 +152,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 state.AttemptStatus is not ("never" or "checking" or "completed" or "failed" or "interrupted") ||
                 !ValidText(state.Error, 500, empty: true) || !ValidText(state.ReadReportId, 32, empty: true) ||
                 state.ReadReportId.Length > 0 && !Regex.IsMatch(state.ReadReportId, "^[a-f0-9]{32}$") ||
+                state.NotifiedReportId is not null && !Regex.IsMatch(state.NotifiedReportId, "\\A[a-f0-9]{32}\\z") ||
                 state.AttemptStatus == "completed" && state.Report is null ||
                 state.Report is { } report && !ValidReport(report) ||
                 state.Rules is { } rules && !ValidRules(rules, state.LastAttemptAt)) throw new InvalidDataException();
@@ -196,6 +210,62 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         (rules.Report is null || !rules.Report.ModelAssisted && ValidReport(rules.Report));
 
     private static Report? VisibleReport(State state) => state.Rules?.Report ?? state.Report;
+    private static string VisibleReadId(State state) => state.Rules?.Report is not null ? state.Rules.ReadReportId : state.ReadReportId;
+
+    private static string VisibleStatus(State state, bool isRunning)
+    {
+        var status = !isRunning && state.AttemptStatus == "checking" ? "interrupted" : state.AttemptStatus;
+        if (state.AttemptStatus == "failed" && state.Error.Length == 0 &&
+            state.Rules is { } rules && rules.AttemptedAt == state.LastAttemptAt) status = rules.Status;
+        return !isRunning && state.SourceRetryAt is not null ? "deferred" : status;
+    }
+
+    // Compare only adjacent reports. Keep fresh report IDs/timestamps and the
+    // unread badge, while carrying forward acknowledgements and delivery claims
+    // for the same observed impact. Model prose is not compatibility evidence.
+    internal static string ImpactFingerprint(Report report)
+    {
+        var weekly = report.OfficialWeekly;
+        var identity = new
+        {
+            rules = 1, report.PotentialImpact, report.Risk,
+            components = report.Components.OrderBy(item => item.Component, StringComparer.Ordinal).Select(item => new
+            {
+                item.Component, item.Name, item.Impact, item.Risk,
+                validation = item.Validation.Order(StringComparer.Ordinal).ToArray(),
+                evidenceIds = item.EvidenceIds.Order(StringComparer.Ordinal).ToArray(),
+            }).ToArray(),
+            evidence = report.Evidence.OrderBy(item => item.Id, StringComparer.Ordinal).ToArray(),
+            limitations = report.Limitations.Where(item => item is not (ModelUnavailable or ModelBudget or ModelFailed))
+                .Order(StringComparer.Ordinal).ToArray(),
+            report.OfficialWeeklyImpact,
+            officialWeekly = weekly is null ? null : new
+            {
+                weekly.SchemaVersion, weekly.RulesVersion, weekly.PotentialImpact, weekly.Risk, weekly.Complete,
+                sources = weekly.Sources.OrderBy(item => item.Id, StringComparer.Ordinal).ToArray(),
+            },
+        };
+        return Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity, Json)));
+    }
+
+    private static string WeeklyImpact(JsonNode value)
+    {
+        static JsonNode? Canonical(JsonNode? node) => node switch
+        {
+            JsonObject fields => new JsonObject(fields.OrderBy(item => item.Key, StringComparer.Ordinal)
+                .Select(item => new KeyValuePair<string, JsonNode?>(item.Key, Canonical(item.Value)))),
+            JsonArray items => new JsonArray(items.Select(Canonical).ToArray()),
+            _ => node?.DeepClone(),
+        };
+        var evidence = (JsonObject)Canonical(value)!;
+        foreach (var field in new[] { "week", "generatedAt", "baseCommit" }) evidence.Remove(field);
+        if (evidence["sources"] is JsonArray sources)
+            evidence["sources"] = new JsonArray(sources.OrderBy(item => Text(item?["id"]), StringComparer.Ordinal)
+                .Select(item => item?.DeepClone()).ToArray());
+        // Keep the complete bounded source/release/diff/validation evidence,
+        // which the display-only WeeklyReport projection intentionally omits.
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(evidence.ToJsonString())));
+    }
 
     private void Save()
     {
@@ -266,23 +336,20 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             if (!running || current is null) current = Load();
             var available = Installation()?.Available == true;
             var ready = available && ModelReady();
-            var status = !running && current.AttemptStatus == "checking" ? "interrupted" : current.AttemptStatus;
-            if (current.AttemptStatus == "failed" && current.Error.Length == 0 &&
-                current.Rules is { } rules && rules.AttemptedAt == current.LastAttemptAt) status = rules.Status;
-            if (!running && current.SourceRetryAt is not null) status = "deferred";
+            var status = VisibleStatus(current, running);
             var error = transientError.Length > 0 ? transientError : current.Error;
             if (status == "interrupted" && error.Length == 0) error = "上次评估在完成前退出；保留原定下次检查时间，不自动重复调用。";
             var report = VisibleReport(current);
             var lastSuccess = current.Rules?.Report?.GeneratedAt ?? current.LastSuccessAt;
-            var readId = current.Rules?.Report is not null ? current.Rules.ReadReportId : current.ReadReportId;
+            var unread = report is { PotentialImpact: true } && report.Id != VisibleReadId(current);
             return new(available, current.Enabled, ready, running, current.LastAttemptAt, current.NextDueAt,
                 lastSuccess, status, error,
-                report is { PotentialImpact: true } && report.Id != readId, report)
-                { SourceRetryAt = current.SourceRetryAt };
+                unread, report)
+                { SourceRetryAt = current.SourceRetryAt, NoticePending = unread && status == "completed" && report!.Id != current.NotifiedReportId };
         }
     }
 
-    private Snapshot ChangeState(Func<State, bool> change)
+    private Snapshot ChangeState(Func<State, bool> change, Action? persisted = null)
     {
         lock (gate)
         {
@@ -302,11 +369,16 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                     if (unreadable) return Get();
                 }
                 transientError = "";
-                if (change(current) || migrationPending) Save();
+                var changed = change(current);
+                if (changed || migrationPending) Save();
+                if (changed) persisted?.Invoke();
                 return Get();
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
+                // A failed save must not leave an in-memory delivery claim
+                // that a still-running review could inherit into its result.
+                current = Load();
                 transientError = "评估记录正被使用或无法保存；未修改设置或已读状态，请稍后重试。";
                 return Get();
             }
@@ -329,6 +401,19 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         else state.ReadReportId = report.Id;
         return true;
     });
+
+    internal NoticeClaim ClaimNotice(string reportId)
+    {
+        var claimed = false;
+        var review = ChangeState(state =>
+        {
+            if (VisibleStatus(state, running) != "completed" || VisibleReport(state) is not { PotentialImpact: true } report ||
+                report.Id != reportId || VisibleReadId(state) == report.Id || state.NotifiedReportId == report.Id) return false;
+            state.NotifiedReportId = report.Id;
+            return true;
+        }, () => claimed = true);
+        return new(claimed, review);
+    }
 
     internal Snapshot Tick(CancellationToken lifetimeToken) => Start(false, lifetimeToken);
 
@@ -415,15 +500,16 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 collected = collected with
                 {
                     OfficialWeekly = null,
+                    OfficialWeeklyImpact = null,
                     Limitations = new[] { WeeklyEvidenceGap }.Concat(collected.Limitations).Distinct(StringComparer.Ordinal).Take(36).ToArray(),
                 };
-            var report = WithOfficialWeekly(RuleReport(local, collected, generatedAt), collected.OfficialWeekly);
-            if (!ModelReady()) report = WithLimitation(report, "模型 API 未启用或配置不可用；本次使用规则报告，未调用模型。");
+            var report = WithOfficialWeekly(RuleReport(local, collected, generatedAt), collected.OfficialWeekly, collected.OfficialWeeklyImpact);
+            if (!ModelReady()) report = WithLimitation(report, ModelUnavailable);
             else
             {
                 var prompt = BuildPrompt(local, collected);
                 if (Encoding.UTF8.GetByteCount(prompt.System) + Encoding.UTF8.GetByteCount(prompt.User) + MessageFramingReserve > InputTokenBudget)
-                    report = WithLimitation(report, "公开证据超过保守的输入 token 预算；本次使用规则报告，未调用模型。");
+                    report = WithLimitation(report, ModelBudget);
                 else
                 {
                     try
@@ -438,23 +524,28 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                         // No raw provider error or model prose survives rejection.
                         // This report is fresh evidence, not the previous model's
                         // result relabelled as a successful current API request.
-                        report = WithLimitation(report, "模型摘要未完成（接口异常、超时、限流或格式不合规）；已降级为本次规则报告，不自动重复调用。");
+                        report = WithLimitation(report, ModelFailed);
                     }
                 }
             }
             ct.ThrowIfCancellationRequested();
             lock (gate)
             {
+                var prior = VisibleReport(current!);
+                var sameImpact = prior is not null && ImpactFingerprint(prior) == ImpactFingerprint(report);
+                var readId = sameImpact && VisibleReadId(current!) == prior!.Id ? report.Id : "";
+                current!.NotifiedReportId = sameImpact && current.NotifiedReportId == prior!.Id ? report.Id : null;
                 if (report.ModelAssisted)
                 {
                     current!.Report = report;
+                    current.ReadReportId = readId;
                     current.LastSuccessAt = report.GeneratedAt;
                     current.Rules = null;
                     current.AttemptStatus = "completed";
                 }
                 else
                 {
-                    current!.Rules = new(1, current.LastAttemptAt!.Value, "completed", report, "");
+                    current!.Rules = new(1, current.LastAttemptAt!.Value, "completed", report, readId);
                     current.AttemptStatus = "failed"; // A readable, non-retrying state in older panels.
                 }
                 current.Error = "";
@@ -539,7 +630,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         if (evidence.Length == 0) throw new ReviewFailure("未取得可核对的官方上游证据；未调用模型，请稍后手动重试。");
         var limitations = results.SelectMany(item => item.Limitations);
         if (weekly.Limitation is not null) limitations = new[] { weekly.Limitation }.Concat(limitations);
-        return new(evidence, limitations.Take(36).ToArray()) { OfficialWeekly = weekly.Report };
+        return new(evidence, limitations.Take(36).ToArray()) { OfficialWeekly = weekly.Report, OfficialWeeklyImpact = weekly.Impact };
     }
 
     private async Task<WeeklyCollection> CollectWeeklyAsync(CancellationToken ct)
@@ -564,7 +655,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             if (status["schemaVersion"] is not JsonValue schema || !schema.TryGetValue<int>(out var version) || version != 1)
                 throw new InvalidDataException();
             var report = UpstreamMaintenance.ParseWeekly(status["weekly"], commit, Now) ?? throw new InvalidDataException();
-            return new(report, null);
+            return new(report, null, WeeklyImpact(status["weekly"]!));
         }
         catch (EvidenceMissing) when (!referenceFound)
         {
@@ -811,12 +902,13 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private static Report WithLimitation(Report report, string limitation) => report with
     { Limitations = new[] { limitation }.Concat(report.Limitations).Distinct(StringComparer.Ordinal).Take(36).ToArray() };
 
-    private static Report WithOfficialWeekly(Report rules, UpstreamMaintenance.WeeklyReport? weekly)
+    private static Report WithOfficialWeekly(Report rules, UpstreamMaintenance.WeeklyReport? weekly, string? impact)
     {
         if (weekly is null) return rules;
         var rows = rules.Components.Select(row =>
         {
-            var affected = weekly.Sources.Where(source => source.Component == row.Component && source.PotentialImpact).ToArray();
+            var affected = weekly.Sources.Where(source => source.Component == row.Component && source.PotentialImpact)
+                .OrderBy(source => source.Id, StringComparer.Ordinal).ToArray();
             if (affected.Length == 0) return row;
             var names = string.Join("、", affected.Select(source => source.Name));
             return row with
@@ -829,6 +921,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         return rules with
         {
             OfficialWeekly = weekly,
+            OfficialWeeklyImpact = impact,
             PotentialImpact = rules.PotentialImpact || weekly.PotentialImpact,
             Risk = UpstreamMaintenance.CombineRisk(rules.Risk, weekly.Risk),
             Summary = Clean($"Q-PET 官方八来源周报 {weekly.Week}：" +
@@ -910,6 +1003,8 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     }
     private static bool ValidReport(Report report)
     {
+        if (report.OfficialWeeklyImpact is not null && (report.OfficialWeekly is null ||
+            !Regex.IsMatch(report.OfficialWeeklyImpact, "\\A[a-f0-9]{64}\\z"))) return false;
         if (report.OfficialWeekly is { } weekly && (!UpstreamMaintenance.ValidWeekly(weekly) ||
             weekly.GeneratedAt > report.GeneratedAt.AddMinutes(5) || weekly.Week != UpstreamMaintenance.WeekOf(report.GeneratedAt) ||
             weekly.PotentialImpact && !report.PotentialImpact || UpstreamMaintenance.CombineRisk(report.Risk, weekly.Risk) != report.Risk))
