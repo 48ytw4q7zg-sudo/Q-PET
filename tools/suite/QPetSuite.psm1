@@ -2,6 +2,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:SuiteSource = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $script:Utf8 = [Text.UTF8Encoding]::new($false)
+. (Join-Path $PSScriptRoot 'QPetPythonIdentity.ps1')
 
 function Get-QPetSuiteProperty {
     param($Object, [string]$Name, $Default = $null)
@@ -514,6 +515,9 @@ function Set-QPetSuiteEnvironment {
     # rather than inheriting cp1252/cp936 from the user's Windows language.
     $env:PYTHONUTF8 = '1'
     $env:PYTHONIOENCODING = 'utf-8'
+    # Keep the sealed managed interpreter tree unchanged by ordinary imports.
+    # User plugin sources and writable component environments remain separate.
+    $env:PYTHONDONTWRITEBYTECODE = '1'
     $env:Q_PET_SUITE_CONFIG = Join-Path $Root 'config/suite.json'
     $env:UV_TOOL_DIR = Join-Path $Root 'runtime\uv-tools'
     $env:UV_TOOL_BIN_DIR = Join-Path $Root 'runtime\bin'
@@ -739,7 +743,7 @@ function Test-QPetSuitePythonComponentRuntime {
     # Keep double quotes out of the native -c argument: Windows PowerShell 5.1
     # otherwise strips them while constructing the process command line.
     $probe = "import json,sys; print(json.dumps({'version':'.'.join(map(str,sys.version_info[:3])),'prefix':sys.prefix,'base':sys._base_executable}))"
-    $actual = (Invoke-QPetSuiteNative $python @('-I', '-c', $probe) | Out-String).Trim() | ConvertFrom-Json
+    $actual = (Invoke-QPetSuiteNative $python @('-I', '-B', '-c', $probe) | Out-String).Trim() | ConvertFrom-Json
     if ((Get-QPetSuiteProperty $actual 'version') -cne $Version) { return $false }
     $prefix = Get-QPetSuiteProperty $actual 'prefix' ''
     $base = Get-QPetSuiteProperty $actual 'base' ''
@@ -765,13 +769,20 @@ function Install-QPetSuitePython {
     # uv's fixed release embeds the exact official Python URLs and SHA-256s
     # documented in the lock. Ignore caller metadata/mirror overrides for this
     # bootstrap, without changing persistent environment or configuration files.
-    $overrides = @('UV_PYTHON_DOWNLOADS_JSON_URL', 'UV_PYTHON_INSTALL_MIRROR')
+    $overrides = @('UV_PYTHON_DOWNLOADS_JSON_URL', 'UV_PYTHON_INSTALL_MIRROR',
+        'UV_COMPILE_BYTECODE', 'UV_CONFIG_FILE', 'UV_PYTHON_INSTALL_DIR')
     $saved = @{}
     foreach ($name in $overrides) {
-        $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-        [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        $saved[$name] = @{ present = (Test-Path -LiteralPath ('Env:' + $name)); value = [Environment]::GetEnvironmentVariable($name, 'Process') }
+        [Environment]::SetEnvironmentVariable($name, [NullString]::Value, 'Process')
     }
     try {
+        [Environment]::SetEnvironmentVariable('UV_PYTHON_INSTALL_DIR', (Join-Path $Root 'runtime/python'), 'Process')
+        # Verify existing bytes before uv or Python can reuse or replace them.
+        $identities = @{}
+        foreach ($version in @($toolchain.astrbotPython, $toolchain.maibotPython)) {
+            $identities[$version] = Initialize-QPetSuitePythonIdentity $Root $Uv $version $Manifest
+        }
         $arguments = @('python', 'install', '--no-config', '--no-bin', '--no-registry')
         if ($Reinstall) { $arguments += '--reinstall' }
         Invoke-QPetSuiteNative $Uv ($arguments + @($toolchain.astrbotPython, $toolchain.maibotPython)) | Out-Host
@@ -779,6 +790,13 @@ function Install-QPetSuitePython {
         $paths = [ordered]@{}
         foreach ($id in @('astrbot', 'maibot')) {
             $version = (Get-QPetSuiteProperty $Manifest.components $id).python
+            $layout = Get-QPetSuitePythonIdentityLayout $Root $version
+            $record = $identities[$version]
+            if (!$record) {
+                # Only an absent-at-entry target reaches this clean-install path.
+                $record = New-QPetSuitePythonIdentityRecord $layout.target $version $Manifest
+            }
+            [void](Assert-QPetSuitePythonIdentityRecord $layout.target $version $Manifest $record)
             $path = (Invoke-QPetSuiteNative $Uv @('python', 'find', '--no-config', '--system', $version) | Out-String).Trim()
             if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw ('The pinned Python ' + $version + ' runtime was not found.') }
             $path = [IO.Path]::GetFullPath($path)
@@ -787,13 +805,21 @@ function Install-QPetSuitePython {
             }
             $relative = $path.Substring([IO.Path]::GetFullPath($Root).TrimEnd('\', '/').Length + 1)
             [void](Assert-QPetSuiteGeneratedPath $Root $relative -SkipChildren)
-            $actual = (Invoke-QPetSuiteNative $path @('--version') | Out-String).Trim()
+            if ($path -ine (Join-Path $layout.target 'python.exe')) {
+                throw 'Python discovery did not select the completely verified pinned distribution.'
+            }
+            $actual = (Invoke-QPetSuiteNative $path @('-B', '--version') | Out-String).Trim()
             if ($actual -cne ('Python ' + $version)) { throw ('The managed Python version does not match the pinned ' + $version + '.') }
+            [void](Assert-QPetSuitePythonIdentityRecord $layout.target $version $Manifest $record)
+            Write-QPetSuiteJson $layout.receipt $record
             $paths[$id] = $path
         }
         return [pscustomobject]$paths
     } finally {
-        foreach ($name in $overrides) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+        foreach ($name in $overrides) {
+            if ($saved[$name].present) { Set-Item -LiteralPath ('Env:' + $name) -Value $saved[$name].value }
+            else { Remove-Item -LiteralPath ('Env:' + $name) -ErrorAction SilentlyContinue }
+        }
     }
 }
 

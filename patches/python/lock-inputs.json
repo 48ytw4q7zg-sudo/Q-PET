@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "uvVersion": "0.13.10",
+  "index": "https://pypi.org/simple",
+  "python": {
+    "astrbot": "3.12.16",
+    "maibot": "3.13.18",
+    "dashboard": "3.13.18"
+  },
+  "platforms": [
+    "windows",
+    "linux"
+  ],
+  "inputs": {
+    "patches/python/build-requirements.in": "2a514dc9d751bd940af7c9435a613251f0b4a250064ff83270ce6a8ebba3a145",
+    "patches/python/maibot-additions.in": "e3281c0fc2c5bfd83b3f90d48185e24b0b04d8e753f019134d4ce6897b19d453",
+    "vendor/astrbot/pyproject.toml": "b6924ec216a36a87a4f3793ff6ad11e5fb20f71b83d52f036c6c941f1b831a36",
+    "vendor/astrbot/scripts/hatch_build.py": "2ec700c0dc3edbefc9229e558cf8cfee777750a73ccf27e5e38ed91531462d7c",
+    "vendor/maibot-onebot/_manifest.json": "26e8bc5972e5420c5812996969c0bbd9fa69777d75da11f20c5642edd42dafaa",
+    "vendor/maibot/dashboard/package.json": "04043365bf8504ef810b89e525c8dda8af45a6c3ec3c9d466bd0930db903e191",
+    "vendor/maibot/pyproject.toml": "e0abbcb6effcd531d7f8d719c5717d77be57738610d6ab8b4e6f4c688bcfb509"
+  },
+  "locks": {
+    "patches/python/astrbot-linux.lock.txt": "e084358d74f4d02be395733edbb9f09a56196fc832ad47882044a5afcf544fa7",
+    "patches/python/astrbot-windows.lock.txt": "4f97f096be56e5858522df5dd62e3c0a1c67a74710b7891026640cee27a0b6f7",
+    "patches/python/build-constraints.lock.txt": "1c7e9258504789b842b41470557f380e4541eca1f52b7d9bc13ab5c22994d88e",
+    "patches/python/maibot-linux.lock.txt": "fb0e6e464734629650cd2ef3640b29e511c7b661e7c44f17c9873c04d85a9137",
+    "patches/python/maibot-windows.lock.txt": "08f2fd060f30b3d99500fbaba37b944cf4ebf279974b6be1fba103b19b68a1f7"
+  }
+}

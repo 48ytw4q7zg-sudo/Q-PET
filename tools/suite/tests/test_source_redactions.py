@@ -12,6 +12,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from llbot_dependency_fixture import dependency_fixture
+from python_dependency_fixture import copy_python_dependencies
 sys.path.insert(0, str(REPO / "tools"))
 SPEC = importlib.util.spec_from_file_location("qpet_redaction_source_build", REPO / "tools/suite/source_build.py")
 source_build = importlib.util.module_from_spec(SPEC)
@@ -37,11 +38,12 @@ class SourceRedactionTests(unittest.TestCase):
         record.parent.mkdir(parents=True)
         record.write_bytes((REPO / redactions.RECORD).read_bytes())
         dependency_fixture(root)
+        copy_python_dependencies(root)
         return target
 
     def build_inputs(self, root):
         lock = root / "deploy/components.lock.json"
-        lock.parent.mkdir(parents=True)
+        lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text(json.dumps({"bootstrap": {}, "components": {
             component: {"version": "1.0.0", "sourceCommit": "1" * 40}
             for component in source_build.SOURCES}}))
@@ -51,6 +53,7 @@ class SourceRedactionTests(unittest.TestCase):
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("source build fixture\n")
+        copy_python_dependencies(root)
 
     def test_source_plan_refuses_a_reintroduced_default_without_mutating_source(self):
         with tempfile.TemporaryDirectory() as temporary:

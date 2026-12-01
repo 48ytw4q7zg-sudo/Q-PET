@@ -117,7 +117,7 @@ async def check():
     print(json.dumps({'nativeAstrBotMedia': True, 'durationMs': duration}))
 asyncio.run(check())
 """
-        output = run([str(astrbot_python), "-I", "-X", "utf8", "-c", native], env=env, cwd=work)
+        output = run([str(astrbot_python), "-I", "-B", "-X", "utf8", "-c", native], env=env, cwd=work)
         native_result = json.loads(output.splitlines()[-1])
         return {
             "ok": True,

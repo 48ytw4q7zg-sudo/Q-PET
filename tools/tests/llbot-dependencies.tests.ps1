@@ -90,6 +90,10 @@ try {
         Node = $node; Npm = $npm; Yarn = $yarn; Proof = $proof; Staged = $staged
         Steps = [Collections.Generic.List[object]]::new(); Failure = ''; Mutation = ''; VersionMismatch = ''
         CachePlan = $null; SourceHelper = $sourceHelper
+        # This suite isolates LLBot behavior; Python contracts have their own
+        # real-file and production-function tests in python-*.tests.ps1.
+        PythonProof = [pscustomobject]@{ fingerprint = ('b' * 64); inputs = @{ fixture = 'input' }; locks = @{ fixture = 'lock' } }
+        PythonIdentity = [pscustomobject]@{ runtimes = @{ fixture = 'identity' } }
     }
     & $module {
         param($State, $RealNative)
@@ -147,6 +151,12 @@ try {
             param([string]$Root, [string]$Name, $Spec, [string]$Python)
             if ($Name -cne 'yarn') { throw 'A cache hit attempted to install unrelated build tools.' }
             return $script:DependencyProbe.Yarn
+        }
+        function script:Get-QPetSuitePythonDependencyProof {
+            return $script:DependencyProbe.PythonProof
+        }
+        function script:Get-QPetSuitePythonIdentityProof {
+            return $script:DependencyProbe.PythonIdentity
         }
     } $state $native
 
@@ -231,11 +241,11 @@ try {
 
     Reset-StagedSources
     $record = Join-Path $fixture 'build.json'
-    $newBuild = [pscustomobject]@{ buildId = ('a' * 64); llbotDependencies = $proof }
-    Write-QPetSuiteFrozenBuildRecord $inputRepo $staged $python $proof $record $newBuild
+    $newBuild = [pscustomobject]@{ buildId = ('a' * 64); llbotDependencies = $proof; pythonDependencies = $state.PythonProof; pythonIdentity = $state.PythonIdentity }
+    Write-QPetSuiteFrozenBuildRecord $inputRepo $staged $python $proof $record $newBuild (Join-Path $fixture 'suite') (Get-QPetSuiteManifest)
     $recordHash = (Get-FileHash -LiteralPath $record -Algorithm SHA256).Hash
     [IO.File]::AppendAllText((Join-Path $staged 'llbot-onebot11/package-lock.json'), "`nchanged-after-build")
-    Assert-Throws { Write-QPetSuiteFrozenBuildRecord $inputRepo $staged $python $proof $record $newBuild } 'Command failed' 'A final plugin lock change must prevent a new successful build record.'
+    Assert-Throws { Write-QPetSuiteFrozenBuildRecord $inputRepo $staged $python $proof $record $newBuild (Join-Path $fixture 'suite') (Get-QPetSuiteManifest) } 'Command failed' 'A final plugin lock change must prevent a new successful build record.'
     Assert-That ((Get-FileHash -LiteralPath $record -Algorithm SHA256).Hash -ceq $recordHash) 'Rejected completion must leave the previous record unchanged.'
     $changedProof = $proof | ConvertTo-Json -Depth 30 | ConvertFrom-Json
     $changedProof.managers.npm = '11.19.2'
@@ -246,7 +256,7 @@ try {
     # strict file set is confined to artifacts; instance-owned files survive.
     Reset-StagedSources
     $manifest = Get-QPetSuiteManifest
-    $state.CachePlan = [pscustomobject]@{ buildId = ('a' * 64); sources = [pscustomobject]@{}; llbotDependencies = $proof }
+    $state.CachePlan = [pscustomobject]@{ buildId = ('a' * 64); sources = [pscustomobject]@{}; llbotDependencies = $proof; pythonDependencies = $state.PythonProof }
     $buildRoot = Join-Path $inputRepo ('.runtime/build/vendor-' + ('a' * 20))
     $artifacts = Join-Path $buildRoot 'artifacts'
     $checksums = Join-Path $buildRoot 'artifacts.sha256.json'
@@ -266,7 +276,8 @@ try {
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $private))
     [IO.File]::WriteAllText($private, 'retain-private-data')
     $paths = [pscustomobject]@{ node = $node; python = $python; uv = 'fixture-unused-uv' }
-    $cache = [pscustomobject]@{ buildId = $state.CachePlan.buildId; artifactDirectory = 'old-location'; llbotDependencies = $proof }
+    $cache = [pscustomobject]@{ buildId = $state.CachePlan.buildId; artifactDirectory = 'old-location'; llbotDependencies = $proof
+        pythonDependencies = $state.PythonProof; pythonIdentity = $state.PythonIdentity }
     Write-QPetSuiteJson $cacheRecord $cache
     $reused = Build-QPetSuiteSources (Join-Path $fixture 'suite') $inputRepo $paths $manifest
     Assert-That ($reused.artifactDirectory -ceq $artifacts -and $state.Steps.Count -eq 0) 'An intact proved cache must be validated and rebound without dependency installation.'

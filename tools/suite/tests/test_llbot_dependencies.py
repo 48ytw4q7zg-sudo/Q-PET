@@ -14,6 +14,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from llbot_dependency_fixture import dependency_fixture, digest, FE, MANAGERS, RECORD
+from python_dependency_fixture import copy_python_dependencies
 
 SPEC = importlib.util.spec_from_file_location("dependency_source_build", REPO / "tools/suite/source_build.py")
 source_build = importlib.util.module_from_spec(SPEC)
@@ -51,6 +52,7 @@ def build_fixture(repo: Path) -> dict:
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture validator input\n")
+    copy_python_dependencies(repo)
     return record
 
 
@@ -288,7 +290,7 @@ class SourceBuildDependencyContractTests(unittest.TestCase):
             build_fixture(repo)
             initial = source_build.plan(repo)
             self.assertEqual(initial["llbotDependencies"], dependency_helper().plan(repo))
-            for name in ("tools/suite/llbot_dependencies.py", RECORD):
+            for name in ("tools/suite/llbot_dependencies.py", "tools/suite/QPetSuite.psm1", RECORD):
                 path = repo / name
                 path.write_bytes(path.read_bytes() + b"\n")
                 changed = source_build.plan(repo)

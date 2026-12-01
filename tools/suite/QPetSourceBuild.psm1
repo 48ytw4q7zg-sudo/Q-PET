@@ -1,5 +1,6 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'QPetPythonBuild.ps1')
 
 function Get-QPetSuiteNpmCli {
     param([string]$Node)
@@ -70,9 +71,15 @@ function Assert-QPetSuiteLlbotStagedDependencies {
 }
 
 function Write-QPetSuiteFrozenBuildRecord {
-    param([string]$Repository, [string]$Source, [string]$Python, $Dependencies, [string]$Path, $Build)
+    param([string]$Repository, [string]$Source, [string]$Python, $Dependencies, [string]$Path, $Build, [string]$Root, $Manifest)
     Assert-QPetSuiteLlbotDependencyProof $Dependencies (Get-QPetSuiteProperty $Build 'llbotDependencies') -Bound
     Assert-QPetSuiteLlbotStagedDependencies $Repository $Source $Python $Dependencies
+    Assert-QPetSuitePythonDependencyProof $Build.pythonDependencies (Get-QPetSuitePythonDependencyProof $Repository $Python $Source) -Compare
+    # This is deliberately after the final external validator invocation.
+    $identity = Get-QPetSuitePythonIdentityProof $Root $Manifest
+    if (($identity | ConvertTo-Json -Depth 30 -Compress) -cne ($Build.pythonIdentity | ConvertTo-Json -Depth 30 -Compress)) {
+        throw 'The Python interpreter identity changed before the final success record.'
+    }
     Write-QPetSuiteJson $Path $Build
 }
 
@@ -255,6 +262,9 @@ function Build-QPetSuiteSources {
     $description = Invoke-QPetSuiteNative $python @($helper, 'plan', $Repository) | Out-String | ConvertFrom-Json
     $dependencies = Get-QPetSuiteProperty $description 'llbotDependencies'
     Assert-QPetSuiteLlbotDependencyProof $dependencies
+    $pythonDependencies = Get-QPetSuiteProperty $description 'pythonDependencies'
+    Assert-QPetSuitePythonDependencyProof $pythonDependencies
+    $pythonIdentity = Get-QPetSuitePythonIdentityProof $Root $Manifest
     $buildRoot = Join-Path $Repository ('.runtime/build/vendor-' + $description.buildId.Substring(0, 20))
     $resultFile = Join-Path $buildRoot 'build.json'
     $artifacts = Join-Path $buildRoot 'artifacts'
@@ -262,6 +272,11 @@ function Build-QPetSuiteSources {
     $previous = Read-QPetSuiteJson $resultFile
     if (!$Force -and $previous -and $previous.buildId -ceq $description.buildId) {
         Assert-QPetSuiteLlbotDependencyProof $dependencies (Get-QPetSuiteProperty $previous 'llbotDependencies') -Cached
+        Assert-QPetSuitePythonDependencyProof $pythonDependencies (Get-QPetSuiteProperty $previous 'pythonDependencies') -Compare
+        if (($pythonIdentity | ConvertTo-Json -Depth 30 -Compress) -cne
+            ((Get-QPetSuiteProperty $previous 'pythonIdentity') | ConvertTo-Json -Depth 30 -Compress)) {
+            throw 'The cached Python interpreter identity changed. Explicitly rebuild the source products.'
+        }
     }
     $yarn = Install-QPetSuiteBuildTool $Root 'yarn' $Manifest.bootstrap.yarn $python
     $managerVersions = Get-QPetSuiteLlbotManagerVersions $node $npm $yarn $dependencies
@@ -351,7 +366,7 @@ function Build-QPetSuiteSources {
         [IO.File]::WriteAllText($versionFile, ('v' + $Manifest.components.astrbot.version + "`n"), [Text.UTF8Encoding]::new($false))
         Copy-QPetSuiteBuildTree (Join-Path $astrDashboard 'dist') (Join-Path $astrSource 'astrbot/dashboard/dist')
         $wheels = Join-Path $artifacts 'wheels'
-        Invoke-QPetSuiteBuildStep $astrSource $uv @('build', '--python', $Manifest.components.astrbot.python, '--wheel', '--out-dir', $wheels, $astrSource)
+        Invoke-QPetSuiteFrozenWheelBuild $Root $Repository $source $astrSource $python $Manifest.components.astrbot.python $uv $Manifest.bootstrap.uv.version $wheels $pythonDependencies
         $astrWheel = Join-Path $wheels ('astrbot-' + $Manifest.components.astrbot.version + '-py3-none-any.whl')
         Invoke-QPetSuiteNative $python @($helper, 'wheel', $astrWheel, '--package', 'astrbot') | Out-Host
 
@@ -369,8 +384,8 @@ function Build-QPetSuiteSources {
         Invoke-QPetSuiteBuildStep $maiDashboard $bun @('run', 'build')
         $dashboardPackage = Join-Path $buildRoot 'maibot-dashboard-package'
         Invoke-QPetSuiteNative $python @($helper, 'dashboard', $maiSource, $dashboardPackage) | Out-Host
-        Invoke-QPetSuiteBuildStep $dashboardPackage $uv @('build', '--python', $Manifest.components.maibot.python, '--wheel', '--out-dir', $wheels, $dashboardPackage)
-        Invoke-QPetSuiteBuildStep $maiSource $uv @('build', '--python', $Manifest.components.maibot.python, '--wheel', '--out-dir', $wheels, $maiSource)
+        Invoke-QPetSuiteFrozenWheelBuild $Root $Repository $source $dashboardPackage $python $Manifest.components.maibot.python $uv $Manifest.bootstrap.uv.version $wheels $pythonDependencies
+        Invoke-QPetSuiteFrozenWheelBuild $Root $Repository $source $maiSource $python $Manifest.components.maibot.python $uv $Manifest.bootstrap.uv.version $wheels $pythonDependencies
         $maiWheel = Join-Path $wheels ('maibot-' + $Manifest.components.maibot.version + '-py3-none-any.whl')
         $dashboardVersion = (Read-QPetSuiteJson (Join-Path $maiDashboard 'package.json')).version
         $dashboardWheel = Join-Path $wheels ('maibot_dashboard-' + $dashboardVersion + '-py3-none-any.whl')
@@ -381,10 +396,16 @@ function Build-QPetSuiteSources {
         # of the frozen dependency inputs before a successful build is recorded.
         $managerVersions = Get-QPetSuiteLlbotManagerVersions $node $npm $yarn $dependencies
         Assert-QPetSuiteLlbotStagedDependencies $Repository $source $python $dependencies
+        Assert-QPetSuitePythonDependencyProof $pythonDependencies (Get-QPetSuitePythonDependencyProof $Repository $python $source) -Compare
+        $finalIdentity = Get-QPetSuitePythonIdentityProof $Root $Manifest
+        if (($pythonIdentity | ConvertTo-Json -Depth 30 -Compress) -cne ($finalIdentity | ConvertTo-Json -Depth 30 -Compress)) {
+            throw 'The Python interpreter files changed during the source build. No success record was written.'
+        }
         Invoke-QPetSuiteNative $python @($helper, 'manifest', $artifacts, $checksums) | Out-Host
         $build = [ordered]@{
             schemaVersion = 1; sourceMode = 'Vendor'; buildId = $description.buildId; sources = $description.sources
             llbotDependencies = $dependencies
+            pythonDependencies = $pythonDependencies; pythonIdentity = $pythonIdentity
             createdAt = [DateTime]::UtcNow.ToString('o'); artifactDirectory = $artifacts; checksums = $checksums
             artifacts = @{ llbot = $core; astrbotWheel = $astrWheel; maibotWheel = $maiWheel; maibotDashboardWheel = $dashboardWheel
                 maiOneBot = (Join-Path $artifacts 'maibot-onebot') }
@@ -392,7 +413,7 @@ function Build-QPetSuiteSources {
                 astrbotPython = $Manifest.components.astrbot.python; maibotPython = $Manifest.components.maibot.python
                 yarn = $managerVersions.yarn; pnpm = $Manifest.bootstrap.pnpm.version; bun = (& $bun --version | Out-String).Trim() }
         }
-        Write-QPetSuiteFrozenBuildRecord $Repository $source $python $dependencies $resultFile ([pscustomobject]$build)
+        Write-QPetSuiteFrozenBuildRecord $Repository $source $python $dependencies $resultFile ([pscustomobject]$build) $Root $Manifest
         return [pscustomobject]$build
     } finally {
         $env:PATH = $savedPath
