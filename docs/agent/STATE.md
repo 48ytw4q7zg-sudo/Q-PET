@@ -1,5 +1,31 @@
 # Q-PET maintenance state
 
+## 2026-12-01 continuation — rounds 1–2 of at most 6
+
+- Round 1 audited current GitHub, exact PR heads, settings, all branch ancestry,
+  existing Page and recurring task. It reproduced real consecutive-collection
+  notification drift and local report-ID repetition. Original R1–R4 remain
+  fixed; updater regressions passed 49/51 with two Windows-only cases, plus 32
+  whole-plan/backup/credential checks.
+- Remote heads advanced during the audit. Preserve `bf1062e` and its `928cef8`
+  durable recovery boundary, including failed-notification retries. Cancelled
+  earlier CI is not acceptance evidence for the new source.
+- Round 2 has three bounded goals: source-specific report notification impacts
+  with conservative incomplete-evidence handling; persistent desktop notice
+  claims and semantic read state; exact verified build toolchain versions.
+  Each fix has an isolated worktree and red/green regression evidence.
+- Notification fixes are integrated locally. The upstream suite passed 274
+  tests (272 passed, two Windows-only skips), retaining the concurrent recovery
+  tests and adding per-source recovery across failed notification jobs. Desktop
+  review checks passed 177 assertions and 29 frontend tests. Missing or clipped
+  patch tails retain conservative evidence identity; delivery claims do not
+  acknowledge the unread report. The local HTTP harness remains blocked before
+  assertions by this container's Unix named-pipe permissions and must run in CI.
+- Final integrated CI, ordinary merge, live rule-only weekly dispatch and main
+  protection are pending. Page/schedule already exist and remain enabled at
+  Monday 11:17 Asia/Singapore; do not create duplicates. Final branch deletion
+  still requires Q's confirmation of the archived exact-SHA plan.
+
 ## 2026-12-01 combined documentation and weekly-notice follow-up
 
 - Preserve both reviewed histories: PR #28 at `5a73495a70fb07f03e5c10e921fa60f58ee503a3` and concurrent PR #29, including its original `586fcf39231c56df89b99525fb0179c0f1a49e12` and reviewed recovery fix `928cef8b101037acb0d1c941f1a4a6a7c9c6277f`, on main `de6b914578fd31c49605c0952c9271c7c89acbe1`. Resolve only the actual documentation/state/ledger conflicts; keep the complete new installation and whole-suite update instructions.

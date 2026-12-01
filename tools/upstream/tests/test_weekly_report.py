@@ -267,6 +267,129 @@ class WeeklyRulesTests(unittest.TestCase):
         self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
         self.assertEqual(api.items[0]["state"], "closed")
 
+    def test_real_collector_baseline_convergence_does_not_repeat_unchanged_component_risks(self):
+        baseline = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        first = report(previous=baseline)
+        later = report(previous=first, at=NOW + dt.timedelta(days=7))
+        self.assertEqual(first["sources"][:6], later["sources"][:6])
+        self.assertEqual([row["headCommit"] for row in first["sources"]],
+                         [row["headCommit"] for row in later["sources"]])
+        self.assertTrue(first["sources"][6]["potentialImpact"])
+        self.assertFalse(later["sources"][6]["potentialImpact"])
+        api = IssueApi()
+        original = weekly.sync_issue(api, first, AFTER)
+        outcome = weekly.sync_issue(api, later, "c" * 40)
+        self.assertEqual(outcome["status"], "unchanged")
+        self.assertEqual(outcome["number"], original["number"])
+        self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
+
+    def test_metadata_only_head_progress_does_not_repeat_complete_unchanged_impact(self):
+        class NewHead(EvidenceClient):
+            def get(self, repository, suffix):
+                value = super().get(repository, suffix.replace("?ref=" + "c" * 40, "?ref=" + AFTER))
+                if unquote(urlsplit(suffix).path) == "/commits/release/docs":
+                    value["sha"] = "c" * 40
+                if suffix.startswith("/compare/"):
+                    value["ahead_by"] += 1
+                return value
+        baseline = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        first = report(previous=baseline)
+        later = report(NewHead(), previous=first, at=NOW + dt.timedelta(days=7))
+        self.assertTrue(first["complete"] and later["complete"])
+        self.assertNotEqual(first["sources"][0]["headCommit"], later["sources"][0]["headCommit"])
+        api = IssueApi()
+        weekly.sync_issue(api, first, AFTER)
+        self.assertEqual(weekly.sync_issue(api, later, "c" * 40)["status"], "unchanged")
+        self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
+
+    def test_incomplete_comparison_keeps_head_identity_and_real_patch_changes_notify(self):
+        original = report(EvidenceClient(truncated=True))
+        later = next_week(original)
+        for row in later["sources"]:
+            row["headCommit"] = "c" * 40
+            for document in row["documents"]:
+                document["commit"] = "c" * 40
+                document["url"] = document["url"].replace(AFTER, "c" * 40)
+            for link in row["links"]:
+                link["url"] = link["url"].replace(AFTER, "c" * 40)
+        api = IssueApi()
+        weekly.sync_issue(api, original, AFTER)
+        self.assertEqual(weekly.sync_issue(api, later, "c" * 40)["status"], "created")
+
+    def test_bounded_or_missing_code_patch_never_proves_head_only_progress_is_irrelevant(self):
+        class PartialPatch(EvidenceClient):
+            def __init__(self, patch_text):
+                super().__init__()
+                self.patch_text = patch_text
+            def get(self, repository, suffix):
+                value = super().get(repository, suffix)
+                if suffix.startswith("/compare/"):
+                    value["files"] = [{"filename": "src/index.ts", "status": "modified", "additions": 2,
+                                       "deletions": 1, "patch": self.patch_text}]
+                return value
+        baseline = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        for patch_text in ("", "+ " + "x" * 900):
+            with self.subTest(patch_length=len(patch_text)):
+                first = report(PartialPatch(patch_text), previous=baseline)
+                self.assertTrue(first["complete"])
+                self.assertFalse(first["sources"][0]["changes"]["truncated"])
+                later = next_week(first)
+                row = later["sources"][0]
+                row["headCommit"] = "c" * 40
+                for document in row["documents"]:
+                    document["commit"] = "c" * 40
+                    document["url"] = document["url"].replace(AFTER, "c" * 40)
+                for link in row["links"]:
+                    link["url"] = link["url"].replace(AFTER, "c" * 40)
+                api = IssueApi()
+                weekly.sync_issue(api, first, AFTER)
+                self.assertEqual(weekly.sync_issue(api, later, "c" * 40)["status"], "created")
+        baseline = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        original = report(previous=baseline)
+        later = next_week(original)
+        later["sources"][0]["changes"]["files"][0]["patch"] = "+ materially different license requirement"
+        api = IssueApi()
+        weekly.sync_issue(api, original, AFTER)
+        self.assertEqual(weekly.sync_issue(api, later, "c" * 40)["status"], "created")
+
+    def test_legacy_notice_archive_proves_impact_before_baseline_convergence_is_suppressed(self):
+        baseline = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        first = report(previous=baseline)
+        later = report(previous=first, at=NOW + dt.timedelta(days=7))
+        class ArchivedIssueApi(IssueApi):
+            def request(self, method, path, body=None, **kwargs):
+                if method == "GET" and path == "/contents/third_party/upstream-status.json?ref=" + AFTER:
+                    self.calls.append((method, path, None))
+                    data = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": first}
+                    return {"encoding": "base64", "content": base64.b64encode(json.dumps(data).encode()).decode()}
+                return super().request(method, path, body, **kwargs)
+        api = ArchivedIssueApi()
+        weekly.sync_issue(api, first, AFTER)
+        api.items[0]["body"] = "\n".join(line for line in api.items[0]["body"].splitlines()
+            if not line.startswith(("<!-- qpet-upstream-impact:", "<!-- qpet-upstream-observation:"))) + "\n"
+        original_body = api.items[0]["body"]
+        api.calls.clear()
+        for days in (7, 14):
+            self.assertEqual(weekly.sync_issue(api, next_week(later, days - 7), "c" * 40)["status"], "unchanged")
+        self.assertEqual(api.items[0]["body"], original_body)
+        self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+        first["sources"][0]["validation"].append("Changed archive content cannot prove the original notice.")
+        with self.assertRaisesRegex(weekly.EvidenceError, "original report"):
+            weekly.sync_issue(api, next_week(later), "d" * 40)
+
+    def test_invalid_impact_marker_fails_without_notification_writes(self):
+        value = report()
+        for marker in ('{"rulesVersion":true,"sources":{}}', '{"rulesVersion":2,"sources":{"outside":"bad"}}'):
+            api = IssueApi()
+            weekly.sync_issue(api, value, AFTER)
+            api.items[0]["body"] = "\n".join("<!-- qpet-upstream-impact:v2 " + marker + " -->"
+                if line.startswith("<!-- qpet-upstream-impact:v2 ") else line
+                for line in api.items[0]["body"].splitlines())
+            api.calls.clear()
+            with self.subTest(marker=marker), self.assertRaises(weekly.EvidenceError):
+                weekly.sync_issue(api, next_week(value), "c" * 40)
+            self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+
     def test_changed_risk_source_or_verification_advice_notifies_in_a_later_week(self):
         first = report()
         changed_risk = report(EvidenceClient(truncated=True), at=NOW + dt.timedelta(days=7))
@@ -465,10 +588,15 @@ class WeeklyNotificationRecoveryTests(unittest.TestCase):
             def __init__(self):
                 super().__init__()
                 self.reports = {}
+                self.parents = {}
+                self.tip = None
 
             def request(self, method, path, body=None, **kwargs):
+                if method == "GET" and path == "/git/ref/notes/qpet-upstream-status":
+                    return {"ref": "refs/notes/qpet-upstream-status", "object": {"type": "commit", "sha": self.tip}}
                 if method == "GET" and path.startswith("/git/commits/"):
-                    return {"sha": path.rsplit("/", 1)[-1]}
+                    commit = path.rsplit("/", 1)[-1]
+                    return {"sha": commit, "tree": {"sha": BEFORE}, "parents": self.parents[commit]}
                 if method == "GET" and path.startswith("/contents/third_party/upstream-status.json?ref="):
                     value = self.reports[path.rsplit("=", 1)[-1]]
                     return {"encoding": "base64", "content": base64.b64encode(json.dumps(value).encode()).decode()}
@@ -500,6 +628,8 @@ class WeeklyNotificationRecoveryTests(unittest.TestCase):
         # immutable copy exactly as the real notes report payload does.
         commit = hashlib.sha1(json.dumps(self.latest, sort_keys=True).encode()).hexdigest()
         self.api.reports[commit] = copy.deepcopy(self.latest)
+        self.api.parents[commit] = [{"sha": self.api.tip}] if self.api.tip is not None else []
+        self.api.tip = commit
         return commit
 
     def notify(self, commit):
@@ -536,6 +666,28 @@ class WeeklyNotificationRecoveryTests(unittest.TestCase):
         self.assertNotEqual(result["number"], original["number"])
         self.assertEqual(self.notify(retried)["status"], "unchanged")
         self.assertEqual(sum(method == "POST" for method, _, _ in self.api.calls), 2)
+
+    def test_one_source_recovery_survives_failed_notification_while_another_risk_remains(self):
+        actual_get = EvidenceClient.get
+        def persistent_second_source(client, repository, suffix):
+            if repository == "AstrBotDevs/AstrBot":
+                raise weekly.EvidenceError("An unchanged second source remains unavailable.")
+            return actual_get(client, repository, suffix)
+        with patch.object(EvidenceClient, "get", new=persistent_second_source):
+            first = self.notify(self.publish(NOW, outage=True))
+            partial = self.publish(NOW + dt.timedelta(days=7), outage=False)
+            self.assertTrue(self.latest["weekly"]["potentialImpact"])
+            self.assertEqual(self.notify(partial)["status"], "unchanged")
+            self.assertIsNone(self.latest["weeklyNotification"]["lastClearAt"])
+            self.publish(NOW + dt.timedelta(days=14), outage=True)  # publication succeeded; notification failed
+            retried = self.publish(NOW + dt.timedelta(days=14, hours=1), outage=True)
+            result = self.notify(retried)
+            self.assertEqual(result["status"], "created")
+            self.assertNotEqual(result["number"], first["number"])
+            self.assertEqual(self.notify(retried)["status"], "unchanged")
+            next_observation = self.publish(NOW + dt.timedelta(days=21), outage=True)
+            self.assertEqual(self.notify(next_observation)["status"], "unchanged")
+            self.assertEqual(sum(method == "POST" for method, _, _ in self.api.calls), 2)
 
     def test_same_week_recovery_updates_once_and_retains_closed_issue_state(self):
         original = self.notify(self.publish(NOW, outage=True))
@@ -592,23 +744,118 @@ class WeeklyNotificationRecoveryTests(unittest.TestCase):
                     self.notify(commit)
                 self.assertFalse(self.api.items)
 
+    def test_invalid_or_unbounded_source_continuity_cannot_suppress_notifications(self):
+        commit = self.publish(NOW, outage=True)
+        for state in ({"schemaVersion": True, "clearedAtBySource": {}},
+                      {"schemaVersion": 1, "clearedAtBySource": {"outside": NOW.isoformat()}},
+                      {"schemaVersion": 1, "clearedAtBySource": {"llbot": None}},
+                      {"schemaVersion": 1, "clearedAtBySource": {"llbot": "2026-11-30T00:00:00"}},
+                      {"schemaVersion": 1, "clearedAtBySource": {"llbot": (NOW + dt.timedelta(days=1)).isoformat()}}):
+            with self.subTest(state=state):
+                self.api.reports[commit]["weeklySourceNotification"] = state
+                with self.assertRaises(weekly.EvidenceError):
+                    self.notify(commit)
+                self.assertFalse(self.api.items)
+
 
 class WeeklyArchiveTests(cleanup_tests.GitFixture):
+    def notify_reports(self, values):
+        issues = IssueApi()
+        original_request = self.api.request
+        def request(method, path, body=None, **kwargs):
+            if path.startswith("/issues"):
+                return issues.request(method, path, body, **kwargs)
+            return original_request(method, path, body, **kwargs)
+        self.api.request = request
+        for value in values:
+            commit = workflow.publish_report(self.api, self.policy, {
+                "schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": value})
+            with patch.object(workflow, "policy_at", return_value={**self.policy, "enabled": True}), \
+                    patch.object(workflow, "GitHub", return_value=self.api):
+                workflow.notify_weekly(self.repo, commit)
+                workflow.notify_weekly(self.repo, commit)
+        return issues
+
+    def test_quiet_observation_then_recurrence_is_not_hidden_by_the_old_notice(self):
+        first = report()
+        quiet_baseline = report(EvidenceClient(changed=False))
+        quiet = report(EvidenceClient(changed=False), previous=quiet_baseline, at=NOW + dt.timedelta(days=7))
+        issues = self.notify_reports((first, quiet, next_week(first, 14)))
+        self.assertEqual(sum(method == "POST" for method, _, _ in issues.calls), 2)
+        self.assertEqual(len(issues.items), 2)
+
+    def test_same_week_quiet_then_recurrence_updates_once_and_retry_is_idempotent(self):
+        first = report()
+        quiet_baseline = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        quiet = report(EvidenceClient(changed=False), previous=quiet_baseline, at=NOW + dt.timedelta(days=1))
+        self.assertFalse(quiet["potentialImpact"])
+        issues = self.notify_reports((first, quiet, next_week(first, 2)))
+        self.assertEqual(sum(method == "POST" for method, _, _ in issues.calls), 1)
+        self.assertEqual(sum(method == "PATCH" for method, _, _ in issues.calls), 1)
+        self.assertEqual(len(issues.items), 1)
+
+    def test_notification_rejects_stale_or_unverified_previous_observations_before_issue_writes(self):
+        first = report()
+        before = workflow.publish_report(self.api, self.policy, {
+            "schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": first})
+        later = next_week(first)
+        current = workflow.publish_report(self.api, self.policy, {
+            "schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": later})
+        original_request = self.api.request
+        for mutation in ("stale", "parents", "parent-identity", "parent-content", "parent-unavailable", "parent-future", "drift"):
+            issues = IssueApi()
+            notes_reads = 0
+            def request(method, path, body=None, **kwargs):
+                nonlocal notes_reads
+                if path.startswith("/issues"):
+                    return issues.request(method, path, body, **kwargs)
+                if mutation == "parent-unavailable" and path == "/contents/" + workflow.STATUS_PATH + "?ref=" + before:
+                    raise workflow.WorkflowError("Previous observation unavailable.")
+                value = original_request(method, path, body, **kwargs)
+                if path == "/git/ref/notes/qpet-upstream-status":
+                    notes_reads += 1
+                    if mutation == "drift" and notes_reads > 1:
+                        value["object"]["sha"] = before
+                if mutation == "parents" and path == "/git/commits/" + current:
+                    value["parents"] *= 2
+                if mutation == "parent-identity" and path == "/git/commits/" + before:
+                    value["sha"] = "d" * 40
+                if path == "/contents/" + workflow.STATUS_PATH + "?ref=" + before:
+                    if mutation in {"parent-content", "parent-future"}:
+                        changed = copy.deepcopy(first) if mutation == "parent-content" else next_week(later)
+                        if mutation == "parent-content":
+                            changed["sources"][0]["repository"] = "outside/untrusted"
+                        value["content"] = base64.b64encode(json.dumps({"schemaVersion": 1,
+                            "lastAttempt": {"status": "ok"}, "weekly": changed}).encode()).decode()
+                return value
+            with self.subTest(mutation=mutation), \
+                    patch.object(self.api, "request", side_effect=request), \
+                    patch.object(workflow, "policy_at", return_value={**self.policy, "enabled": True}), \
+                    patch.object(workflow, "GitHub", return_value=self.api), \
+                    self.assertRaises((workflow.WorkflowError, weekly.EvidenceError)):
+                workflow.notify_weekly(self.repo, before if mutation == "stale" else current)
+            self.assertFalse(any(method in {"POST", "PATCH"} for method, _, _ in issues.calls))
+
     def test_recovery_boundary_survives_real_notes_publication_and_report_recollection(self):
         warm = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
         clear = report(EvidenceClient(changed=False), previous=warm)
         self.assertFalse(clear["potentialImpact"])
         state = weekly.advance_notification_state(clear, {"weekly": warm})
+        source_state = weekly.advance_source_notification_state(clear, {"weekly": warm})
         outer = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": clear,
-                 "weeklyNotification": state}
+                 "weeklyNotification": state, "weeklySourceNotification": source_state}
         first = workflow.publish_report(self.api, self.policy, outer)
         restored = workflow.report_at(self.api, self.policy)
         self.assertEqual(restored["weeklyNotification"], state)
+        self.assertEqual(restored["weeklySourceNotification"], source_state)
+        self.assertEqual(set(restored["weeklyNotification"]), {"schemaVersion", "lastClearAt"})
         current = report(previous=clear, at=NOW + dt.timedelta(days=7))
-        restored.update(weeklyNotification=weekly.advance_notification_state(current, restored), weekly=current)
+        restored.update(weeklyNotification=weekly.advance_notification_state(current, restored),
+                        weeklySourceNotification=weekly.advance_source_notification_state(current, restored), weekly=current)
         second = workflow.publish_report(self.api, self.policy, restored)
         reread = workflow.report_at(self.api, self.policy)
         self.assertEqual(reread["weeklyNotification"], state)
+        self.assertEqual(reread["weeklySourceNotification"], source_state)
         self.assertEqual(self.command("show", "-s", "--format=%P", second, root=self.remote), first)
         self.assertEqual(self.command("show", second + ":" + weekly.report_path(clear["week"]), root=self.remote),
                          weekly.render(clear).strip())
@@ -713,7 +960,7 @@ class WeeklyArchiveTests(cleanup_tests.GitFixture):
                 patch.object(workflow, 'GitHub', return_value=self.api), \
                 patch.object(weekly, 'sync_issue', return_value={'status': 'created', 'number': 7}) as notify:
             workflow.notify_weekly(self.repo, commit)
-        notify.assert_called_once_with(self.api, value, commit, notification_state=None)
+        notify.assert_called_once_with(self.api, value, commit, previous=None, notification_state=None, source_notification_state=None)
 
     advance_main_snapshot = cleanup_tests.ReportNotesTests.advance_main_snapshot
 

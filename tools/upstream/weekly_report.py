@@ -723,6 +723,102 @@ def _find_issue(api, marker, *, include_previous=False):
     raise EvidenceError("Weekly issue search exceeded its bounded pages; no duplicate was created.")
 
 
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _content_marker(value, week=None):
+    stable = {key: item for key, item in value.items() if key not in {"generatedAt", "baseCommit"}}
+    if week is not None:
+        stable["week"] = week
+    return "<!-- qpet-upstream-weekly-content:" + _digest(stable) + " -->"
+
+
+def notification_impact(value):
+    """Project observed impact, not weekly bookkeeping or presentation URLs.
+
+    A head-only advance with the same complete evidence is not a new finding.
+    Incomplete comparisons retain their head and coverage identity: unseen
+    changes must never be assumed irrelevant merely because eight excerpts match.
+    """
+    sources = {}
+    for row in value["sources"]:
+        if not row["potentialImpact"]:
+            continue
+        observed = {key: row[key] for key in ("id", "repository", "kind", "stable", "previews",
+                    "risk", "reasons", "impactScope", "uncertainty", "validation")}
+        if row["kind"] == "component":
+            observed["baseline"] = row["baseline"]
+        observed["changes"] = {key: row["changes"][key] for key in ("status", "files", "truncated")}
+        observed["documents"] = [{"path": item["path"], "excerpt": item["excerpt"]} for item in row["documents"]]
+        partial_patch = any(not item["patch"].strip() or len(item["patch"]) >= 400 for item in row["changes"]["files"])
+        if (row["uncertainty"] or row["changes"]["truncated"] or partial_patch
+                or row["changes"]["status"] in {"unknown", "unavailable", "behind", "diverged"}):
+            observed["headCommit"] = row["headCommit"]
+            observed["coverage"] = {key: row["changes"][key] for key in ("returnedFiles", "relevantCount")}
+        sources[row["id"]] = _digest(observed)
+    return {"rulesVersion": value.get("rulesVersion", 1), "sources": sources}
+
+
+def _new_impacts(current, previous):
+    # Removing a settled documentation observation must not repeat every
+    # unchanged component warning. Quiet observations are retained in notes so
+    # a later recurrence can still be detected independently of old notices.
+    return current["rulesVersion"] != previous["rulesVersion"] or any(
+        previous["sources"].get(source) != digest for source, digest in current["sources"].items())
+
+
+def _notice_impact(api, existing, value, previous):
+    lines = existing["body"].splitlines()
+    markers = [line for line in lines if line.startswith("<!-- qpet-upstream-impact:v2 ")]
+    if markers:
+        if len(markers) != 1 or len(markers[0]) > 4096 or not markers[0].endswith(" -->"):
+            raise EvidenceError("Existing notification impact identity is invalid.")
+        try:
+            impact = json.loads(markers[0][len("<!-- qpet-upstream-impact:v2 "):-4])
+            if (not isinstance(impact, dict) or set(impact) != {"rulesVersion", "sources"}
+                    or type(impact["rulesVersion"]) is not int or impact["rulesVersion"] not in {1, RULES_VERSION}
+                    or not isinstance(impact["sources"], dict) or not set(impact["sources"]) <= set(SOURCE_BY_ID)
+                    or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item) for item in impact["sources"].values())):
+                raise ValueError()
+            return impact
+        except (ValueError, TypeError, RecursionError):
+            raise EvidenceError("Existing notification impact identity is invalid.") from None
+    match = re.fullmatch(r"<!-- qpet-upstream-weekly(?:-issue:v1 week=|:)(\d{4}-W\d{2}) -->", lines[0])
+    week = match[1]
+    for candidate in (value, previous):
+        if candidate is not None and _content_marker(candidate, week) in lines:
+            return notification_impact(candidate)
+    # Production notices predate per-source impact markers. Read only their
+    # fixed-repository, immutable report and prove its old content digest before
+    # adopting it. Never infer prior state from prose or an arbitrary URL.
+    prefix = "[完整周报、原始链接与具体验证项](https://github.com/" + api.repository + "/blob/"
+    links = [re.fullmatch(re.escape(prefix) + r"([0-9a-f]{40})/" + re.escape(report_path(week)) + r"\)", line)
+             for line in lines if line.startswith(prefix)]
+    if not links:
+        return None
+    if len(links) != 1 or links[0] is None:
+        raise EvidenceError("Existing notification archive identity is invalid.")
+    remote = api.request("GET", "/contents/third_party/upstream-status.json?ref=" + links[0][1])
+    try:
+        if (not isinstance(remote, dict) or remote.get("encoding") != "base64"
+                or not isinstance(remote.get("content"), str) or len(remote["content"]) > 2 * 1024 * 1024):
+            raise ValueError()
+        payload = base64.b64decode(remote["content"])
+        if len(payload) > 1024 * 1024:
+            raise ValueError()
+        report = json.loads(payload)
+        if not isinstance(report, dict) or report.get("schemaVersion") != 1 or not isinstance(report.get("lastAttempt"), dict):
+            raise ValueError()
+        historical = report["weekly"]
+        validate(historical)
+        if historical["week"] != week or _content_marker(historical) not in lines:
+            raise ValueError()
+        return notification_impact(historical)
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise EvidenceError("Existing notification archive did not prove its original report.") from None
+
+
 def validate_notification_state(value, state):
     """Notification continuity is separate from the versioned risk evidence."""
     if state is None:
@@ -765,6 +861,47 @@ def advance_notification_state(value, previous_report):
     return state
 
 
+def validate_source_notification_state(value, state):
+    """A bounded sibling checkpoint keeps the historical v1 state readable."""
+    if state is None:
+        return {}
+    if (not isinstance(state, dict) or set(state) != {"schemaVersion", "clearedAtBySource"}
+            or type(state["schemaVersion"]) is not int or state["schemaVersion"] != 1
+            or not isinstance(state["clearedAtBySource"], dict)
+            or not set(state["clearedAtBySource"]) <= set(SOURCE_BY_ID)):
+        raise EvidenceError("Invalid source notification continuity state.")
+    result = {}
+    for source, stamp in state["clearedAtBySource"].items():
+        cleared = validate_notification_state(value, {"schemaVersion": 1, "lastClearAt": stamp})
+        if cleared is None:
+            raise EvidenceError("Invalid source notification recovery time.")
+        result[source] = cleared
+    return result
+
+
+def advance_source_notification_state(value, previous_report):
+    """Retain each source's recovery through failed or retried notification jobs."""
+    validate(value)
+    previous_report = previous_report or {}
+    cleared = validate_source_notification_state(value, previous_report.get("weeklySourceNotification"))
+    previous = previous_report.get("weekly")
+    if previous is not None:
+        try:
+            validate(previous)
+        except EvidenceError:
+            previous = None  # Preserve the collector's explicit invalid-baseline fallback.
+    for observation in (previous, value):
+        if observation is None:
+            continue
+        stamp = dt.datetime.fromisoformat(observation["generatedAt"])
+        if stamp > dt.datetime.fromisoformat(value["generatedAt"]):
+            raise EvidenceError("The preceding source observation is newer than this report.")
+        for row in observation["sources"]:
+            if not row["potentialImpact"]:
+                cleared[row["id"]] = max(cleared.get(row["id"], stamp), stamp)
+    return {"schemaVersion": 1, "clearedAtBySource": {source: stamp.isoformat() for source, stamp in cleared.items()}}
+
+
 def _notice_after_recovery(api, existing, cleared, current):
     if cleared is None:
         return True
@@ -798,39 +935,42 @@ def _notice_after_recovery(api, existing, cleared, current):
         raise EvidenceError("The previous issue's immutable report could not be verified.") from None
 
 
-def sync_issue(api, value, report_commit, *, notification_state=None):
+def sync_issue(api, value, report_commit, *, previous=None, notification_state=None, source_notification_state=None):
     validate(value)
     cleared = validate_notification_state(value, notification_state)
+    source_clears = validate_source_notification_state(value, source_notification_state)
+    # Only recoveries of currently affected sources can require a new notice.
+    # A quiet documentation source must not re-alert an unchanged component.
+    active_clears = [source_clears[row["id"]] for row in value["sources"]
+                     if row["potentialImpact"] and row["id"] in source_clears]
+    if cleared is not None:
+        active_clears.append(cleared)
+    cleared = max(active_clears, default=None)
+    if previous is not None:
+        validate(previous)
+        if dt.datetime.fromisoformat(previous["generatedAt"]) > dt.datetime.fromisoformat(value["generatedAt"]):
+            raise EvidenceError("The preceding weekly observation is newer than this report.")
     if not value["potentialImpact"]:
         return {"status": "not-needed"}
     checked_sha(report_commit)
     marker = issue_marker(value["week"])
-    stable = {key: item for key, item in value.items() if key not in {"generatedAt", "baseCommit"}}
-    digest = hashlib.sha256(json.dumps(stable, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-    fingerprint = "<!-- qpet-upstream-weekly-content:" + digest + " -->"
-    # Reports retain their own week and controller commit. Notifications depend
-    # on the observed impact, including source identities, rules and validation
-    # advice, rather than the passage of another week or a Q-PET-only commit.
-    impact = {key: item for key, item in stable.items() if key != "week"}
-    impact_digest = hashlib.sha256(json.dumps(impact, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-    impact_fingerprint = "<!-- qpet-upstream-impact:v1 sha256=" + impact_digest + " -->"
+    fingerprint = _content_marker(value)
+    impact = notification_impact(value)
+    impact_marker = "<!-- qpet-upstream-impact:v2 " + json.dumps(impact, sort_keys=True, separators=(",", ":")) + " -->"
+    observation_marker = "<!-- qpet-upstream-observation:v1 commit=" + report_commit + " -->"
     existing = _find_issue(api, marker, include_previous=True)
     if existing is not None:
         lines = existing["body"].splitlines()
-        prior = re.fullmatch(r"<!-- qpet-upstream-weekly(?:-issue:v1 week=|:)(\d{4}-W\d{2}) -->", lines[0])
-        # Existing published notices only carry the week-sensitive v1 digest.
-        # Recompute that digest with the authenticated notice's original week
-        # so rollout does not require editing old issues or repeating alerts.
-        prior_stable = {**stable, "week": prior[1]}
-        prior_digest = hashlib.sha256(json.dumps(prior_stable, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-        prior_fingerprint = "<!-- qpet-upstream-weekly-content:" + prior_digest + " -->"
-        if ((fingerprint in lines or impact_fingerprint in lines or prior_fingerprint in lines)
-                and _notice_after_recovery(api, existing, cleared, value)):
+        prior_impact = _notice_impact(api, existing, value, previous)
+        recurring = previous is not None and _new_impacts(impact, notification_impact(previous))
+        already_notified = observation_marker in lines and fingerprint in lines
+        if (already_notified or (not recurring and prior_impact is not None and not _new_impacts(impact, prior_impact)
+                                and _notice_after_recovery(api, existing, cleared, value))):
             return {"status": "unchanged", "number": existing["number"], "url": f"https://github.com/{api.repository}/issues/{existing['number']}"}
         if lines[0] not in {marker, "<!-- qpet-upstream-weekly:" + value["week"] + " -->"}:
             existing = None  # Different impact: preserve the older weekly issue.
     link = "https://github.com/" + api.repository + "/blob/" + report_commit + "/" + report_path(value["week"])
-    lines = [marker, fingerprint, impact_fingerprint, "## Q-PET 上游兼容性提醒 " + value["week"], "", "固定规则发现潜在影响或证据缺口。总体风险：**" + value["risk"] + "**。", "",
+    lines = [marker, fingerprint, impact_marker, observation_marker, "## Q-PET 上游兼容性提醒 " + value["week"], "", "固定规则发现潜在影响或证据缺口。总体风险：**" + value["risk"] + "**。", "",
              "[完整周报、原始链接与具体验证项](" + link + ")", "", "本报告未执行构建或兼容性测试；预览版不会进入稳定更新候选。", ""]
     for row in value["sources"]:
         if row["potentialImpact"]:
@@ -891,6 +1031,7 @@ def main():
         lock = json.loads((root / "deploy/components.lock.json").read_text("utf-8-sig"))
         weekly = collect(lock, PublicClient(token), base_commit=workflow.git(root, "rev-parse", "HEAD"), previous=previous)
         report["weeklyNotification"] = advance_notification_state(weekly, previous_report)
+        report["weeklySourceNotification"] = advance_source_notification_state(weekly, previous_report)
         report["weekly"] = weekly
         workflow.save_report(args.report, report)
         # This file is a deterministic build artifact, not a source-branch write.
