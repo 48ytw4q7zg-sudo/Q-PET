@@ -823,8 +823,14 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                     excerpt.Append(Clean(Text(file["patch"]), 260)).Append('\n');
                 }
                 if (relevant.Length == 0) excerpt.Append("本次返回文件中未发现匹配协作、协议、构建或文档范围的变更；这不证明完整兼容。\n");
+                // Even a short patch can lose source content during display
+                // sanitization. Keep its head identity as incomplete evidence.
                 var truncated = files.Count >= 300 || relevant.Length > 8 || excerpt.Length > 2400 ||
-                    relevant.Any(file => string.IsNullOrWhiteSpace(Text(file["patch"])) || Text(file["patch"]).Length > 260);
+                    relevant.Any(file =>
+                    {
+                        var patch = Text(file["patch"]);
+                        return string.IsNullOrWhiteSpace(patch) || patch != Clean(patch, 260);
+                    });
                 if (truncated)
                     limitations.Add(source.Name + "：变更证据仅含有界文件与补丁摘要，需要完整源码验证。");
                 if (Text(comparison["status"]) is "behind" or "diverged")

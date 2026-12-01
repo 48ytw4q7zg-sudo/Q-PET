@@ -31,6 +31,7 @@ internal static class UpstreamReviewChecks
         var ready = true;
         var available = true;
         var phase = "normal";
+        var observedPatch = "";
         var modelMode = "valid";
         var calls = new ConcurrentQueue<string>();
         var originalRequests = new ConcurrentQueue<(string Host, string Scheme, bool Credentials)>();
@@ -153,7 +154,8 @@ internal static class UpstreamReviewChecks
                 }).Concat(cooperationPaths.Select(filename => new
                 { filename, status = "modified", patch = "+ Cooperative trigger and dialogue contract changed." })).ToArray() : new[]
                 {
-                    new { filename = "docs/onebot-v11.md", status = "modified", patch = phase == "clipped-patch" ? "+ Forward WebSocket " + new string('x', 300) + tipSha : "+ Forward WebSocket compatibility and receipt shape changed." },
+                    new { filename = "docs/onebot-v11.md", status = "modified", patch = phase == "lossy-patch" ? observedPatch :
+                        phase == "clipped-patch" ? "+ Forward WebSocket " + new string('x', 300) + tipSha : "+ Forward WebSocket compatibility and receipt shape changed." },
                     new { filename = "src/plugin_gateway.py", status = "modified", patch = "+ Recheck authenticated session before file dispatch." },
                 },
             });
@@ -1018,6 +1020,44 @@ internal static class UpstreamReviewChecks
                 var changedTail = await clipped.CheckAsync(CancellationToken.None);
                 check(changedTail.Unread && changedTail.NoticePending,
                     "a changed upstream patch beyond the retained excerpt is not suppressed when the visible prefix is unchanged");
+            }
+            foreach (var (name, removed) in new[] { ("format", "\u200b"), ("control", "\u0007") })
+            {
+                // Literal escape text and permitted newlines/tabs remain intact.
+                // Real format/control characters inside a token are different
+                // source bytes even when the safe display removes them.
+                const string plainPatch = "+ return \"session\"; // literal \\u200b\n+\tuse(token);";
+                ready = false; phase = "lossy-patch"; observedPatch = plainPatch; tipSha = new string('a', 40);
+                weekly = UpstreamChecks.WeeklyFixture(clock);
+                using var lossy = Service("impact-lossy-" + name);
+                var initial = await lossy.CheckAsync(CancellationToken.None);
+                var originalProof = initial.Report!.Evidence.Single(item => item.Id == "llbot-changes");
+                check(originalProof.Changes is { Truncated: false } && originalProof.Excerpt.Contains(plainPatch),
+                    "literal escape text and permitted whitespace remain complete evidence: " + name);
+                var initialClaim = lossy.ClaimNotice(initial.Report.Id);
+                check(initialClaim.Claimed && initialClaim.Review.Unread && !initialClaim.Review.NoticePending,
+                    "the original impact is durably notified without marking it read: " + name);
+                lossy.MarkRead(initial.Report.Id);
+
+                clock = clock.AddDays(7); tipSha = new string('e', 40);
+                observedPatch = plainPatch.Replace("session", "sess" + removed + "ion");
+                weekly = UpstreamChecks.WeeklyFixture(clock);
+                var changed = await lossy.CheckAsync(CancellationToken.None);
+                var changedProof = changed.Report!.Evidence.Single(item => item.Id == "llbot-changes");
+                check(changedProof.Excerpt == originalProof.Excerpt && changed.Unread && changed.NoticePending,
+                    "a source token changed by a discarded character reopens its previously notified impact: " + name);
+                var changedClaim = lossy.ClaimNotice(changed.Report.Id);
+                check(changedProof.Changes is { Truncated: true } && changedClaim.Claimed && changedClaim.Review.Unread,
+                    "lossy display sanitization records incomplete evidence and a fresh durable notice: " + name);
+                lossy.MarkRead(changed.Report.Id);
+
+                clock = clock.AddDays(7); tipSha = new string('f', 40);
+                observedPatch = plainPatch.Replace("session", "s" + removed + "ession");
+                weekly = UpstreamChecks.WeeklyFixture(clock);
+                var changedAgain = await lossy.CheckAsync(CancellationToken.None);
+                check(changedAgain.Report!.Evidence.Single(item => item.Id == "llbot-changes").Excerpt == originalProof.Excerpt &&
+                    changedAgain.Unread && changedAgain.NoticePending && lossy.ClaimNotice(changedAgain.Report.Id).Claimed,
+                    "successive lossy source changes retain head identity when every displayed patch is equal: " + name);
             }
             tipSha = new string('a', 40);
             ready = false; phase = "many-docs"; weekly = UpstreamChecks.WeeklyFixture(clock);

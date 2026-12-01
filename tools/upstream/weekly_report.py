@@ -288,6 +288,14 @@ def _source(source, lock, previous, client, week):
                 deleted += counts[1]
                 matches = list(dict.fromkeys(categories(path) + categories(previous_path)))
                 patch = item.get("patch", "")
+                sanitized_patch = clean(patch, len(patch)) if isinstance(patch, str) else ""
+                # Removing code-significant characters can leave a short,
+                # apparently complete excerpt. Keep the source head and the
+                # previous baseline whenever sanitization loses evidence.
+                if isinstance(patch, str) and sanitized_patch != patch:
+                    reason = "差异补丁清理时移除了控制或格式字符；摘要不能证明完整的代码或文档变化。"
+                    if reason not in row["uncertainty"]:
+                        row["uncertainty"].append(reason)
                 if "documentation" in matches and (not isinstance(patch, str) or not patch.strip() or len(patch) > 400):
                     reason = "文档差异缺少完整的有界补丁；不能只按文件后缀排除接口、配置或构建变化。"
                     if reason not in row["uncertainty"]:
@@ -295,7 +303,7 @@ def _source(source, lock, previous, client, week):
                 if matches:
                     entries.append({"path": path, "previousPath": previous_path, "status": clean(item.get("status"), 30),
                                     "additions": counts[0], "deletions": counts[1], "categories": matches,
-                                    "patch": clean(item.get("patch"), 400)})
+                                    "patch": sanitized_patch[:400]})
             order = {name: index for index, (name, _) in enumerate(CATEGORY_PATTERNS)}
             order["source"] = len(order)
             entries.sort(key=lambda item: (min(order[name] for name in item["categories"]), item["path"]))

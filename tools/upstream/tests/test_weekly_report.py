@@ -172,6 +172,34 @@ class WeeklyRulesTests(unittest.TestCase):
                 other = next(row for row in recovered["sources"] if row["id"] == "llbot-docs")
                 self.assertEqual(other["baseline"]["commit"], AFTER)
 
+    def test_lossy_non_document_patch_does_not_advance_documentation_baseline(self):
+        class LossyPatch(EvidenceClient):
+            def __init__(self, removed):
+                super().__init__()
+                self.removed = removed
+
+            def get(self, repository, suffix):
+                value = super().get(repository, suffix)
+                if repository == "Mai-with-u/docs" and suffix.startswith("/compare/"):
+                    value["files"] = [{"filename": "src/gateway.ts", "status": "modified",
+                                       "additions": 1, "deletions": 0,
+                                       "patch": '+ route = "sess' + self.removed + 'ion"\n'}]
+                return value
+
+        warm = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        for removed in ("\u200b", "\u2060", "\x00", "\x7f", "\u200b" * 401):
+            with self.subTest(codepoint=ord(removed[0]), count=len(removed)):
+                incomplete = json.loads(json.dumps(report(LossyPatch(removed), previous=warm)))
+                weekly.validate(incomplete)
+                client = EvidenceClient()
+                recovered = report(client, previous=incomplete, at=NOW + dt.timedelta(days=7))
+                row = next(row for row in recovered["sources"] if row["id"] == "maibot-docs")
+                self.assertEqual(row["baseline"]["commit"], BEFORE)
+                self.assertIn(("Mai-with-u/docs", f"/compare/{BEFORE}...{AFTER}?per_page=10"), client.calls)
+                self.assertFalse(incomplete["complete"])
+                self.assertTrue(row["potentialImpact"])
+                self.assertFalse(row["uncertainty"])
+
     def test_documentation_baseline_survives_repeated_failures_and_same_week_recovery(self):
         class MissingCompare(EvidenceClient):
             def get(self, repository, suffix):
@@ -490,6 +518,48 @@ class WeeklyRulesTests(unittest.TestCase):
         api = IssueApi()
         weekly.sync_issue(api, original, AFTER)
         self.assertEqual(weekly.sync_issue(api, later, "c" * 40)["status"], "created")
+
+    def test_lossy_patch_cleaning_cannot_suppress_a_real_source_change(self):
+        class ProtocolPatch(EvidenceClient):
+            def __init__(self, raw_patch, head=AFTER):
+                super().__init__()
+                self.raw_patch, self.head = raw_patch, head
+
+            def get(self, repository, suffix):
+                value = super().get(repository, suffix.replace("?ref=" + self.head, "?ref=" + AFTER))
+                if repository == "LuckyLilliaDev/LuckyLilliaBot":
+                    if unquote(urlsplit(suffix).path) == "/commits/release/docs":
+                        value["sha"] = self.head
+                    if suffix.startswith("/compare/"):
+                        value["files"] = [{"filename": "src/onebot/router.py", "status": "modified",
+                                           "additions": 1, "deletions": 0, "patch": self.raw_patch}]
+                return value
+
+        baseline = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        first = report(ProtocolPatch('+\troute = "session"\n'), previous=baseline)
+        # Preserved tabs and newlines are complete evidence, not sanitization loss.
+        self.assertTrue(first["complete"])
+        original_patch = first["sources"][0]["changes"]["files"][0]["patch"]
+        for removed in ("\u200b", "\u2060", "\x00", "\x7f", "\u200b" * 401):
+            with self.subTest(codepoint=ord(removed[0]), count=len(removed)):
+                api = IssueApi()
+                weekly.sync_issue(api, first, AFTER)
+                previous = first
+                for count, head in ((1, "c" * 40), (2, "d" * 40)):
+                    raw_patch = '+\troute = "sess' + removed * count + 'ion"\n'
+                    later = json.loads(json.dumps(report(ProtocolPatch(raw_patch, head), previous=previous,
+                                                         at=NOW + dt.timedelta(days=7 * count))))
+                    weekly.validate(later)
+                    self.assertEqual(later["sources"][0]["changes"]["files"][0]["patch"], original_patch)
+                    # Two distinct literal values must not collapse to the same
+                    # notice, even when both sanitized excerpts look complete.
+                    self.assertEqual(weekly.sync_issue(api, later, head, previous=previous)["status"], "created")
+                    self.assertFalse(later["complete"])
+                    self.assertTrue(later["sources"][0]["uncertainty"])
+                    previous = later
+                self.assertEqual(weekly.sync_issue(api, next_week(later), "e" * 40, previous=later)["status"], "unchanged")
+                self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 3)
+                self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
 
     def test_legacy_notice_archive_proves_impact_before_baseline_convergence_is_suppressed(self):
         baseline = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
