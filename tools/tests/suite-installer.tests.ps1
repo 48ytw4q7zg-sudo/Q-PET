@@ -24,6 +24,10 @@ try {
     $shell = (Get-Process -Id $PID).Path
     & $shell -NoProfile -File (Join-Path $repo 'tools/tests/toolchain.tests.ps1')
     Assert-That ($LASTEXITCODE -eq 0) 'Pinned toolchains must survive cache reuse, legacy verification and relocation without version drift.'
+    & $shell -NoProfile -File (Join-Path $repo 'tools/tests/python-identity.tests.ps1')
+    Assert-That ($LASTEXITCODE -eq 0) 'Complete Python cache identity must reject same-version replacements and preserve private data.'
+    & $shell -NoProfile -File (Join-Path $repo 'tools/tests/python-build.tests.ps1')
+    Assert-That ($LASTEXITCODE -eq 0) 'Frozen Python builds must validate hashes and inputs while preserving plugin packages and caller configuration.'
     & $shell -NoProfile -File (Join-Path $repo 'tools/tests/llbot-dependencies.tests.ps1')
     Assert-That ($LASTEXITCODE -eq 0) 'Frozen LLBot dependency inputs, process failures and cache proofs must be enforced without changing personal files.'
     $planText = & $shell -NoProfile -File (Join-Path $repo 'tools\Install-QPetSuite.ps1') -Root $planRoot -Plan -NoStart
@@ -527,6 +531,7 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
         $wrapper = Join-Path $lifecycle 'control\tools\suite\Run-Component.ps1'
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $wrapper))
         Copy-Item -LiteralPath (Join-Path $repo 'tools\suite\QPetSuite.psm1') -Destination (Join-Path (Split-Path -Parent $wrapper) 'QPetSuite.psm1')
+        Copy-Item -LiteralPath (Join-Path $repo 'tools\suite\QPetPythonIdentity.ps1') -Destination (Join-Path (Split-Path -Parent $wrapper) 'QPetPythonIdentity.ps1')
         @'
 param([string]$Root, [string]$Component, [string]$InstanceId)
 $ErrorActionPreference = 'Stop'

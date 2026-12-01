@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from source_redactions import RECORD as REDACTION_RECORD, verify_repository as verify_source_redactions
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import llbot_dependencies
+import python_dependencies
 
 SOURCES = {
     "llbot": "llbot-core", "ntqq": "llbot-ntqq", "onebot11": "llbot-onebot11",
@@ -66,6 +67,7 @@ def fingerprint(root: Path) -> dict:
 def plan(repo: Path) -> dict:
     verify_source_redactions(repo)
     dependencies = llbot_dependencies.plan(repo)
+    python_dependencies_proof = python_dependencies.plan(repo)
     lock = json.loads((repo / "deploy/components.lock.json").read_text("utf-8-sig"))
     sources = {}
     for component, directory in SOURCES.items():
@@ -76,20 +78,25 @@ def plan(repo: Path) -> dict:
             **fingerprint(repo / "vendor" / directory),
         }
     build_inputs = {"sources": sources, "bootstrap": lock["bootstrap"], "llbotDependencies": dependencies,
+                    "pythonDependencies": python_dependencies_proof,
                     "componentLock": hashlib.sha256((repo / "deploy/components.lock.json").read_bytes()).hexdigest()}
     for name in ["tools/Build-QPetSources.ps1", "tools/suite/QPetSourceBuild.psm1", "tools/suite/source_build.py",
                  "tools/suite/check_llbot_modules.mjs", "tools/source_redactions.py", REDACTION_RECORD,
                  "tools/suite/llbot_dependencies.py", llbot_dependencies.RECORD,
+                 "tools/suite/python_dependencies.py", "tools/suite/QPetPythonBuild.ps1",
+                 "tools/suite/QPetPythonIdentity.ps1", "tools/suite/QPetSuite.psm1", "tools/Install-QPetSuite.ps1",
+                 python_dependencies.RECORD, *sorted(python_dependencies.LOCKS),
                  *[f"{llbot_dependencies.OVERLAY_DIRECTORY}/{name}" for name in llbot_dependencies.OVERLAYS]]:
         build_inputs[name] = hashlib.sha256((repo / name).read_bytes()).hexdigest()
     build_id = hashlib.sha256(json.dumps(build_inputs, sort_keys=True).encode()).hexdigest()
     return {"schemaVersion": 1, "sourceMode": "Vendor", "buildId": build_id, "sources": sources,
-            "llbotDependencies": dependencies}
+            "llbotDependencies": dependencies, "pythonDependencies": python_dependencies_proof}
 
 
 def stage(repo: Path, destination: Path) -> None:
     verify_source_redactions(repo)
     llbot_dependencies.plan(repo)
+    python_dependencies.plan(repo)
     if destination.exists():
         raise ValueError("Refusing to overwrite an existing source staging directory")
     for directory in SOURCES.values():
@@ -101,6 +108,7 @@ def stage(repo: Path, destination: Path) -> None:
             # mode is needed on Windows. Their fingerprint still uses Git text.
             shutil.copyfile(path, target, follow_symlinks=True)
     llbot_dependencies.stage(repo, destination)
+    python_dependencies.verify_staged(repo, destination)
 
 
 def dashboard_package(source: Path, destination: Path) -> None:

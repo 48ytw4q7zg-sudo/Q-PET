@@ -27,14 +27,14 @@ providers 表约定（与 cc-switch 对应）
 
 命令行
 ------
-``python -I cc-switch.py list``
+``python -I -B cc-switch.py list``
     向 stdout 输出 JSON 数组，每项
     ``{app,id,name,baseUrl,api,defaultModel,models,enabled,reason,fingerprint}``。
     ``models`` 为规整后的模型对象，仅含 id/name/cost/input/reasoning/contextWindow/
     maxTokens/thinkingLevelMap，不含任何 API Key 或凭据；``fingerprint`` 为配置字节的
     SHA-256（十六进制）。
 
-``python -I cc-switch.py resolve``
+``python -I -B cc-switch.py resolve``
     从 stdin 读 JSON ``{app,id,fingerprint}``，向 stdout 输出仅服务端使用的 JSON
     ``{key,headers,authHeader}``；仅当记录存在、配置未被改动（指纹匹配）且可导入时
     返回。指纹过期（如凭据轮换后）或配置不支持时输出 ``{"matched":false,"reason":...}``。

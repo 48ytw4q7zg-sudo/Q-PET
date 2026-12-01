@@ -9,7 +9,7 @@
 * resolve 仅在指纹匹配且可导入时返回 {key,headers,authHeader}，指纹过期（凭据轮换）
   返回 matched:false；鉴权变体（x-api-key / Authorization / $ENV 占位符）正确。
 
-运行：``python -I panel/tests/provider_import.py``
+运行：``python -I -B panel/tests/provider_import.py``
 """
 from __future__ import annotations
 
@@ -184,7 +184,7 @@ def run_importer(db_path, args, stdin=None, extra_env=None):
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
-        [sys.executable, "-I", str(IMPORTER), *args],
+        [sys.executable, "-I", "-B", str(IMPORTER), *args],
         input=stdin, capture_output=True, text=True, encoding="utf-8", env=env, timeout=60,
     )
 

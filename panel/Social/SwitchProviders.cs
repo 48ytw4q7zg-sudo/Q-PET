@@ -43,7 +43,7 @@ internal sealed partial class LocalModel
         var start=new ProcessStartInfo(python){WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=false,
             CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
             StandardOutputEncoding=Encoding.UTF8,StandardInputEncoding=new UTF8Encoding(false)};
-        foreach(var a in new[]{"-I","-X","utf8",Path.Combine(AppContext.BaseDirectory,"providers","cc-switch.py"),mode})start.ArgumentList.Add(a);
+        foreach(var a in new[]{"-I","-B","-X","utf8",Path.Combine(AppContext.BaseDirectory,"providers","cc-switch.py"),mode})start.ArgumentList.Add(a);
         using var proc=Process.Start(start)??throw new InvalidDataException("无法启动本机配置读取器。");
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(12));
         var failure=mode=="list"?"未能读取 CC Switch 配置，请检查本机数据库和 Python 版本。":"此接口配置已变化或授权不可用，请重新导入。";

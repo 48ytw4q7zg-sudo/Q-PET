@@ -14,8 +14,8 @@
 | MinGit、FFmpeg、uv、Yarn、pnpm 与 Bun | 现有锁文件和构建脚本记录固定版本及下载身份，下载校验不等于从源码重新构建这些工具。 |
 | Electron | [桌面包配置](../../desktop/package.json)与 [npm 锁文件](../../desktop/package-lock.json)固定包版本；运行时本身仍使用官方预编译文件。 |
 | Node 与 .NET SDK | 固定为 Node 24.22.3 与 .NET SDK 10.0.404，锁定 Windows x64 官方 ZIP 的 URL 和 SHA-256/SHA-512，构建前核对实际版本。复用时检查完整受管文件收据；旧无收据目录先逐文件对照已校验官方归档，不覆盖原文件，也不删除额外文件和其他版本。见[运行时安装逻辑](../../tools/suite/QPetSuite.psm1)。 |
-| Python | AstrBot 固定 3.12.16，MaiBot 固定 3.13.18。锁文件记录 uv 0.13.10 内置表中的 20261124 Windows x64 构建 URL/摘要；uv 二进制先按官方 ZIP/内容收据校验，新 Python 下载由该固定 uv 的内置表校验，并忽略本次引导的自定义下载表/镜像覆盖。基础解释器和已安装组件 venv 都检查私有路径及实际补丁版本，包括 Release 模式旧环境。已有同补丁 Python 缓存没有另做全包逐文件证明，本轮不将其描述为已完成的构建身份验证。 |
-| Python 包与构建后端 | 并非所有传递包与构建后端都拥有完整的版本和哈希锁。固定业务源码提交不会自动固定这些独立发布的文件。 |
+| Python | AstrBot 固定 3.12.16，MaiBot 固定 3.13.18。锁文件记录 uv 0.13.10 内置表中的 20261124 Windows x64 构建 URL/摘要；uv 二进制先按官方 ZIP/内容收据校验，新 Python 下载由该固定 uv 的内置表校验，并忽略本次引导的自定义下载表/镜像覆盖。基础解释器和已安装组件 venv 都检查私有路径及实际补丁版本，包括 Release 模式旧环境。本轮新增完整文件/目录身份收据，复用前检查路径、类型、长度与 SHA-256；旧缓存先与固定 uv 的独立干净安装比对。候选实际验证状态见 [Python 审计](python-dependency-audit.md)。 |
+| Python 包与构建后端 | 本轮为 AstrBot / MaiBot Windows 与 Linux core runtime 闭包及三个 wheel 后端新增版本/hash 锁；Dashboard 必须用本地 wheel。私人插件、dev 组与旧 Release 兼容路径另行跟踪。见 [Python 审计](python-dependency-audit.md)。 |
 | LLBot 的 Vendor 依赖安装 | [构建覆盖层](../../patches/llbot/dependencies/lock-inputs.json)绑定原始 manifest、workspace、配置、原锁及两份审定锁；vendor 原字节保留。core 使用 `yarn install --immutable --mode=skip-build`，WebUI 使用独立 `npm ci --ignore-scripts`，随后显式构建 SDK、builtins 与 WebUI；不执行会松散安装 WebUI 的根 postinstall。NTQQ/OneBot 原 npm 锁、部署与共享 SDK 策略保留。安装前后核对输入，构建缓存核对证明和完整产物集合。详见[LLBot 依赖审计与验证](llbot-dependency-locks.md)。 |
 | NTQQ 原生生产资源 | 公开源码快照排除 `native/production`。构建时从锁定 SHA-256 的官方归档恢复该目录，再复制到安装产物；Q-PET 没有从公开源码重建其中全部原生文件。 |
 
@@ -33,6 +33,6 @@ LLBot 根 Yarn 锁由固定 Yarn 4.18.0 实际修正，只去掉旧 workspace �
 
 ## 尚未完成的验收
 
-构建工具链的精确版本和默认 Vendor 的 LLBot core/WebUI 依赖图已固定；“冻结全部传递输入、获得逐字节可复现产物”的严格要求尚未完成。后续仍需覆盖既有 Python 缓存身份、所有 Python 与构建依赖，以及影响产物的环境和时间戳；随后在两个干净环境执行构建并比较约定产物的逐文件清单。旧 `SourceMode=Release` 兼容路径不属于本次 Vendor 依赖证明。更改构建编号、只固定一个构建后端，或单次冒烟测试通过，都不能关闭完整复现验收。
+构建工具链的精确版本和默认 Vendor 的 LLBot core/WebUI 依赖图已固定；“冻结全部传递输入、获得逐字节可复现产物”的严格要求尚未完成。本轮已实现 core Python 依赖、构建后端、解释器缓存文件身份与构建时间戳约束，并记录明确 fixture 前端范围的 Python wheel 两次构建对照。完整产品前端/native/发行包的两次干净环境逐文件对照仍未完成；各平台实际结果见本候选 CI 和审计 JSON。旧 `SourceMode=Release` 兼容路径不属于本次 Vendor 依赖证明。更改构建编号、只固定一个构建后端，或单次冒烟测试通过，都不能关闭完整复现验收。
 
 将全部运行时内容作为一个新作品统一再分发，还涉及 [audit.md](audit.md) 与[许可证审计](license-audit.md)中尚未关闭的许可和原生源码问题。本轮保留独立进程集成，未变更根许可证、未作整体再分发授权结论，也未发布新的完整离线合并安装包。
