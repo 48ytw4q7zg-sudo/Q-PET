@@ -119,9 +119,15 @@ function Assert-QPetSuitePythonIdentityRecord {
     $recordEntries = Get-QPetSuiteProperty $Record 'entries'
     $recordNames = @($recordEntries.PSObject.Properties.Name)
     $actualNames = @($actual.entries.PSObject.Properties.Name)
+    $unexpected = @($actualNames | Where-Object { $_ -cnotin $recordNames })
     if (!$recordEntries -or $recordNames.Count -ne $actualNames.Count -or
-        @($actualNames | Where-Object { $_ -cnotin $recordNames }).Count -gt 0) {
-        throw 'Python cache identity file set changed (missing or unexpected files/directories). Preserve it and explicitly rebuild the managed cache.'
+        $unexpected.Count -gt 0) {
+        # Report only validated generated-tree paths, never private data or an
+        # unchecked path supplied by a damaged receipt.
+        $detail = if ($unexpected.Count) { ' First unexpected entry: ' + $unexpected[0] + '.' } else { '' }
+        throw ('Python cache identity file set changed for ' + $Version + ' (expected ' +
+            $recordNames.Count + ', actual ' + $actualNames.Count + ' entries).' + $detail +
+            ' Preserve it and explicitly rebuild the managed cache.')
     }
     foreach ($name in $actualNames) {
         $expected = Get-QPetSuiteProperty $recordEntries $name

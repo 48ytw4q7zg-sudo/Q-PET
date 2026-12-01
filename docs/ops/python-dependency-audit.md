@@ -1,6 +1,6 @@
 # Python 依赖与可复现构建审计
 
-基线为 [PR #33](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/33) 合并后的 `b30d21b7e011168464c4bc5f0e8b55e6f4b1f16f`。本轮复用 LLBot 冻结安装、固定工具链、源码构建与升级事务，仅补齐 Python 依赖、构建后端和解释器缓存身份。当前候选的精确 CI 结果以对应 Actions run、attempt 和导出的审计 JSON 为准；下述本地执行不能代替后续远程提交验证。
+基线为 [PR #33](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/33) 合并后的 `b30d21b7e011168464c4bc5f0e8b55e6f4b1f16f`。本轮复用 LLBot 冻结安装、固定工具链、源码构建与升级事务，补齐 Python 依赖、构建后端和解释器缓存身份；第三方清单与发行可信锚见 [SBOM 与发行校验](sbom-release-audit.md)。当前候选的精确 CI 结果以对应 Actions run、attempt 和导出的审计 JSON 为准；下述本地执行不能代替后续远程提交验证。
 
 ## 锁定范围
 
@@ -64,7 +64,21 @@ Linux 原生 packaging 审计以精确 uv 0.13.10 和 Python 3.12.16 / 3.13.18 �
 
 上述两份前端为显式静态 CI fixture，证明 Python 包装范围，不是完整产品前端哈希、跨 OS 位级一致或用户 QQ/模型验收。完整前端与运行链仍由现有 Windows source-install gate 验证。当前候选需要自己的完整 CI 和独立证明，不借用 PR #33 的成功。
 
-本地新增依赖及审计执行负例测试 28 项通过；Python 源码构建与证据归因相关测试 128 项通过；上游维护 300 项中 298 通过、2 项 Windows 限定跳过。PowerShell Linux 回归覆盖解释器真实文件负例 25 条、新 Python 构建/安装边界 82 条及既有 LLBot 99 条；子进程替身用例与真实下载/构建分开记录。跳过不算通过。
+首轮本地新增依赖及审计执行负例测试 28 项通过；Python 源码构建与证据归因相关测试 128 项通过；上游维护 300 项中 298 通过、2 项 Windows 限定跳过。后续 PowerShell Linux 回归覆盖解释器真实文件及字节码负例 31 条、新 Python 构建/安装边界 82 条及既有 LLBot 99 条；子进程替身用例与真实下载/构建分开记录。跳过不算通过。
+
+候选 `4d251eb565e04955c7905201fcb8f1461c91d393` 的远程 [Python audit run 46621060720](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46621060720) attempt 1 已在 Windows、Linux 各完成同一组 23 步，两个作业均成功。该证据绑定 buildId `4a80522892680826d9f9f440efc666cc08f569c97aef568d66b2e28f50bf8ce6`、依赖指纹 `d14e070dfac8be1ce8837463eb5deaff72a04813561603bd5abd7f0209fce169` 和 harness SHA-256 `69191b317f095fda3f03c671670cc0e72cc3741cba092b294816a103d2c1db5a`。这是该精确候选的历史结果；后续提交须重新绑定自己的 CI 和完整 suite。
+
+| wheel | Windows 两次相同的 SHA-256 |
+| --- | --- |
+| AstrBot | `e285def9950a2a17911499440bed67c82c5f4dc50561685c5831f3f43b10fde1` |
+| MaiBot | `3cd54e84569118a977f28fcf4a0ced3a8686b5f0ab8bf5901c4d36be3e0cb1e8` |
+| Dashboard | `f2fd089d8f7c07c005a200a4662980ae90e5ca8ab0665b37bad592deb17db526` |
+
+Linux 的对应哈希与上表较早的 Linux 结果一致。**两个平台各自重复一致，但 Windows 与 Linux 之间的 wheel 字节不相同**；不把平台内复现扩展为跨平台位级复现。
+
+同一候选的完整 suite 曾发现 Windows 生命周期测试夹具漏复制新增的 `QPetPythonIdentity.ps1`。修复补齐夹具文件，保留原生命周期断言；生产安装已复制该模块，不以删除测试绕过失败。报告读取作业级结果时，即使其他作业仍在运行，也立即把受影响的完整 suite 项标为阻塞；独立且已成功的 Python packaging 项保留其实际范围。后续修复和新提交的最终通过以最新 run / attempt 为准。
+
+该候选的完整 Windows source-install 作业在完成真实前端/核心构建、LLBot 插件验证、AstrBot Agent、MaiBot 运行链、桌面链和代次更新/回退后，最终搬迁重装被完整 Python 文件集合校验拒绝。旧日志没有记录新增路径，不能据此确定每个 Windows 差异文件。针对生产入口的复查发现，Panel 的配置与 CC Switch 子进程使用 `-I`，会忽略 `PYTHONDONTWRITEBYTECODE`；现统一使用 `-I -B`。在固定 Linux CPython 3.13.18 完整副本上，原 `-I` 调用实际产生 68 个新增文件/目录项；从修复后 C# 提取的启动参数执行配置与 provider 读取后，4761 个文件/目录项及整体指纹保持一致。新的诊断同时列出首个异常路径和集合计数，不排除 `__pycache__`，不放宽身份要求。该 Linux 复现支持此修复的机制；最终 Windows 搬迁结果必须由修复提交的完整 CI 重新确认。
 
 早期扩展审计调用了既有 AstrBot runtime smoke，触发上游 `api.soulter.top` 端点发现请求；自动审批因未确立第三方接收数据及授权而阻止继续执行。保留中断记录，不将该次整体运行计为通过。随后删去新增审计中的应用启动步骤，重新完整执行依赖/打包/metadata/pip-check 范围。用户实际 QQ、模型、重启自启动均未执行。
 

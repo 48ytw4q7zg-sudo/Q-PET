@@ -71,7 +71,18 @@ def latest_runs(runs: list, head: str, dirty: bool) -> dict[str, dict]:
 
 
 def completed_success(run: dict | None) -> bool:
-    return bool(run) and run.get("status") == "completed" and run.get("conclusion") == "success"
+    return bool(run) and run.get("status") == "completed" and run.get("conclusion") == "success" and not known_failure(run)
+
+
+def known_failure(run: dict | None) -> bool:
+    """A finished failed job blocks its scope even while siblings still run."""
+    if not run:
+        return False
+    failures = {"failure", "timed_out", "action_required", "startup_failure", "cancelled"}
+    jobs = run.get("jobs", [])
+    if not isinstance(jobs, list) or any(not isinstance(job, dict) for job in jobs):
+        raise ValueError("CI jobs must be an array of objects")
+    return run.get("conclusion") in failures or any(job.get("conclusion") in failures for job in jobs)
 
 
 def attestation_result(attestation: dict, suite: dict | None, head: str,
@@ -140,21 +151,19 @@ def make_report(evidence: dict, ci: dict, pr_url: str | None = None) -> dict:
     selected = latest_runs(runs, head, dirty)
     audit_run, suite_run = selected.get(AUDIT_WORKFLOW), selected.get(SUITE_WORKFLOW)
     audit_success, suite_success = completed_success(audit_run), completed_success(suite_run)
-    failed = any(run and run.get("conclusion") in {"failure", "timed_out", "action_required", "startup_failure"}
-                 for run in (audit_run, suite_run))
     attested, attestation_reason = attestation_result(ci.get("attestation", {}), suite_run, head,
         git("rev-parse", "HEAD^{tree}"), git("rev-parse", f"HEAD:{SUITE_WORKFLOW}"))
     def scope_status(needs_suite: bool = False) -> str:
-        if failed:
+        if known_failure(audit_run) or (needs_suite and known_failure(suite_run)):
             return "阻塞"
         if audit_success and (suite_success or not needs_suite):
             return "已验证"
         if native_pass:
             return "部分验证"
-        if evidence.get("result") in {"failed", "blocked"}:
-            return "阻塞"
         if evidence and not fresh:
             return "过期"
+        if evidence.get("result") in {"failed", "blocked"}:
+            return "阻塞"
         if audit_success or suite_success:
             return "部分验证"
         return "无法确认"
@@ -180,6 +189,10 @@ def make_report(evidence: dict, ci: dict, pr_url: str | None = None) -> dict:
     ci_result = ("当前精确提交的 Python Windows/Linux CI、完整套件和独立 qpet 来源证明已成功。" if audit_success and suite_success and attested else
                  "当前精确提交仍须核对 Python Windows/Linux CI 和完整 Windows 安装/升级/回退/搬迁；旧 main 通过不计本次通过。")
     ci_result += " " + attestation_reason
+    failed_jobs = [job.get("name", "未命名作业") for run in (audit_run, suite_run) if run
+                   for job in run.get("jobs", []) if known_failure(job)]
+    if failed_jobs:
+        ci_result += " 已观察到失败作业：" + "；".join(failed_jobs) + "。整体运行尚未结束时也不得忽略已失败作业。"
     backend = proof["backendVersions"]
     tasks = []
     def task(task_id, title, component, priority, locations, before, target, *, direct=(), transitive=(),
@@ -235,12 +248,12 @@ def make_report(evidence: dict, ci: dict, pr_url: str | None = None) -> dict:
          patch="仍使用固定 uv 0.13.10；隔离 UV_*/PIP_*/PYTHON 覆盖、--no-config --no-cache、固定 SOURCE_DATE_EPOCH；失败不记录成功。",
          commands=["pwsh -NoProfile -File tools/tests/python-build.tests.ps1", "python tools/suite/source_build.py plan ."], task_status=full_status)
     task("OPS-PY-007", "同版本 Python 缓存的完整文件身份", "解释器缓存", "P0",
-         ["tools/suite/QPetPythonIdentity.ps1", "tools/suite/QPetSuite.psm1", "tools/tests/python-identity.tests.ps1"],
+         ["tools/suite/QPetPythonIdentity.ps1", "tools/suite/QPetSuite.psm1", "panel/CompanionSuite.cs", "panel/Social/SwitchProviders.cs", "tools/tests/python-identity.tests.ps1"],
          "已有同版本缓存只核对路径与 --version，无法识别相同版本的 DLL/标准库替换。",
          "绑定固定 Python 下载/uv 归档 pin；相对路径、文件类型、长度、SHA-256 和精确文件/目录集合。",
          python="AstrBot 3.12.16 / MaiBot 3.13.18",
          identity="state/python-identities/*.json；拒绝缺失、新增、替换及链接。旧无收据缓存先与独立干净安装逐文件比较；收据不是外部签名。",
-         patch="执行缓存解释器之前先验树；构建记录绑定两个运行时指纹；-I 探针显式加 -B；不扫描或清理 instances。",
+         patch="执行缓存解释器之前先验树；构建记录绑定两个运行时指纹；探针、Panel 配置和 CC Switch 的 -I 入口显式加 -B；列出首个异常路径，不放宽文件集合检查；不扫描或清理 instances。",
          commands=["pwsh -NoProfile -File tools/tests/python-identity.tests.ps1", "pwsh -NoProfile -File tools/tests/toolchain.tests.ps1"], task_status=full_status)
     task("OPS-PY-008", "Windows / Linux CI 与真实安装回归", "跨组件", "P0",
          [".github/workflows/python-audit.yml", ".github/workflows/suite.yml", "tools/suite/python_build_audit.py"],
@@ -299,10 +312,18 @@ def make_report(evidence: dict, ci: dict, pr_url: str | None = None) -> dict:
                       "evidence": [{"label": step.get("log", "原始日志"), "path": step.get("log", "")}]})
     for run in runs:
         current = selected.get(workflow_path(run)) is run
-        run_status = ("过期" if not current else "已验证" if run.get("conclusion") == "success" and run.get("status") == "completed" else "阻塞" if run.get("conclusion") == "failure" else "无法确认")
+        run_status = ("过期" if not current else "阻塞" if known_failure(run) else "已验证" if completed_success(run) else "无法确认")
         tests.append({"name": run.get("name", "GitHub Actions"), "platform": "GitHub Actions", "command": f"run {run.get('id')} / attempt {run.get('attempt', 1)}",
                       "result": f"{run.get('status')} / {run.get('conclusion')} · {run.get('headSha')}", "status": run_status,
                       "evidence": [{"label": "精确运行", "url": run.get("url", URL + "/actions")}]})
+        for job in run.get("jobs", []):
+            job_status = ("过期" if not current else "阻塞" if known_failure(job)
+                          else "已验证" if completed_success(job) else "无法确认")
+            tests.append({"name": job.get("name", "GitHub Actions job"), "platform": "GitHub Actions",
+                          "command": f"run {run.get('id')} / attempt {run.get('attempt', 1)} / job {job.get('id')}",
+                          "result": f"{job.get('status')} / {job.get('conclusion')} · {run.get('headSha')}",
+                          "status": job_status,
+                          "evidence": [{"label": "精确作业与步骤", "url": job.get("url", f"{URL}/actions/runs/{run.get('id')}/job/{job.get('id')}")}]})
     if not tests:
         tests.append({"name": "本候选执行证据尚未导入", "platform": "Windows / Linux", "command": "见执行命令", "result": "未执行或未提供结果，不算通过", "status": "无法确认", "evidence": []})
     origin = {"sourceCommit": None if dirty else head, "sourceDirty": dirty, "basedOnCommit": head,

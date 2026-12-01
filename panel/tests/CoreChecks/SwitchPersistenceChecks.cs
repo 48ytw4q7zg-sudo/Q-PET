@@ -47,7 +47,7 @@ internal static class SwitchPersistenceChecks
         });
         var db = Path.GetFullPath(Path.Combine(directory, "cc-switch.db"));
         var setup = new ProcessStartInfo(python) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var arg in new[] { "-I", "-c", """
+        foreach (var arg in new[] { "-I", "-B", "-c", """
             import json, sqlite3, sys
             c = sqlite3.connect(sys.argv[1])
             c.execute('CREATE TABLE providers(id TEXT, app_type TEXT, name TEXT, settings_config TEXT)')

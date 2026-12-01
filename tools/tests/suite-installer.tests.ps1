@@ -531,6 +531,7 @@ if (@($segments | Where-Object { $_ -ceq (Split-Path -Parent $ffmpeg) }).Count -
         $wrapper = Join-Path $lifecycle 'control\tools\suite\Run-Component.ps1'
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $wrapper))
         Copy-Item -LiteralPath (Join-Path $repo 'tools\suite\QPetSuite.psm1') -Destination (Join-Path (Split-Path -Parent $wrapper) 'QPetSuite.psm1')
+        Copy-Item -LiteralPath (Join-Path $repo 'tools\suite\QPetPythonIdentity.ps1') -Destination (Join-Path (Split-Path -Parent $wrapper) 'QPetPythonIdentity.ps1')
         @'
 param([string]$Root, [string]$Component, [string]$InstanceId)
 $ErrorActionPreference = 'Stop'

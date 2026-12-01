@@ -88,6 +88,30 @@ class AuditReportEvidenceTests(unittest.TestCase):
         evidence["result"] = "blocked"
         self.assertEqual(self.status(self.generate(evidence)), "阻塞")
 
+    def test_failed_historical_evidence_expires_after_input_changes(self):
+        evidence = self.evidence()
+        evidence.update(result="failed", sourceBuildId="old-inputs")
+        value = self.generate(evidence)
+        self.assertEqual(self.status(value), "过期")
+
+    def test_failed_job_blocks_active_suite_without_discrediting_completed_packaging(self):
+        ci = self.ci(attest=False)
+        ci["runs"][1].update(status="in_progress", conclusion=None, jobs=[
+            {"id": 201, "name": "Windows lifecycle", "status": "completed", "conclusion": "failure"},
+            {"id": 202, "name": "Windows full installation", "status": "in_progress", "conclusion": None}])
+        value = self.generate(ci=ci)
+        self.assertEqual(self.status(value), "阻塞")
+        self.assertEqual(self.status(value, "OPS-PY-004"), "已验证")
+        failed = next(row for row in value["tests"] if row["name"] == "Windows lifecycle")
+        self.assertEqual(failed["status"], "阻塞")
+        pending = next(row for row in value["tests"] if row["name"] == "Windows full installation")
+        self.assertEqual(pending["status"], "无法确认")
+
+    def test_inconsistent_success_and_failed_job_never_passes(self):
+        ci = self.ci()
+        ci["runs"][0]["jobs"] = [{"id": 101, "status": "completed", "conclusion": "failure"}]
+        self.assertEqual(self.status(self.generate(ci=ci), "OPS-PY-004"), "阻塞")
+
     def test_new_pending_run_supersedes_old_success(self):
         ci = self.ci()
         ci["runs"].append(self.ci_run(report.AUDIT_WORKFLOW, 101, conclusion=None, status="in_progress"))
