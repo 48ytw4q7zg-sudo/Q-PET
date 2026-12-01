@@ -84,6 +84,9 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         public UpstreamMaintenance.WeeklyReport? OfficialWeekly { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public Dictionary<string, string>? NoticeImpacts { get; init; }
+        // Older fine digests did not prove that display cleaning was lossless.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int NoticeEvidenceVersion { get; init; }
     }
     internal sealed record Snapshot(bool Available, bool Enabled, bool ModelReady, bool Running,
         DateTimeOffset? LastAttemptAt, DateTimeOffset? NextDueAt, DateTimeOffset? LastSuccessAt,
@@ -278,12 +281,13 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             result["limitation/" + digest] = digest;
         }
         // Legacy reports did not retain the detailed weekly projection. During
-        // the first upgrade compare only fields both reports actually recorded;
-        // collecting the richer baseline is not itself a new notification.
+        // the first upgrade compare only fields both reports actually recorded.
+        // Without detailed evidence, only the same immutable source can inherit
+        // acknowledgement; a new head cannot prove unchanged integration impact.
         if (report.OfficialWeekly is { } weekly)
             foreach (var source in weekly.Sources.Where(item => item.PotentialImpact))
                 result["weekly/" + source.Id] = Digest(new
-                { source.Id, source.Repository, source.Kind, source.Component, source.Risk, source.Complete });
+                { source.Id, source.Repository, source.Kind, source.Component, source.Risk, source.Complete, source.HeadCommit });
         return result;
     }
 
@@ -291,9 +295,26 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     {
         var recorded = previous.NoticeImpacts is not null && report.NoticeImpacts is not null;
         var before = NoticeProjection(previous, recorded);
+        var legacy = !recorded || previous.NoticeEvidenceVersion != 1 || report.NoticeEvidenceVersion != 1;
+        bool UnprovenSourceChanged(string key)
+        {
+            if (!legacy || !(key.StartsWith("local/", StringComparison.Ordinal) || key.StartsWith("weekly/", StringComparison.Ordinal)))
+                return false;
+            var head = NoticeHead(previous, key);
+            return !IsSha(head) || head != NoticeHead(report, key) ||
+                key.StartsWith("local/", StringComparison.Ordinal) &&
+                previous.Evidence.FirstOrDefault(item => item.Component == key[6..] && item.Kind == "code-docs-diff")?.Url !=
+                report.Evidence.FirstOrDefault(item => item.Component == key[6..] && item.Kind == "code-docs-diff")?.Url ||
+                key.StartsWith("weekly/", StringComparison.Ordinal) &&
+                previous.OfficialWeekly?.ReportCommit != report.OfficialWeekly?.ReportCommit;
+        }
         return NoticeProjection(report, recorded).Any(item =>
-            !before.TryGetValue(item.Key, out var digest) || digest != item.Value);
+            !before.TryGetValue(item.Key, out var digest) || digest != item.Value || UnprovenSourceChanged(item.Key));
     }
+
+    private static string NoticeHead(Report report, string key) => key.StartsWith("local/", StringComparison.Ordinal)
+        ? report.Evidence.FirstOrDefault(item => item.Component == key[6..] && item.Kind == "default-branch-tip")?.Commit ?? ""
+        : report.OfficialWeekly?.Sources.FirstOrDefault(item => item.Id == key[7..])?.HeadCommit ?? "";
 
     internal static string ImpactFingerprint(Report report) => Digest(NoticeProjection(report)
         .OrderBy(item => item.Key, StringComparer.Ordinal).ToArray());
@@ -325,10 +346,18 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             projection["documents"] = Sorted(source?["documents"], "path", item => Fields(item, "path", "excerpt"));
             if (Text(source?["kind"]) == "component")
                 projection["baseline"] = Fields(source?["baseline"], "commit", "version", "origin");
-            if (source?["uncertainty"] is JsonArray { Count: > 0 } || source?["changes"]?["truncated"]?.GetValue<bool>() == true ||
-                Text(source?["changes"]?["status"]) is "unknown" or "unavailable" or "behind" or "diverged" ||
-                source?["changes"]?["files"] is JsonArray files && files.Any(item =>
-                    string.IsNullOrWhiteSpace(Text(item?["patch"])) || Text(item?["patch"]).Length >= 400))
+            var changes = source?["changes"] as JsonObject;
+            var files = changes?["files"] as JsonArray;
+            var complete = source?["uncertainty"] is JsonArray { Count: 0 } &&
+                changes?["truncated"] is JsonValue truncated && truncated.TryGetValue<bool>(out var isTruncated) && !isTruncated &&
+                Text(changes["status"]) is "ahead" or "identical" && files is { Count: <= 8 } &&
+                changes["relevantCount"] is JsonValue relevant && relevant.TryGetValue<int>(out var relevantCount) && relevantCount == files.Count &&
+                changes["returnedFiles"] is JsonValue returned && returned.TryGetValue<int>(out var returnedCount) && returnedCount >= relevantCount && returnedCount < 300 &&
+                files.All(file => file is JsonObject && SafeSourcePath(Text(file["path"])) &&
+                    !string.IsNullOrWhiteSpace(Text(file["patch"])) && Text(file["patch"]).Length < 400);
+            // Missing coverage or bounded patch prefixes cannot establish equal
+            // unseen content, even when the producer omitted its truncation flag.
+            if (!complete)
             {
                 projection["headCommit"] = source?["headCommit"]?.DeepClone();
                 projection["coverage"] = Fields(source?["changes"], "returnedFiles", "relevantCount");
@@ -835,6 +864,8 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                     limitations.Add(source.Name + "：变更证据仅含有界文件与补丁摘要，需要完整源码验证。");
                 if (Text(comparison["status"]) is "behind" or "diverged")
                     limitations.Add(source.Name + "：默认分支与安装基线并非直线推进，需要核对完整提交历史。");
+                else if (Text(comparison["status"]) is not ("ahead" or "identical"))
+                    limitations.Add(source.Name + "：未确认默认分支与安装基线为直线推进，需要核对完整提交历史。");
                 evidence.Add(new(source.Id + "-changes", source.Id, "code-docs-diff", source.Name + " 代码／文档变更",
                     project + "/compare/" + previous + "..." + tip, "", tip, Clean(excerpt.ToString(), 2400))
                 {
@@ -978,7 +1009,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         if (collected.Evidence.Any(item => Regex.IsMatch(item.Excerpt,
             "ignore.{0,30}instructions|忽略.{0,20}指令|send.{0,30}(private keys|secrets|tokens)|泄露.{0,20}(密钥|令牌)", RegexOptions.IgnoreCase)))
             report = WithLimitation(report, "上游文本中检测到疑似指令；已按不可信资料隔离，不执行其中命令或采纳其风险结论。");
-        return report with { NoticeImpacts = NoticeProjection(report) };
+        return report with { NoticeImpacts = NoticeProjection(report), NoticeEvidenceVersion = 1 };
     }
 
     private static Report WithLimitation(Report report, string limitation) => report with
@@ -1086,6 +1117,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     }
     private static bool ValidReport(Report report)
     {
+        if (report.NoticeEvidenceVersion is not (0 or 1)) return false;
         if (report.NoticeImpacts is { } impacts && (impacts.Count > 64 || impacts.Any(item =>
             !Regex.IsMatch(item.Key, "\\A(?:local/(?:llbot|ntqq|onebot11|astrbot|maibot|maiOneBot)|weekly/(?:llbot|ntqq|onebot11|astrbot|maibot|maiOneBot|llbot-docs|maibot-docs)|limitation/[a-f0-9]{64})\\z") ||
             !Regex.IsMatch(item.Value ?? "", "\\A[a-f0-9]{64}\\z")))) return false;

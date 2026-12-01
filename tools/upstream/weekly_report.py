@@ -161,6 +161,18 @@ def _version(tag):
     return tuple(map(int, matched.groups()[:3])) if matched else (-1, -1, -1)
 
 
+def _complete_comparison(changes, uncertainty):
+    files = changes.get("files", [])
+    return (uncertainty == [] and changes.get("truncated") is False
+            and changes.get("status") in {"ahead", "identical"}
+            and isinstance(files, list) and len(files) <= 8
+            and type(changes.get("relevantCount")) is int and changes["relevantCount"] == len(files)
+            and type(changes.get("returnedFiles")) is int
+            and changes["relevantCount"] <= changes["returnedFiles"] < 300
+            and all(valid_path(item["path"]) and isinstance(item["patch"], str)
+                    and item["patch"].strip() and len(item["patch"]) < 400 for item in files))
+
+
 def _documentation_baseline(source, prior, *, same_week):
     baseline = prior.get("baseline", {}).get("commit", "")
     # Rechecks must retain this week's original interval. Across weeks, an
@@ -180,7 +192,7 @@ def _documentation_baseline(source, prior, *, same_week):
     # bounded excerpts cannot prove that the previous interval was covered.
     if any(not item["patch"].strip() or len(item["patch"]) >= 400 for item in changes.get("files", [])):
         return baseline
-    if not uncertainty and changes.get("status") in {"ahead", "identical"} and not changes.get("truncated", True):
+    if _complete_comparison(changes, uncertainty):
         return head
     # First collection has no interval to compare. A complete immutable
     # document observation can seed the next week, while that first report
@@ -783,14 +795,15 @@ def notification_impact(value):
             continue
         observed = {key: row[key] for key in ("id", "repository", "kind", "stable", "previews",
                     "risk", "reasons", "impactScope", "uncertainty", "validation")}
-        if row["kind"] == "component":
-            observed["baseline"] = row["baseline"]
+        observed["baseline"] = {key: item for key, item in row["baseline"].items() if key != "commit"}
+        observed["stable"] = ({key: item for key, item in row["stable"].items() if key != "url"}
+                              if row["stable"] is not None else None)
+        observed["previews"] = [{key: item for key, item in release.items() if key != "url"} for release in row["previews"]]
         observed["changes"] = {key: row["changes"][key] for key in ("status", "files", "truncated")}
         observed["documents"] = [{"path": item["path"], "excerpt": item["excerpt"]} for item in row["documents"]]
-        partial_patch = any(not item["patch"].strip() or len(item["patch"]) >= 400 for item in row["changes"]["files"])
-        if (row["uncertainty"] or row["changes"]["truncated"] or partial_patch
-                or row["changes"]["status"] in {"unknown", "unavailable", "behind", "diverged"}):
+        if not _complete_comparison(row["changes"], row["uncertainty"]):
             observed["headCommit"] = row["headCommit"]
+            observed["baseline"]["commit"] = row["baseline"]["commit"]
             observed["coverage"] = {key: row["changes"][key] for key in ("returnedFiles", "relevantCount")}
         sources[row["id"]] = _digest(observed)
     return {"rulesVersion": value.get("rulesVersion", 1), "sources": sources}
@@ -804,27 +817,50 @@ def _new_impacts(current, previous):
         previous["sources"].get(source) != digest for source, digest in current["sources"].items())
 
 
+def _legacy_notice_impact(historical, current):
+    # Authenticating the stored report does not prove that its old producer
+    # retained every original patch character. Before v3, apparently complete
+    # excerpts could already have lost Cf/control characters without a flag.
+    # Only the same immutable interval can establish quiet legacy migration;
+    # otherwise issue one new observation and let v3 deduplicate future checks.
+    rows = {row["id"]: row for row in current["sources"]}
+    for row in historical["sources"]:
+        observed = rows[row["id"]]
+        if observed["potentialImpact"] and _complete_comparison(row["changes"], row["uncertainty"]):
+            if (not SHA.fullmatch(row["headCommit"]) or not SHA.fullmatch(row["baseline"]["commit"])
+                    or row["headCommit"] != observed["headCommit"]
+                    or row["baseline"]["commit"] != observed["baseline"]["commit"]):
+                return None
+    return notification_impact(historical)
+
+
 def _notice_impact(api, existing, value, previous):
     lines = existing["body"].splitlines()
-    markers = [line for line in lines if line.startswith("<!-- qpet-upstream-impact:v2 ")]
+    markers = [line for line in lines if line.startswith(("<!-- qpet-upstream-impact:v2 ", "<!-- qpet-upstream-impact:v3 "))]
     if markers:
         if len(markers) != 1 or len(markers[0]) > 4096 or not markers[0].endswith(" -->"):
             raise EvidenceError("Existing notification impact identity is invalid.")
         try:
-            impact = json.loads(markers[0][len("<!-- qpet-upstream-impact:v2 "):-4])
-            if (not isinstance(impact, dict) or set(impact) != {"rulesVersion", "sources"}
-                    or type(impact["rulesVersion"]) is not int or impact["rulesVersion"] not in {1, RULES_VERSION}
-                    or not isinstance(impact["sources"], dict) or not set(impact["sources"]) <= set(SOURCE_BY_ID)
-                    or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item) for item in impact["sources"].values())):
-                raise ValueError()
-            return impact
+            current = markers[0].startswith("<!-- qpet-upstream-impact:v3 ")
+            payload = markers[0][len("<!-- qpet-upstream-impact:v3 "):-4]
+            # Two concurrent v2 producers used different shapes and semantics.
+            # Neither old digest can be reinterpreted as the new projection.
+            if current or not re.fullmatch(r"sha256=[0-9a-f]{64}", payload):
+                impact = json.loads(payload)
+                if (not isinstance(impact, dict) or set(impact) != {"rulesVersion", "sources"}
+                        or type(impact["rulesVersion"]) is not int or impact["rulesVersion"] not in {1, RULES_VERSION}
+                        or not isinstance(impact["sources"], dict) or not set(impact["sources"]) <= set(SOURCE_BY_ID)
+                        or any(not isinstance(item, str) or not re.fullmatch(r"[0-9a-f]{64}", item) for item in impact["sources"].values())):
+                    raise ValueError()
+                if current:
+                    return impact
         except (ValueError, TypeError, RecursionError):
             raise EvidenceError("Existing notification impact identity is invalid.") from None
     match = re.fullmatch(r"<!-- qpet-upstream-weekly(?:-issue:v1 week=|:)(\d{4}-W\d{2}) -->", lines[0])
     week = match[1]
-    for candidate in (value, previous):
+    for candidate in (() if markers else (value, previous)):
         if candidate is not None and _content_marker(candidate, week) in lines:
-            return notification_impact(candidate)
+            return _legacy_notice_impact(candidate, value)
     # Production notices predate per-source impact markers. Read only their
     # fixed-repository, immutable report and prove its old content digest before
     # adopting it. Never infer prior state from prose or an arbitrary URL.
@@ -848,9 +884,10 @@ def _notice_impact(api, existing, value, previous):
             raise ValueError()
         historical = report["weekly"]
         validate(historical)
-        if historical["week"] != week or _content_marker(historical) not in lines:
+        if (historical["week"] != week or _content_marker(historical) not in lines
+                or dt.datetime.fromisoformat(historical["generatedAt"]) > dt.datetime.fromisoformat(value["generatedAt"])):
             raise ValueError()
-        return notification_impact(historical)
+        return _legacy_notice_impact(historical, value)
     except (ValueError, TypeError, KeyError, RecursionError):
         raise EvidenceError("Existing notification archive did not prove its original report.") from None
 
@@ -992,7 +1029,7 @@ def sync_issue(api, value, report_commit, *, previous=None, notification_state=N
     marker = issue_marker(value["week"])
     fingerprint = _content_marker(value)
     impact = notification_impact(value)
-    impact_marker = "<!-- qpet-upstream-impact:v2 " + json.dumps(impact, sort_keys=True, separators=(",", ":")) + " -->"
+    impact_marker = "<!-- qpet-upstream-impact:v3 " + json.dumps(impact, sort_keys=True, separators=(",", ":")) + " -->"
     observation_marker = "<!-- qpet-upstream-observation:v1 commit=" + report_commit + " -->"
     existing = _find_issue(api, marker, include_previous=True)
     if existing is not None:

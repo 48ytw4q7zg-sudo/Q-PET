@@ -589,15 +589,16 @@ class WeeklyRulesTests(unittest.TestCase):
     def test_invalid_impact_marker_fails_without_notification_writes(self):
         value = report()
         for marker in ('{"rulesVersion":true,"sources":{}}', '{"rulesVersion":2,"sources":{"outside":"bad"}}'):
-            api = IssueApi()
-            weekly.sync_issue(api, value, AFTER)
-            api.items[0]["body"] = "\n".join("<!-- qpet-upstream-impact:v2 " + marker + " -->"
-                if line.startswith("<!-- qpet-upstream-impact:v2 ") else line
-                for line in api.items[0]["body"].splitlines())
-            api.calls.clear()
-            with self.subTest(marker=marker), self.assertRaises(weekly.EvidenceError):
-                weekly.sync_issue(api, next_week(value), "c" * 40)
-            self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+            for version in (2, 3):
+                api = IssueApi()
+                weekly.sync_issue(api, value, AFTER)
+                api.items[0]["body"] = "\n".join("<!-- qpet-upstream-impact:v" + str(version) + " " + marker + " -->"
+                    if line.startswith("<!-- qpet-upstream-impact:") else line
+                    for line in api.items[0]["body"].splitlines())
+                api.calls.clear()
+                with self.subTest(marker=marker, version=version), self.assertRaises(weekly.EvidenceError):
+                    weekly.sync_issue(api, next_week(value), "c" * 40)
+                self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
 
     def test_changed_risk_source_or_verification_advice_notifies_in_a_later_week(self):
         first = report()
@@ -778,6 +779,298 @@ class IssueApi:
             item.update(body)
             return item
         raise AssertionError((method, path, body))
+
+
+class WeeklySemanticIssueTests(unittest.TestCase):
+    @staticmethod
+    def complete_report(client=None):
+        warm = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        return report(client, previous=warm)
+
+    @staticmethod
+    def moved_tip(value, days=7, source_id="llbot"):
+        later = next_week(value, days)
+        row = next(row for row in later["sources"] if row["id"] == source_id)
+        head = row["headCommit"]
+        row["headCommit"] = "d" * 40
+        row["baseline"]["commit"] = "e" * 40
+        row["defaultBranch"] = "release/renamed"
+        row["changes"]["aheadBy"] += 1
+        row["changes"]["additions"] += 20
+        row["changes"]["deletions"] += 10
+        for document in row["documents"]:
+            document["commit"] = row["headCommit"]
+            document["url"] = document["url"].replace(head, row["headCommit"])
+        for link in row["links"]:
+            link["url"] = link["url"].replace(head, row["headCommit"])
+        weekly.validate(later)
+        return later
+
+    @staticmethod
+    def legacy_api(value, *, impact_marker=True, legacy_marker=False):
+        class ImmutableIssueApi(IssueApi):
+            def __init__(self):
+                super().__init__()
+                self.observed = copy.deepcopy(value)
+
+            def request(self, method, path, body=None, **kwargs):
+                if method == "GET" and path == "/contents/third_party/upstream-status.json?ref=" + AFTER:
+                    self.calls.append((method, path, body))
+                    outer = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": self.observed}
+                    return {"encoding": "base64", "content": base64.b64encode(json.dumps(outer).encode()).decode()}
+                return super().request(method, path, body, **kwargs)
+
+        api = ImmutableIssueApi()
+        weekly.sync_issue(api, value, AFTER)
+        lines = [line for line in api.items[0]["body"].splitlines() if not line.startswith("<!-- qpet-upstream-impact:")]
+        if impact_marker:
+            old_impact = {key: item for key, item in value.items() if key not in {"week", "generatedAt", "baseCommit"}}
+            digest = hashlib.sha256(json.dumps(old_impact, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+            lines.insert(2, "<!-- qpet-upstream-impact:v1 sha256=" + digest + " -->")
+        if legacy_marker:
+            lines[0] = "<!-- qpet-upstream-weekly:" + value["week"] + " -->"
+        api.items[0]["body"] = "\n".join(lines) + "\n"
+        api.calls.clear()
+        return api
+
+    def test_complete_unchanged_impact_ignores_tip_links_and_aggregate_statistics(self):
+        value = self.complete_report()
+        # Both observations retain the same explicit unclassified-change risk.
+        row = value["sources"][0]
+        row["changes"]["returnedFiles"] += 1
+        row["reasons"] = []
+        weekly._assess(row)
+        weekly.validate(value)
+        original = copy.deepcopy(value)
+        api = IssueApi()
+        first = weekly.sync_issue(api, value, AFTER)
+        stable = {key: item for key, item in value.items() if key not in {"generatedAt", "baseCommit"}}
+        digest = hashlib.sha256(json.dumps(stable, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        self.assertIn("<!-- qpet-upstream-weekly-content:" + digest + " -->", api.items[0]["body"])
+        api.items[0]["state"] = "closed"
+        body = api.items[0]["body"]
+        later = self.moved_tip(value)
+        row = later["sources"][0]
+        row["changes"]["returnedFiles"] += 1
+        row["reasons"] = []
+        weekly._assess(row)
+        for release in [row["stable"]] + row["previews"]:
+            release["url"] = release["url"].replace("/releases/tag/", "/tree/")
+        weekly.validate(later)
+        after = copy.deepcopy(later)
+        outcome = weekly.sync_issue(api, later, "f" * 40)
+        self.assertEqual((outcome["status"], outcome["number"]), ("unchanged", first["number"]))
+        self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
+        self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
+        self.assertEqual((api.items[0]["state"], api.items[0]["body"]), ("closed", body))
+        self.assertEqual(value, original)
+        self.assertEqual(later, after)
+
+    def test_code_patch_boundary_and_incomplete_evidence_keep_opaque_tip_identity(self):
+        class BoundedEvidence(EvidenceClient):
+            def __init__(self, kind):
+                super().__init__(truncated=kind == "300-files")
+                self.kind = kind
+
+            def get(self, repository, suffix):
+                if repository == weekly.SOURCES[0]["repository"] and suffix.startswith("/compare/"):
+                    if self.kind == "compare-failure":
+                        raise weekly.EvidenceError("temporary compare outage")
+                    value = super().get(repository, suffix)
+                    if type(self.kind) is int:
+                        item = next(item for item in value["files"] if item["filename"] == "src/onebot/websocket.py")
+                        item["patch"] = "+" * self.kind
+                    elif self.kind == "9-files":
+                        value["files"] += [{"filename": f"src/extra-{index}.py", "status": "modified",
+                                            "additions": 1, "deletions": 0, "patch": "+ change"} for index in range(2)]
+                    return value
+                return super().get(repository, suffix)
+
+        for kind in (399, 400, 401, 0, "9-files", "300-files", "compare-failure"):
+            with self.subTest(evidence=kind):
+                value = self.complete_report(BoundedEvidence(kind))
+                if kind in (399, 400, 401):
+                    # The producer historically leaves code truncation unmarked.
+                    self.assertFalse(value["sources"][0]["uncertainty"])
+                    self.assertFalse(value["sources"][0]["changes"]["truncated"])
+                api = IssueApi()
+                weekly.sync_issue(api, value, AFTER)
+                outcome = weekly.sync_issue(api, self.moved_tip(value), "f" * 40)
+                self.assertEqual(outcome["status"], "unchanged" if kind == 399 else "created")
+
+    def test_source_order_does_not_change_the_semantic_notice(self):
+        value = self.complete_report()
+        later = next_week(value)
+        later["sources"].reverse()
+        weekly.validate(later)
+        api = IssueApi()
+        weekly.sync_issue(api, value, AFTER)
+        self.assertEqual(weekly.sync_issue(api, later, "f" * 40)["status"], "unchanged")
+        self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
+
+    def test_legacy_coverage_cannot_advance_baseline_or_drop_tip(self):
+        for coverage in ("missing-file", "unflagged-300", "unknown", "behind", "diverged"):
+            with self.subTest(coverage=coverage):
+                value = self.complete_report()
+                row = next(row for row in value["sources"] if row["id"] == "maibot-docs")
+                if coverage == "missing-file":
+                    row["changes"]["relevantCount"] += 1
+                    row["changes"]["returnedFiles"] += 1
+                elif coverage == "unflagged-300":
+                    row["changes"]["returnedFiles"] = 300
+                else:
+                    row["changes"]["status"] = coverage
+                row["reasons"] = []
+                weekly._assess(row)
+                weekly.validate(value)
+                recovered = report(previous=value, at=NOW + dt.timedelta(days=7))
+                current = next(row for row in recovered["sources"] if row["id"] == "maibot-docs")
+                self.assertEqual(current["baseline"]["commit"], BEFORE)
+                later = self.moved_tip(value, source_id="maibot-docs")
+                later["sources"][-1]["baseline"] = copy.deepcopy(row["baseline"])
+                api = IssueApi()
+                weekly.sync_issue(api, value, AFTER)
+                self.assertEqual(weekly.sync_issue(api, later, "f" * 40)["status"], "created")
+
+    def test_actual_patch_path_release_and_validation_changes_still_notify(self):
+        for change in ("patch-tail", "path", "previous-path", "file-counts", "document", "release-summary", "release-commit", "validation"):
+            with self.subTest(change=change):
+                value = self.complete_report()
+                old_file = next(item for item in value["sources"][0]["changes"]["files"] if item["path"] == "src/onebot/websocket.py")
+                old_file["patch"] = "+ " + "x" * 300 + "old tail"
+                later = self.moved_tip(value)
+                row = later["sources"][0]
+                item = next(item for item in row["changes"]["files"] if item["path"] == "src/onebot/websocket.py")
+                if change == "patch-tail":
+                    item["patch"] = "+ " + "x" * 300 + "new tail"
+                elif change == "path":
+                    item["path"] = "src/onebot/renamed_websocket.py"
+                elif change == "previous-path":
+                    item["previousPath"] = "src/onebot/older_websocket.py"
+                elif change == "file-counts":
+                    item["additions"] += 1
+                elif change == "document":
+                    row["documents"][0]["excerpt"] += " Changed protocol guidance."
+                elif change == "release-summary":
+                    row["previews"][0]["summary"] += " Revised migration requirement."
+                elif change == "release-commit":
+                    row["previews"][0]["commit"] = "f" * 40
+                else:
+                    row["validation"].append("Check the new forward WebSocket contract.")
+                weekly.validate(later)
+                api = IssueApi()
+                first = weekly.sync_issue(api, value, AFTER)
+                outcome = weekly.sync_issue(api, later, "f" * 40)
+                self.assertEqual(outcome["status"], "created")
+                self.assertNotEqual(outcome["number"], first["number"])
+                self.assertEqual(weekly.sync_issue(api, later, "f" * 40)["status"], "unchanged")
+
+    def test_legacy_notice_uses_authenticated_original_for_semantic_comparison(self):
+        value = self.complete_report()
+        for impact_marker, legacy_marker in ((True, False), (False, False), (False, True)):
+            for days in (0, 7):
+                with self.subTest(impact_marker=impact_marker, legacy_marker=legacy_marker, days=days):
+                    api = self.legacy_api(value, impact_marker=impact_marker, legacy_marker=legacy_marker)
+                    body = api.items[0]["body"]
+                    later = next_week(value, days)
+                    # Old producers did not prove that patch cleaning was
+                    # lossless. Metadata can migrate quietly at the same SHAs.
+                    later["sources"][0]["changes"]["aheadBy"] += 1
+                    later["generatedAt"] = (NOW + dt.timedelta(days=days, hours=2)).isoformat()
+                    outcome = weekly.sync_issue(api, later, "f" * 40)
+                    self.assertEqual(outcome["status"], "unchanged")
+                    self.assertEqual(api.items[0]["body"], body)
+                    self.assertTrue(any("/contents/third_party/upstream-status.json?ref=" + AFTER == path for _, path, _ in api.calls))
+                    self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+                    # Semantic equality must not span a recorded recovery.
+                    state = {"schemaVersion": 1, "lastClearAt": (NOW + dt.timedelta(hours=1)).isoformat()}
+                    recurring = weekly.sync_issue(api, later, "f" * 40, notification_state=state)
+                    self.assertEqual(recurring["status"], "updated" if days == 0 else "created")
+
+    def test_legacy_semantic_comparison_rejects_changed_or_future_original_report(self):
+        value = self.complete_report()
+        for failure in ("digest", "future"):
+            with self.subTest(failure=failure):
+                api = self.legacy_api(value)
+                if failure == "digest":
+                    api.observed["sources"][0]["documents"][0]["excerpt"] += " altered evidence"
+                else:
+                    api.observed["generatedAt"] = (NOW + dt.timedelta(hours=1)).isoformat()
+                weekly.validate(api.observed)
+                original = copy.deepcopy(api.items)
+                with self.assertRaises(weekly.EvidenceError):
+                    weekly.sync_issue(api, self.moved_tip(value, days=0), "f" * 40)
+                self.assertEqual(api.items, original)
+                self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+
+    def test_both_concurrent_v2_formats_require_identity_for_quiet_migration(self):
+        # Captured from 9defa65 and 5ba6951 for the same complete_report fixture.
+        per_source = {"rulesVersion": 2, "sources": {
+            "astrbot": "28d8705a7628b01b62db59446df91d5327153df5ed415b502fd1669a9521d598",
+            "llbot": "be0e7e759954cdd0d6c7d5936ddc1e25508b8bf817bf583a775bd915b676e7c1",
+            "llbot-docs": "1f614ea07349d6c32053dcdfc193830762c8f8989c33ed33e518ecd488ad2e09",
+            "maiOneBot": "298b8ac2e8eef71d38c8035f5e401b075a2f4c1c4f68c9be452fd41aa7764a53",
+            "maibot": "f646ee81e34176924595f570f30c364edaedf0e03ebb92de3ab642f3d65c4f2a",
+            "maibot-docs": "17991b4b54abc1c327dc6e121215d0a595fc6fa4ebcc0c17d5c972a86fd0ce2a",
+            "ntqq": "d0a6056068c0b68ecb7147ef47490a9ed477cfe5654fdbccf39efe2adc333b0b",
+            "onebot11": "03f18d458894ebc410fbfcd3fc759f4863ec6bf20ffafcf6174573b48e8b13bc"}}
+        for payload in ("sha256=b2301432e46bf4fb94bcc8e5f39c23fb8ec90a5163569bd48422b738c335bcd4",
+                        json.dumps(per_source, sort_keys=True, separators=(",", ":"))):
+            with self.subTest(format="sha256" if payload.startswith("sha256") else "per-source"):
+                value = self.complete_report()
+                api = self.legacy_api(value, impact_marker=False)
+                lines = api.items[0]["body"].splitlines()
+                lines.insert(2, "<!-- qpet-upstream-impact:v2 " + payload + " -->")
+                api.items[0]["body"] = "\n".join(lines) + "\n"
+                original = copy.deepcopy(api.items)
+                self.assertEqual(weekly.sync_issue(api, next_week(value), "f" * 40)["status"], "unchanged")
+                self.assertEqual(api.items, original)
+                self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+                self.assertTrue(any("/contents/third_party/upstream-status.json?ref=" + AFTER == path for _, path, _ in api.calls))
+                later = self.moved_tip(value)
+                self.assertEqual(weekly.sync_issue(api, later, "f" * 40)["status"], "created")
+                self.assertEqual(weekly.sync_issue(api, next_week(later), "e" * 40)["status"], "unchanged")
+                self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
+
+    def test_authenticated_legacy_cleaned_patch_does_not_prove_cross_head_equivalence(self):
+        class ProtocolPatch(EvidenceClient):
+            def __init__(self, patch_text, head=AFTER):
+                super().__init__()
+                self.patch_text, self.head = patch_text, head
+
+            def get(self, repository, suffix):
+                value = super().get(repository, suffix.replace("?ref=" + self.head, "?ref=" + AFTER))
+                if repository == weekly.SOURCES[0]["repository"]:
+                    if unquote(urlsplit(suffix).path) == "/commits/release/docs":
+                        value["sha"] = self.head
+                    if suffix.startswith("/compare/"):
+                        value["files"] = [{"filename": "src/onebot/router.py", "status": "modified",
+                                           "additions": 1, "deletions": 0, "patch": self.patch_text}]
+                return value
+
+        warm = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        old = report(ProtocolPatch('+ route = "sess\u200bion"\n'), previous=warm)
+        # Reconstruct the valid record the former producer persisted: the Cf
+        # character was removed without recording uncertainty or truncation.
+        row = old["sources"][0]
+        row["uncertainty"], row["reasons"] = [], []
+        weekly._assess(row)
+        old["complete"] = all(not source["uncertainty"] for source in old["sources"])
+        weekly.validate(old)
+        current = report(ProtocolPatch('+ route = "session"\n', "c" * 40),
+                         previous=old, at=NOW + dt.timedelta(days=7))
+        self.assertEqual(row["changes"]["files"], current["sources"][0]["changes"]["files"])
+        self.assertNotEqual(row["headCommit"], current["sources"][0]["headCommit"])
+        self.assertFalse(current["sources"][0]["uncertainty"])
+        for previous in (None, old):
+            with self.subTest(previous_notes=previous is not None):
+                api = self.legacy_api(old)
+                self.assertEqual(weekly.sync_issue(api, current, "e" * 40, previous=previous)["status"], "created")
+                # Once the new producer has established v3, clean equivalent
+                # evidence can still advance without repeated notices.
+                later = self.moved_tip(current)
+                self.assertEqual(weekly.sync_issue(api, later, "f" * 40, previous=current)["status"], "unchanged")
+                self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
 
 
 class WeeklyNotificationRecoveryTests(unittest.TestCase):
