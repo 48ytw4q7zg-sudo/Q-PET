@@ -269,6 +269,8 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     weekly = report.get("weekly")
     if weekly is not None:
         weekly_report.validate(weekly)
+        weekly_report.validate_notification_state(weekly, report.get("weeklyNotification"))
+        weekly_report.validate_source_notification_state(weekly, report.get("weeklySourceNotification"))
     previous_tree = None
     old = api.request("GET", "/git/ref/" + reference[5:], missing=True)
     parents = []
@@ -810,18 +812,49 @@ def report_main_validation(value: dict) -> None:
 
 def notify_weekly(root: Path, commit: str) -> None:
     policy = policy_at(root)
-    status_ref(policy)
+    reference = status_ref(policy)
     if not policy.get("enabled"):
         return
     if not SHA.fullmatch(commit):
         raise WorkflowError("Weekly notification report identity is invalid.")
     api = GitHub(policy["repository"], os.environ.get("GH_TOKEN", ""))
+    def unchanged_notes():
+        notes = api.request("GET", "/git/ref/" + reference[5:])
+        if (not isinstance(notes, dict) or notes.get("ref") != reference
+                or not isinstance(notes.get("object"), dict)
+                or notes["object"].get("type") != "commit" or notes["object"].get("sha") != commit):
+            raise WorkflowError("The weekly report notes advanced; this stale notification was not published.")
+    unchanged_notes()
     identity = api.request("GET", "/git/commits/" + commit)
-    if not isinstance(identity, dict) or identity.get("sha") != commit:
+    if (not isinstance(identity, dict) or identity.get("sha") != commit
+            or not isinstance(identity.get("tree"), dict) or not isinstance(identity["tree"].get("sha"), str)
+            or not SHA.fullmatch(identity["tree"]["sha"])
+            or not isinstance(identity.get("parents"), list) or len(identity["parents"]) > 1):
         raise WorkflowError("Weekly notification report commit was not confirmed.")
     report = decode_report(api.request("GET", "/contents/" + STATUS_PATH + "?ref=" + commit))
     if report.get("weekly") is not None:
-        outcome = weekly_report.sync_issue(api, report["weekly"], commit)
+        previous = None
+        if identity["parents"]:
+            parent = identity["parents"][0]
+            previous_sha = parent.get("sha") if isinstance(parent, dict) else None
+            if not isinstance(previous_sha, str) or not SHA.fullmatch(previous_sha) or previous_sha == commit:
+                raise WorkflowError("The preceding weekly observation has an invalid commit identity.")
+            previous_identity = api.request("GET", "/git/commits/" + previous_sha)
+            if (not isinstance(previous_identity, dict) or previous_identity.get("sha") != previous_sha
+                    or not isinstance(previous_identity.get("tree"), dict)
+                    or not isinstance(previous_identity["tree"].get("sha"), str)
+                    or not SHA.fullmatch(previous_identity["tree"]["sha"])):
+                raise WorkflowError("The preceding weekly observation commit was not confirmed.")
+            prior_report = decode_report(api.request("GET", "/contents/" + STATUS_PATH + "?ref=" + previous_sha))
+            previous = prior_report.get("weekly")
+        # The sole notes parent contains even a quiet observation. Comparing
+        # only prior issues loses A -> no impact -> A recurrences. Invalid or
+        # unavailable predecessor data fails visibly instead of adopting an
+        # unrelated old report as the latest observation.
+        unchanged_notes()
+        outcome = weekly_report.sync_issue(api, report["weekly"], commit, previous=previous,
+                                          notification_state=report.get("weeklyNotification"),
+                                          source_notification_state=report.get("weeklySourceNotification"))
         print(json.dumps({"reportCommit": commit, "notification": outcome}, ensure_ascii=False))
 
 

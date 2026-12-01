@@ -311,7 +311,7 @@ class CompatibilityTests(unittest.TestCase):
         base = tree(**{"LICENSE": "same license", "package.json": json.dumps(package)})
         new = {**base, **tree(**{"package.json": json.dumps({**package, "version": "1.0.1"})})}
         policy = {"allowedMajor": 1}
-        lock = {"bootstrap": {}, "dependencies": {"node": {"major": 24}}}
+        lock = {"bootstrap": {}, "dependencies": {"node": {"major": 24, "version": "24.22.3"}}}
         check_compatibility("ntqq", policy, lock, base, new, {"candidateVersion": "1.0.1"}, {})
         with self.assertRaisesRegex(Blocked, "license"):
             check_compatibility("ntqq", policy, lock, base, {**new, **tree(LICENSE="new license")}, {"candidateVersion": "1.0.1"}, {})
@@ -319,6 +319,19 @@ class CompatibilityTests(unittest.TestCase):
             check_compatibility("ntqq", policy, lock, base, new, {"candidateVersion": "2.0.0"}, {})
         with self.assertRaisesRegex(Blocked, "package manager"):
             check_compatibility("ntqq", policy, lock, base, {**new, **tree(**{"package.json": json.dumps({**package, "version": "1.0.1", "packageManager": "npm@20.0.0"})})}, {"candidateVersion": "1.0.1"}, {})
+
+    def test_node_compatibility_uses_exact_reviewed_patch(self):
+        package = {"version": "1.0.1", "engines": {"node": ">=24.10.0,<25"},
+                   "scripts": {"build": "tsc", "check": "tsc"}}
+        incoming = tree(**{"LICENSE": "same license", "package.json": json.dumps(package)})
+        lock = {"bootstrap": {}, "dependencies": {"node": {"major": 24, "version": "24.22.3"}}}
+        check_compatibility("ntqq", {"allowedMajor": 1}, lock, incoming, incoming, {"candidateVersion": "1.0.1"}, {})
+        future = {**incoming, **tree(**{"package.json": json.dumps({**package, "engines": {"node": ">=24.23.0"}})})}
+        with self.assertRaisesRegex(Blocked, "Node"):
+            check_compatibility("ntqq", {"allowedMajor": 1}, lock, incoming, future, {"candidateVersion": "1.0.1"}, {})
+        del lock["dependencies"]["node"]["version"]
+        with self.assertRaisesRegex(Blocked, "Node"):
+            check_compatibility("ntqq", {"allowedMajor": 1}, lock, incoming, incoming, {"candidateVersion": "1.0.1"}, {})
 
 
 class TransactionTests(unittest.TestCase):

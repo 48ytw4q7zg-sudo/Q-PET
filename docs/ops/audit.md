@@ -1,5 +1,24 @@
 # Q-PET maintenance audit — 2026-11-30
 
+> Historical audit. The 2026-12-01 continuation and newly reproduced desktop-notice/document-coverage defects are tracked in [acceptance-followup-2026-12-01.md](acceptance-followup-2026-12-01.md). Preserve this original baseline; do not read its pending status as the current outcome.
+
+The installation snapshot below predates concurrent PR #29. Its cross-week notification review, recovered-risk regression and combined-source plan are recorded in [the 2026-12-01 audit](audit-2026-12-01.md), [change plan](change-plan.md) and the current [state checkpoint](../agent/STATE.md). Keep each historical inventory bound to its stated main and source head.
+
+## 2026-12-01 follow-up: merged suite and installation instructions
+
+This read-only snapshot was collected before the documentation/checksum repair. Baseline main: `de6b914578fd31c49605c0952c9271c7c89acbe1`; the only open PR was [#28](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/28), head `7b70bf9c87c861107cf941649335d2ab35e949a4`. Older sections below remain historical evidence, not a list of defects still present in this baseline.
+
+- [PR #27](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/27) merged the whole-program updater, optional native AstrBot event bridge, eight-source weekly evidence and private-data preservation. Main's [five-job suite](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46494253694) and [independent attestation](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46500493252) succeeded. Both fixed verification contexts were successful for this exact main SHA.
+- R1–R4 originated in [PR #10 review 6109207455](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/10#pullrequestreview-6109207455), and their fixes were re-reviewed in [PR #11 review 6110792920](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/11#pullrequestreview-6110792920). Current tests retain single-clock/restart reporting, exact-generation rollback, personal-file collision refusal and deleted-managed-file refusal. No duplicate four-fix PR series is needed.
+- [Manual rules-only weekly run 46494517149](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46494517149) succeeded; report generation, publication and conditional notification passed without a model API request. Its check-only validation/merge skips are intentional. The repository cron remains Monday 03:17 UTC / 11:17 Asia/Singapore; local checks run when Q-PET is running and online.
+- PR #28's [run 46543745689](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46543745689) failed resource verification for `README.md`, `INSTALL-WINDOWS.md`, `tools/Install-QPetSuite.ps1` and `tools/tests/suite-installer.tests.ps1`. Those files changed without regenerating `SHA256SUMS.txt`. Regenerate the ledger from the final tracked files; do not disable the check or accept the old run as evidence for a later head.
+- `INSTALL-WINDOWS.md` still named removed report/update buttons and component-only rollback. `UPSTREAM-UPDATES.md` still recommended manual installation for Q-PET itself despite the merged whole-suite updater. Verify replacement wording against `panel/www/suite.mjs`, the installer and `docs/ops/whole-suite-update.md`; retain all legacy/external-data refusal boundaries.
+- The authenticated Actions settings page was read on 2026-12-01: **Allow GitHub Actions to create and approve pull requests** was already checked; repository-default workflow token permissions were **read contents/packages**. No setting change was necessary. Main remained unprotected; the earlier protection save required GitHub Confirm access. This is an authentication gate, not permission to bypass it.
+- All fourteen pre-existing non-main branch heads were main ancestors (zero unique commits), with matching `archive/2026-12-01/<branch>` tags. Closed-unmerged #19/#20/#21/#22/#26 are included through preserved ancestry. PR #28 alone had one unique commit; retain it until reviewed and verified. Branch deletion still needs Q's confirmation of a fresh exact-SHA plan after the final merge.
+- Existing source/process and licence boundaries remain unchanged. The missing Q-PET root licence and material-specific redistribution rights are not resolved by this documentation repair; see [licence audit](license-audit.md) and [build boundaries](build-reproducibility.md). No combined offline distribution or relicensing is part of this follow-up.
+
+Before merge, review the final diff, verify the resource ledger and installer regression checks, and require all five suite jobs plus independent proof for the final PR head. Preserve the existing commit; use an ordinary revert PR if this follow-up needs reversal. Do not delete branches, rewrite main, weaken gates or modify personal runtime directories.
+
 ## Scope and immutable baseline
 
 Read-only audit completed before implementation. Repository: `48ytw4q7zg-sudo/Q-PET`.

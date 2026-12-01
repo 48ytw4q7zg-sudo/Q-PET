@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "verifiedOn": "2026-11-30",
   "platform": "windows-x64",
-  "description": "Q-PET 统一安装的直接组件锁定。下载后验证 SHA-256；运行时及第三方包的传递依赖不在此清单内。",
+  "description": "Q-PET 统一安装的直接组件和构建工具链锁定。下载后验证 SHA-256 或 SHA-512；第三方包的全部传递依赖不在此清单内。",
   "components": {
     "llbot": {
       "id": "llbot",
@@ -44,7 +44,7 @@
       "id": "astrbot",
       "version": "4.29.4",
       "package": "astrbot",
-      "python": "3.12",
+      "python": "3.12.16",
       "repository": "https://github.com/AstrBotDevs/AstrBot",
       "sourceCommit": "61335414433db721b3f7ecc93f90deafe0a59d78",
       "sourceArchiveUrl": "https://github.com/AstrBotDevs/AstrBot/archive/61335414433db721b3f7ecc93f90deafe0a59d78.zip",
@@ -74,7 +74,7 @@
       "id": "maibot",
       "version": "1.4.9",
       "package": "maibot",
-      "python": "3.13",
+      "python": "3.13.18",
       "repository": "https://github.com/Mai-with-u/MaiBot",
       "sourceCommit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
       "sourceArchiveUrl": "https://codeload.github.com/Mai-with-u/MaiBot/zip/8bcdd666dc6e490b41cadf0dd31532882bdea623",
@@ -196,14 +196,49 @@
   "dependencies": {
     "node": {
       "major": 24,
-      "metadataUrl": "https://nodejs.org/dist/index.json",
-      "checksumsUrlTemplate": "https://nodejs.org/dist/{version}/SHASUMS256.txt",
-      "versionPolicy": "latest-supported-patch-recorded-at-install"
+      "version": "24.22.3",
+      "versionPolicy": "exact-reviewed-version",
+      "checksumsUrl": "https://nodejs.org/dist/v24.22.3/SHASUMS256.txt",
+      "artifact": {
+        "url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip",
+        "filename": "node-v24.22.3-win-x64.zip",
+        "kind": "zip",
+        "sha256": "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f"
+      },
+      "archiveRoot": "node-v24.22.3-win-x64",
+      "entryPoint": "node.exe",
+      "requiredFiles": ["node.exe", "node_modules/npm/bin/npm-cli.js", "LICENSE"]
     },
     "dotnet": {
       "major": 10,
+      "version": "10.0.404",
+      "versionPolicy": "exact-reviewed-version",
       "metadataUrl": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json",
-      "versionPolicy": "latest-sdk-patch-recorded-at-install"
+      "artifact": {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-win-x64.zip",
+        "filename": "dotnet-sdk-10.0.404-win-x64.zip",
+        "kind": "zip",
+        "sha512": "330ddd2665b43cd2e428216a0d8ea1ac7bb19b5434fdc530e62010dc3b52823a620bf95489d628e1ed6f5122401793ee4887cca4a019122361a1231497f632ee"
+      },
+      "entryPoint": "dotnet.exe",
+      "requiredFiles": ["dotnet.exe", "sdk/10.0.404/dotnet.dll", "sdk/10.0.404/MSBuild.dll"]
+    },
+    "python": {
+      "provider": "uv-managed-cpython",
+      "uvVersion": "0.13.10",
+      "metadataUrl": "https://github.com/astral-sh/uv/blob/e3e7c1eacb980339352a5ad69affcd3b6c206c92/crates/uv-python-managed/download-metadata.json",
+      "runtimes": {
+        "3.12.16": {
+          "build": "20261124",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+          "sha256": "96694b50dcfde13d56e40346ddaa552a9cd650290e9b933cecf83c1d82226960"
+        },
+        "3.13.18": {
+          "build": "20261124",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.13.18%2B20261124-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+          "sha256": "a455077dd29dd8637b3ab6d745fc0a210d3504a0dd6bd31195ce1e11a81ec9ae"
+        }
+      }
     }
   },
   "bootstrap": {

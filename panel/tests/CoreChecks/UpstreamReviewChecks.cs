@@ -31,6 +31,7 @@ internal static class UpstreamReviewChecks
         var ready = true;
         var available = true;
         var phase = "normal";
+        var observedPatch = "";
         var modelMode = "valid";
         var calls = new ConcurrentQueue<string>();
         var originalRequests = new ConcurrentQueue<(string Host, string Scheme, bool Credentials)>();
@@ -136,6 +137,7 @@ internal static class UpstreamReviewChecks
                 });
             if (path.Contains("/compare/") && phase == "priority-rules") return Results.Json(new
             {
+                status = "ahead",
                 files = new[]
                 {
                     new { filename = "LICENSE", status = "modified", patch = "+ Changed terms.", additions = 1, deletions = 1 },
@@ -143,20 +145,27 @@ internal static class UpstreamReviewChecks
                     new { filename = "dependencies/runtime.txt", status = "modified", patch = "+ Changed dependency.", additions = 2, deletions = 1 },
                 },
             });
-            if (path.Contains("/compare/")) return Results.Json(new
+            if (path.Contains("/compare/"))
             {
-                files = phase == "many-docs" ? Enumerable.Range(0, 9).Select(index => new
-                { filename = "docs/onebot-" + index + ".md", status = "modified", patch = "+ Updated protocol documentation." }).Concat(new[]
+                var comparison = JsonSerializer.SerializeToNode(new
                 {
-                    new { filename = "src/platform/host_gateway_ws.py", status = "modified", patch = "+ Critical forward WebSocket receipt contract." },
-                    new { filename = "build/requirements.txt", status = "modified", patch = "+ Changed runtime dependency." },
-                }).Concat(cooperationPaths.Select(filename => new
-                { filename, status = "modified", patch = "+ Cooperative trigger and dialogue contract changed." })).ToArray() : new[]
-                {
-                    new { filename = "docs/onebot-v11.md", status = "modified", patch = "+ Forward WebSocket compatibility and receipt shape changed." },
-                    new { filename = "src/plugin_gateway.py", status = "modified", patch = "+ Recheck authenticated session before file dispatch." },
-                },
-            });
+                    status = phase == "unknown-status" ? "unknown" : "ahead",
+                    files = phase == "many-docs" ? Enumerable.Range(0, 9).Select(index => new
+                    { filename = "docs/onebot-" + index + ".md", status = "modified", patch = "+ Updated protocol documentation." }).Concat(new[]
+                    {
+                        new { filename = "src/platform/host_gateway_ws.py", status = "modified", patch = "+ Critical forward WebSocket receipt contract." },
+                        new { filename = "build/requirements.txt", status = "modified", patch = "+ Changed runtime dependency." },
+                    }).Concat(cooperationPaths.Select(filename => new
+                    { filename, status = "modified", patch = "+ Cooperative trigger and dialogue contract changed." })).ToArray() : new[]
+                    {
+                        new { filename = "docs/onebot-v11.md", status = "modified", patch = phase == "lossy-patch" ? observedPatch :
+                            phase == "clipped-patch" ? "+ Forward WebSocket " + new string('x', 300) + tipSha : "+ Forward WebSocket compatibility and receipt shape changed." },
+                        new { filename = "src/plugin_gateway.py", status = "modified", patch = "+ Recheck authenticated session before file dispatch." },
+                    },
+                })!;
+                if (phase == "missing-status") comparison.AsObject().Remove("status");
+                return Results.Json(comparison);
+            }
             if (path.EndsWith("/readme"))
             {
                 if (phase == "disable-before-model") ready = false;
@@ -809,7 +818,7 @@ internal static class UpstreamReviewChecks
             }
             phase = "normal";
             modelMode = "valid";
-            foreach (var corrupt in new[] { "null-evidence", "null-component", "null-validation", "forged-link", "duplicate-evidence", "missing-report", "null-change-paths", "unknown-change-area" })
+            foreach (var corrupt in new[] { "null-evidence", "null-component", "null-validation", "forged-link", "duplicate-evidence", "missing-report", "null-change-paths", "unknown-change-area", "notice-evidence-version", "weekly-evidence-version" })
             {
                 var corruptedRoot = Path.Combine(temporaryRoot, "upstream-review-corrupt-" + corrupt, "state");
                 Directory.CreateDirectory(corruptedRoot);
@@ -824,6 +833,8 @@ internal static class UpstreamReviewChecks
                     case "missing-report": value["report"] = null; break;
                     case "null-change-paths": value["report"]!["evidence"]![2]!["changes"]!["paths"] = null; break;
                     case "unknown-change-area": value["report"]!["evidence"]![2]!["changes"]!["areas"] = new JsonArray("execute-model-command"); break;
+                    case "notice-evidence-version": value["report"]!["noticeEvidenceVersion"] = 2; break;
+                    case "weekly-evidence-version": value["report"]!["weeklyEvidenceVersion"] = 2; break;
                 }
                 var broken = value.ToJsonString();
                 var file = Path.Combine(corruptedRoot, "upstream-review.json");
@@ -834,6 +845,549 @@ internal static class UpstreamReviewChecks
                 check(result.AttemptStatus == "failed" && result.Report is null && modelCalls == beforeModel && calls.Count == requestCount &&
                     File.ReadAllText(file) == broken && !JsonSerializer.Serialize(result).Contains("untrusted.example.invalid"),
                     "damaged persisted report fails closed without calls, link exposure or silent record replacement: " + corrupt);
+            }
+
+            phase = "normal"; ready = true; modelMode = "valid"; weekly = null;
+            foreach (var component in local.Components)
+            {
+                component.InstalledCommit = beforeSha;
+                component.InstalledVersion = "1.0.0";
+            }
+            using (var sameImpact = Service("impact-read"))
+            {
+                var firstImpact = await sameImpact.CheckAsync(CancellationToken.None);
+                check(firstImpact.Unread && !sameImpact.MarkRead(firstImpact.Report!.Id).Unread,
+                    "an observed impact can be acknowledged before its next weekly review");
+                clock = clock.AddDays(7);
+                modelMode = "downplay";
+                var repeatedImpact = await sameImpact.CheckAsync(CancellationToken.None);
+                check(repeatedImpact.Report!.Id != firstImpact.Report!.Id && repeatedImpact.Report.GeneratedAt > firstImpact.Report.GeneratedAt &&
+                    repeatedImpact.Report.Components[0].Summary != firstImpact.Report.Components[0].Summary && !repeatedImpact.Unread,
+                    "identical upstream impact stays read across weeks even when report identity, timestamp and model wording change");
+                check(!repeatedImpact.NoticePending && !sameImpact.ClaimNotice(repeatedImpact.Report.Id).Claimed,
+                    "acknowledged repeated impact does not acquire a new desktop notification");
+            }
+
+            modelMode = "valid";
+            using (var notices = Service("impact-notices"))
+            {
+                var firstImpact = await notices.CheckAsync(CancellationToken.None);
+                var firstId = firstImpact.Report!.Id;
+                check(firstImpact.Unread && firstImpact.NoticePending && !notices.ClaimNotice("stale-report").Claimed,
+                    "a fresh impact is pending but a stale report cannot claim its desktop notification");
+                var file = Path.Combine(temporaryRoot, "upstream-review-impact-notices", "state", "upstream-review.json");
+                var saved = JsonNode.Parse(File.ReadAllText(file))!;
+                saved["futurePreference"] = new JsonObject { ["keep"] = new JsonArray("opaque", 7, true) };
+                var original = saved.ToJsonString();
+                File.WriteAllText(file, original);
+                using (var lease = new FileStream(Path.ChangeExtension(file, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var busy = notices.ClaimNotice(firstId);
+                    check(!busy.Claimed && busy.Review.Unread && busy.Review.NoticePending && File.ReadAllText(file) == original,
+                        "a leased notification state is not changed or reported as claimed");
+                }
+                Directory.CreateDirectory(file + ".tmp");
+                try
+                {
+                    var failed = notices.ClaimNotice(firstId);
+                    check(!failed.Claimed && failed.Review.Unread && failed.Review.NoticePending && File.ReadAllText(file) == original,
+                        "failed durable notification saves preserve both pending and unread state");
+                }
+                finally { Directory.Delete(file + ".tmp"); }
+                using var competing = Service("impact-notices");
+                var claims = await Task.WhenAll(Task.Run(() => notices.ClaimNotice(firstId)), Task.Run(() => competing.ClaimNotice(firstId)));
+                check(claims.Count(item => item.Claimed) == 1 && notices.Get() is { Unread: true, NoticePending: false },
+                    "only one instance wins the durable notification claim while the report stays unread");
+                var retained = JsonNode.Parse(File.ReadAllText(file))!;
+                check(retained["schemaVersion"]!.GetValue<int>() == 1 &&
+                    JsonNode.DeepEquals(retained["futurePreference"], saved["futurePreference"]),
+                    "delivery recording retains the v1 schema and unknown personal state fields");
+                using (var reopened = Service("impact-notices"))
+                {
+                    check(reopened.Get() is { Unread: true, NoticePending: false } && !reopened.ClaimNotice(firstId).Claimed,
+                        "delivered but unread impact survives restart without another desktop bubble");
+                }
+                notices.SetEnabled(false); notices.SetEnabled(true);
+                var oldDue = notices.Get().NextDueAt;
+                clock = clock.AddDays(7); modelMode = "downplay";
+                var repeated = await notices.CheckAsync(CancellationToken.None);
+                check(repeated.Report!.Id != firstId && repeated.Unread && !repeated.NoticePending &&
+                    repeated.NextDueAt == oldDue!.Value.AddDays(7) && !notices.ClaimNotice(repeated.Report.Id).Claimed,
+                    "unchanged weekly impact inherits delivery independently of unread state and without changing cadence");
+                clock = clock.AddDays(7); ready = false;
+                var rulesOnly = await notices.CheckAsync(CancellationToken.None);
+                check(rulesOnly.Report is { ModelAssisted: false } && rulesOnly.Unread && !rulesOnly.NoticePending,
+                    "changing only model availability retains the same notified impact without fabricating acknowledgement");
+                ready = true; clock = clock.AddDays(7); tipSha = new string('e', 40);
+                var unrelatedHead = await notices.CheckAsync(CancellationToken.None);
+                check(unrelatedHead.Unread && !unrelatedHead.NoticePending,
+                    "an unrelated head advance with identical relevant patches does not repeat an existing notification");
+                clock = clock.AddDays(7); phase = "migration-only";
+                var changed = await notices.CheckAsync(CancellationToken.None);
+                check(changed.Unread && changed.NoticePending && notices.ClaimNotice(changed.Report!.Id).Claimed,
+                    "changed configuration migration evidence creates a fresh durable desktop notification");
+                notices.MarkRead(changed.Report!.Id);
+                clock = clock.AddDays(7); tipSha = new string('a', 40); phase = "normal";
+                var reverted = await notices.CheckAsync(CancellationToken.None);
+                check(reverted.Unread && reverted.NoticePending && notices.ClaimNotice(reverted.Report!.Id).Claimed,
+                    "A to B to A compares adjacent impact and does not suppress a returned condition using older history");
+                var reference = reverted.Report! with { NoticeImpacts = null };
+                var fingerprint = UpstreamReview.ImpactFingerprint(reference);
+                foreach (var field in new[] { "risk", "scope", "validation", "evidence" })
+                {
+                    var rows = reference.Components.ToArray();
+                    var proofs = reference.Evidence.ToArray();
+                    if (field == "risk") rows[0] = rows[0] with { Risk = rows[0].Risk == "high" ? "medium" : "high" };
+                    if (field == "scope") rows[0] = rows[0] with { Impact = rows[0].Impact + " Additional affected interface." };
+                    if (field == "validation") rows[0] = rows[0] with { Validation = ["Check the revised contract."] };
+                    if (field == "evidence") proofs[0] = proofs[0] with { Excerpt = "Changed official release evidence." };
+                    check(UpstreamReview.ImpactFingerprint(reference with { Components = rows, Evidence = proofs }) != fingerprint,
+                        "material rules or evidence changes remain part of notification identity: " + field);
+                }
+                var corrupt = JsonNode.Parse(File.ReadAllText(file))!;
+                corrupt["notifiedReportId"] = firstId + "\n";
+                var broken = corrupt.ToJsonString();
+                File.WriteAllText(file, broken);
+                using var invalidNotice = Service("impact-notices");
+                check(!invalidNotice.ClaimNotice(reverted.Report!.Id).Claimed && invalidNotice.Get().Report is null &&
+                    File.ReadAllText(file) == broken, "malformed persisted notification IDs fail closed without rewriting state");
+            }
+
+            JsonObject CoupledWeekly()
+            {
+                var result = UpstreamChecks.WeeklyFixture(clock, "maibot-docs", "high");
+                result["sources"]![4]!["potentialImpact"] = true;
+                result["sources"]![4]!["risk"] = "high";
+                return result;
+            }
+            ready = false; modelMode = "valid"; weekly = CoupledWeekly();
+            using (var coupled = Service("impact-weekly-coupled-order"))
+            {
+                var first = await coupled.CheckAsync(CancellationToken.None);
+                coupled.MarkRead(first.Report!.Id);
+                var digest = UpstreamReview.ImpactFingerprint(first.Report);
+                clock = clock.AddDays(7); weekly = CoupledWeekly();
+                weekly["sources"] = new JsonArray(weekly["sources"]!.AsArray().Reverse().Select(item => item!.DeepClone()).ToArray());
+                var repeated = await coupled.CheckAsync(CancellationToken.None);
+                check(UpstreamReview.ImpactFingerprint(repeated.Report!) == digest && !repeated.Unread && !repeated.NoticePending,
+                    "reordering simultaneous component and documentation impacts does not repeat an existing notification");
+            }
+            JsonObject CompleteWeekly()
+            {
+                var value = UpstreamChecks.WeeklyFixture(clock, "maibot-docs", "high");
+                foreach (var row in value["sources"]!.AsArray())
+                {
+                    row!["patchEvidenceVersion"] = 1;
+                    var affected = row!["id"]!.GetValue<string>() == "maibot-docs";
+                    row["changes"] = JsonSerializer.SerializeToNode(new
+                    {
+                        status = affected ? "ahead" : "identical", relevantCount = affected ? 1 : 0, returnedFiles = affected ? 1 : 0, truncated = false,
+                        files = affected ? new[] { new { path = "zh/develop/plugin/message-gateway.md", previousPath = "", status = "modified",
+                            additions = 1, deletions = 1, categories = new[] { "documentation", "protocol" }, patch = "+ require scoped message receipts" } } : [],
+                    });
+                    row["stable"] = null; row["previews"] = new JsonArray(); row["documents"] = new JsonArray();
+                }
+                return value;
+            }
+            ready = false; modelMode = "valid";
+            weekly = CompleteWeekly();
+            using (var officialImpact = Service("impact-weekly"))
+            {
+                var first = await officialImpact.CheckAsync(CancellationToken.None);
+                officialImpact.MarkRead(first.Report!.Id);
+                var digest = UpstreamReview.ImpactFingerprint(first.Report);
+                clock = clock.AddDays(7);
+                weekly = CompleteWeekly();
+                weekly["baseCommit"] = new string('e', 40); weeklyCommit = new string('9', 40);
+                weekly["sources"] = new JsonArray(weekly["sources"]!.AsArray().Reverse().Select(item => item!.DeepClone()).ToArray());
+                var repeated = await officialImpact.CheckAsync(CancellationToken.None);
+                check(UpstreamReview.ImpactFingerprint(repeated.Report!) == digest && !repeated.Unread && !repeated.NoticePending,
+                    "weekly date, report container, controller commits and source order do not change otherwise identical upstream evidence");
+                clock = clock.AddDays(7);
+                weekly = CompleteWeekly();
+                foreach (var source in weekly["sources"]!.AsArray())
+                {
+                    source!["headCommit"] = new string('e', 40);
+                    source["baseline"] = new JsonObject { ["commit"] = new string('e', 40) };
+                    source["changes"]!["aheadBy"] = 99; source["changes"]!["behindBy"] = 0;
+                    source["changes"]!["returnedFiles"] = 25; source["changes"]!["additions"] = 300;
+                    source["changes"]!["deletions"] = 120;
+                }
+                var metadataOnly = await officialImpact.CheckAsync(CancellationToken.None);
+                check(UpstreamReview.ImpactFingerprint(metadataOnly.Report!) == digest && !metadataOnly.Unread && !metadataOnly.NoticePending,
+                    "official source heads, moving comparison bases and nonsemantic diff totals do not repeat a recorded impact");
+                clock = clock.AddDays(7);
+                weekly = CompleteWeekly();
+                weekly["sources"]![7]!["validation"] = new JsonArray("Verify the changed documentation contract.");
+                var newAdvice = await officialImpact.CheckAsync(CancellationToken.None);
+                check(UpstreamReview.ImpactFingerprint(newAdvice.Report!) != digest && newAdvice.Unread && newAdvice.NoticePending,
+                    "official evidence and verification advice outside the display projection still create a new notification");
+                officialImpact.MarkRead(newAdvice.Report!.Id);
+                clock = clock.AddDays(7);
+                weekly = UpstreamChecks.WeeklyFixture(clock);
+                var resolvedDocumentation = await officialImpact.CheckAsync(CancellationToken.None);
+                check(resolvedDocumentation.Report is { PotentialImpact: true } && !resolvedDocumentation.Unread && !resolvedDocumentation.NoticePending,
+                    "rolling documentation baseline convergence does not repeat unchanged local component risks");
+                clock = clock.AddDays(7);
+                weekly = CompleteWeekly();
+                weekly["sources"]![7]!["validation"] = new JsonArray("Verify the changed documentation contract.");
+                var returnedDocumentation = await officialImpact.CheckAsync(CancellationToken.None);
+                check(returnedDocumentation.Unread && returnedDocumentation.NoticePending,
+                    "a previously resolved documentation impact alerts again when it returns");
+            }
+
+            ready = false; phase = "clipped-patch"; weekly = UpstreamChecks.WeeklyFixture(clock);
+            using (var clipped = Service("impact-clipped-patch"))
+            {
+                var firstClipped = await clipped.CheckAsync(CancellationToken.None);
+                check(firstClipped.Report!.Evidence.Any(item => item.Changes?.Truncated == true),
+                    "a per-file patch shortened to the bounded excerpt is explicitly incomplete");
+                clipped.MarkRead(firstClipped.Report.Id);
+                clock = clock.AddDays(7); tipSha = new string('e', 40); weekly = UpstreamChecks.WeeklyFixture(clock);
+                var changedTail = await clipped.CheckAsync(CancellationToken.None);
+                check(changedTail.Unread && changedTail.NoticePending,
+                    "a changed upstream patch beyond the retained excerpt is not suppressed when the visible prefix is unchanged");
+            }
+            foreach (var (name, removed) in new[] { ("format", "\u200b"), ("control", "\u0007") })
+            {
+                // Literal escape text and permitted newlines/tabs remain intact.
+                // Real format/control characters inside a token are different
+                // source bytes even when the safe display removes them.
+                const string plainPatch = "+ return \"session\"; // literal \\u200b\n+\tuse(token);";
+                ready = false; phase = "lossy-patch"; observedPatch = plainPatch; tipSha = new string('a', 40);
+                weekly = UpstreamChecks.WeeklyFixture(clock);
+                using var lossy = Service("impact-lossy-" + name);
+                var initial = await lossy.CheckAsync(CancellationToken.None);
+                var originalProof = initial.Report!.Evidence.Single(item => item.Id == "llbot-changes");
+                check(originalProof.Changes is { Truncated: false } && originalProof.Excerpt.Contains(plainPatch),
+                    "literal escape text and permitted whitespace remain complete evidence: " + name);
+                var initialClaim = lossy.ClaimNotice(initial.Report.Id);
+                check(initialClaim.Claimed && initialClaim.Review.Unread && !initialClaim.Review.NoticePending,
+                    "the original impact is durably notified without marking it read: " + name);
+                lossy.MarkRead(initial.Report.Id);
+
+                clock = clock.AddDays(7); tipSha = new string('e', 40);
+                observedPatch = plainPatch.Replace("session", "sess" + removed + "ion");
+                weekly = UpstreamChecks.WeeklyFixture(clock);
+                var changed = await lossy.CheckAsync(CancellationToken.None);
+                var changedProof = changed.Report!.Evidence.Single(item => item.Id == "llbot-changes");
+                check(changedProof.Excerpt == originalProof.Excerpt && changed.Unread && changed.NoticePending,
+                    "a source token changed by a discarded character reopens its previously notified impact: " + name);
+                var changedClaim = lossy.ClaimNotice(changed.Report.Id);
+                check(changedProof.Changes is { Truncated: true } && changedClaim.Claimed && changedClaim.Review.Unread,
+                    "lossy display sanitization records incomplete evidence and a fresh durable notice: " + name);
+                lossy.MarkRead(changed.Report.Id);
+
+                clock = clock.AddDays(7); tipSha = new string('f', 40);
+                observedPatch = plainPatch.Replace("session", "s" + removed + "ession");
+                weekly = UpstreamChecks.WeeklyFixture(clock);
+                var changedAgain = await lossy.CheckAsync(CancellationToken.None);
+                check(changedAgain.Report!.Evidence.Single(item => item.Id == "llbot-changes").Excerpt == originalProof.Excerpt &&
+                    changedAgain.Unread && changedAgain.NoticePending && lossy.ClaimNotice(changedAgain.Report.Id).Claimed,
+                    "successive lossy source changes retain head identity when every displayed patch is equal: " + name);
+            }
+            tipSha = new string('a', 40);
+            ready = false; phase = "many-docs"; weekly = UpstreamChecks.WeeklyFixture(clock);
+            using (var incomplete = Service("impact-incomplete"))
+            {
+                var initial = await incomplete.CheckAsync(CancellationToken.None);
+                incomplete.MarkRead(initial.Report!.Id);
+                clock = clock.AddDays(7); tipSha = new string('e', 40); weekly = UpstreamChecks.WeeklyFixture(clock);
+                var changedUnseen = await incomplete.CheckAsync(CancellationToken.None);
+                check(changedUnseen.Unread && changedUnseen.NoticePending,
+                    "truncated local evidence retains its source head so unseen changed files cannot be deduplicated as proven unchanged");
+                phase = "normal"; clock = clock.AddDays(7);
+                weekly = UpstreamChecks.WeeklyFixture(clock, "maibot-docs", "high");
+                weekly["complete"] = false;
+                weekly["sources"]![7]!["uncertainty"] = new JsonArray("The bounded document evidence is incomplete.");
+                weekly["sources"]![7]!["changes"] = new JsonObject { ["truncated"] = true, ["returnedFiles"] = 300, ["relevantCount"] = 300 };
+                var partial = await incomplete.CheckAsync(CancellationToken.None);
+                incomplete.MarkRead(partial.Report!.Id);
+                clock = clock.AddDays(7);
+                weekly["week"] = UpstreamMaintenance.WeekOf(clock); weekly["generatedAt"] = JsonValue.Create(clock);
+                weekly["sources"]![7]!["headCommit"] = new string('f', 40);
+                var changedCoverage = await incomplete.CheckAsync(CancellationToken.None);
+                check(changedCoverage.Unread && changedCoverage.NoticePending,
+                    "incomplete official weekly evidence retains its head and coverage when visible patch samples are unchanged");
+                clock = clock.AddDays(7);
+                weekly = UpstreamChecks.WeeklyFixture(clock, "maibot-docs", "high");
+                weekly["sources"]![7]!["changes"] = new JsonObject { ["truncated"] = false, ["status"] = "ahead",
+                    ["files"] = new JsonArray(new JsonObject { ["path"] = "src/gateway.py", ["status"] = "modified", ["patch"] = new string('x', 400) }) };
+                var legacyClipped = await incomplete.CheckAsync(CancellationToken.None);
+                incomplete.MarkRead(legacyClipped.Report!.Id);
+                clock = clock.AddDays(7);
+                weekly["week"] = UpstreamMaintenance.WeekOf(clock); weekly["generatedAt"] = JsonValue.Create(clock);
+                weekly["sources"]![7]!["headCommit"] = new string('f', 40);
+                var legacyTail = await incomplete.CheckAsync(CancellationToken.None);
+                check(legacyTail.Unread && legacyTail.NoticePending,
+                    "legacy weekly patches at the 400-character bound retain source identity even without a truncation flag");
+            }
+
+            ready = false; weekly = null;
+            foreach (var component in local.Components) component.InstalledCommit = beforeSha;
+            foreach (var boundary in new[] { "unknown-status", "missing-status" })
+            {
+                phase = boundary; tipSha = new string('a', 40);
+                using var conservative = Service("impact-unverified-ancestry-" + boundary);
+                var first = await conservative.CheckAsync(CancellationToken.None);
+                conservative.ClaimNotice(first.Report!.Id); conservative.MarkRead(first.Report.Id);
+                clock = clock.AddMinutes(16); tipSha = new string('e', 40);
+                var unknownChange = await conservative.CheckAsync(CancellationToken.None, manual: true);
+                check(unknownChange.Unread && unknownChange.NoticePending && conservative.ClaimNotice(unknownChange.Report!.Id).Claimed,
+                    "unverified compare ancestry at a new source SHA cannot claim equivalent impact: " + boundary);
+                clock = clock.AddMinutes(16);
+                var repeatedGap = await conservative.CheckAsync(CancellationToken.None, manual: true);
+                check(repeatedGap.Unread && !repeatedGap.NoticePending,
+                    "the same unverified ancestry gap is not notified again after its durable claim: " + boundary);
+            }
+            tipSha = new string('a', 40);
+
+            ready = false; phase = "normal"; weekly = UpstreamChecks.WeeklyFixture(clock);
+            using (var recurrence = Service("impact-recurrence"))
+            {
+                var observed = await recurrence.CheckAsync(CancellationToken.None);
+                recurrence.ClaimNotice(observed.Report!.Id);
+                recurrence.MarkRead(observed.Report.Id);
+                // Emulate a pre-notification-state installation without changing
+                // its timestamps, settings, or acknowledgement.
+                var file = Path.Combine(temporaryRoot, "upstream-review-impact-recurrence", "state", "upstream-review.json");
+                var legacy = JsonNode.Parse(File.ReadAllText(file))!;
+                legacy["rules"]!["report"]!.AsObject().Remove("noticeImpacts");
+                File.WriteAllText(file, legacy.ToJsonString());
+                clock = clock.AddDays(7); weekly = UpstreamChecks.WeeklyFixture(clock);
+                var migrated = await recurrence.CheckAsync(CancellationToken.None);
+                check(!migrated.Unread && !migrated.NoticePending && migrated.Report!.NoticeImpacts is not null,
+                    "a legacy acknowledged report acquires its detailed impact baseline without an upgrade notification");
+                clock = clock.AddDays(7); phase = "unchanged"; weekly = UpstreamChecks.WeeklyFixture(clock);
+                foreach (var component in local.Components)
+                {
+                    component.InstalledCommit = new string('d', 40);
+                    component.InstalledVersion = "2.0.0";
+                }
+                var resolved = await recurrence.CheckAsync(CancellationToken.None);
+                check(resolved.Report is { PotentialImpact: false } && !resolved.Unread && !resolved.NoticePending,
+                    "a fully resolved integration observation remains quiet and advances the observation baseline");
+                clock = clock.AddDays(7); phase = "normal"; weekly = UpstreamChecks.WeeklyFixture(clock);
+                foreach (var component in local.Components)
+                {
+                    component.InstalledCommit = beforeSha;
+                    component.InstalledVersion = "1.0.0";
+                }
+                var returned = await recurrence.CheckAsync(CancellationToken.None);
+                check(returned.Unread && returned.NoticePending,
+                    "A to no-impact to A reopens a real regression even when its earlier notification was acknowledged");
+                clock = clock.AddDays(7); weekly = UpstreamChecks.WeeklyFixture(clock);
+                var pendingAgain = await recurrence.CheckAsync(CancellationToken.None);
+                check(pendingAgain.Unread && pendingAgain.NoticePending && recurrence.ClaimNotice(pendingAgain.Report!.Id).Claimed,
+                    "an unclaimed regression remains pending when another identical observation is persisted before desktop delivery");
+            }
+            ready = false; phase = "unchanged";
+            foreach (var component in local.Components) component.InstalledCommit = new string('d', 40);
+            foreach (var gap in new[] { "missing-status", "missing-file-evidence" })
+            {
+                JsonObject WeeklyGap()
+                {
+                    var value = CompleteWeekly();
+                    var changes = value["sources"]![7]!["changes"]!.AsObject();
+                    if (gap == "missing-status") changes.Remove("status");
+                    else changes["relevantCount"] = 2;
+                    return value;
+                }
+                weekly = WeeklyGap();
+                using var gapReview = Service("audit-weekly-coverage-" + gap);
+                var first = await gapReview.CheckAsync(CancellationToken.None);
+                gapReview.ClaimNotice(first.Report!.Id); gapReview.MarkRead(first.Report.Id);
+                clock = clock.AddDays(7); weekly = WeeklyGap();
+                weekly["sources"]![7]!["headCommit"] = new string('6', 40);
+                var changed = await gapReview.CheckAsync(CancellationToken.None);
+                check(changed.Unread && changed.NoticePending,
+                    "weekly evidence without complete comparison proof cannot suppress a changed source: " + gap);
+            }
+            weekly = CompleteWeekly();
+            using (var legacyWeekly = Service("audit-legacy-weekly-new-impact"))
+            {
+                var first = await legacyWeekly.CheckAsync(CancellationToken.None);
+                legacyWeekly.ClaimNotice(first.Report!.Id); legacyWeekly.MarkRead(first.Report.Id);
+                var path = Path.Combine(temporaryRoot, "upstream-review-audit-legacy-weekly-new-impact", "state", "upstream-review.json");
+                var cache = JsonNode.Parse(File.ReadAllText(path))!;
+                cache["rules"]!["report"]!.AsObject().Remove("noticeImpacts");
+                File.WriteAllText(path, cache.ToJsonString());
+                clock = clock.AddDays(7); weekly = CompleteWeekly();
+                var same = await legacyWeekly.CheckAsync(CancellationToken.None);
+                check(!same.Unread && !same.NoticePending,
+                    "legacy weekly evidence at the same immutable source keeps acknowledgement during migration");
+                cache = JsonNode.Parse(File.ReadAllText(path))!;
+                cache["rules"]!["report"]!.AsObject().Remove("noticeImpacts");
+                File.WriteAllText(path, cache.ToJsonString());
+                clock = clock.AddDays(7); weekly = CompleteWeekly();
+                weekly["sources"]![7]!["headCommit"] = new string('7', 40);
+                weekly["sources"]![7]!["changes"]!["files"]![0]!["patch"] = "+ require new authenticated session receipt field";
+                var changed = await legacyWeekly.CheckAsync(CancellationToken.None);
+                check(changed.Unread && changed.NoticePending,
+                    "legacy coarse weekly evidence cannot prove that a changed immutable source has the same integration impact");
+            }
+            ready = false; weekly = null; phase = "lossy-patch";
+            const string legacyCleanPatch = "+ return \"session\";";
+            foreach (var component in local.Components)
+            {
+                component.InstalledCommit = beforeSha;
+                component.InstalledVersion = "1.0.0";
+            }
+            foreach (var scenario in new[] { "same-head", "changed-head", "changed-base" })
+            {
+                foreach (var component in local.Components) component.InstalledCommit = beforeSha;
+                observedPatch = legacyCleanPatch; tipSha = new string('a', 40);
+                var name = "impact-legacy-fine-" + scenario;
+                using var seeded = Service(name);
+                var first = await seeded.CheckAsync(CancellationToken.None);
+                seeded.ClaimNotice(first.Report!.Id); seeded.MarkRead(first.Report.Id);
+                var file = Path.Combine(temporaryRoot, "upstream-review-" + name, "state", "upstream-review.json");
+                var cache = JsonNode.Parse(File.ReadAllText(file))!;
+                // The old collector stored exactly this clean excerpt and fine
+                // digest for both session and sess<U+200B>ion. It did not retain
+                // proof that cleaning preserved the raw patch. Keep its digest,
+                // read state and delivery claim; remove only the new proof flag.
+                cache["rules"]!["report"]!.AsObject().Remove("noticeEvidenceVersion");
+                File.WriteAllText(file, cache.ToJsonString());
+                using var migrated = Service(name);
+                var legacy = migrated.Get();
+                check(legacy is { Unread: false, NoticePending: false, Report: { NoticeImpacts: not null, NoticeEvidenceVersion: 0 } },
+                    "a legacy fine-digest cache keeps its acknowledged and claimed state before review: " + scenario);
+                clock = clock.AddDays(7);
+                if (scenario == "changed-head") tipSha = new string('e', 40);
+                if (scenario == "changed-base")
+                    foreach (var component in local.Components) component.InstalledCommit = new string('9', 40);
+                var refreshed = await migrated.CheckAsync(CancellationToken.None);
+                var changedSource = scenario != "same-head";
+                check(refreshed.Report is { NoticeEvidenceVersion: 1 } &&
+                    UpstreamReview.ImpactFingerprint(refreshed.Report) == UpstreamReview.ImpactFingerprint(legacy.Report!) &&
+                    refreshed.Unread == changedSource && refreshed.NoticePending == changedSource,
+                    "legacy fine evidence inherits notification state only for the same immutable comparison: " + scenario);
+                if (changedSource)
+                {
+                    migrated.ClaimNotice(refreshed.Report!.Id);
+                    migrated.MarkRead(refreshed.Report.Id);
+                }
+                clock = clock.AddDays(7); tipSha = new string('f', 40);
+                var verified = await migrated.CheckAsync(CancellationToken.None);
+                check(!verified.Unread && !verified.NoticePending && verified.Report is { NoticeEvidenceVersion: 1 },
+                    "the next verified observation resumes semantic deduplication across unrelated source heads: " + scenario);
+            }
+            ready = false; phase = "unchanged";
+            foreach (var component in local.Components)
+            {
+                component.InstalledCommit = new string('d', 40);
+                component.InstalledVersion = "2.0.0";
+            }
+            foreach (var scenario in new[] { "same-report", "changed-report" })
+            {
+                weekly = CompleteWeekly(); weeklyCommit = new string('5', 40);
+                weekly["sources"]![7]!["baseline"] = new JsonObject { ["commit"] = new string('a', 40) };
+                var name = "impact-legacy-weekly-fine-" + scenario;
+                using var seeded = Service(name);
+                var first = await seeded.CheckAsync(CancellationToken.None);
+                seeded.ClaimNotice(first.Report!.Id); seeded.MarkRead(first.Report.Id);
+                var file = Path.Combine(temporaryRoot, "upstream-review-" + name, "state", "upstream-review.json");
+                var cache = JsonNode.Parse(File.ReadAllText(file))!;
+                cache["rules"]!["report"]!.AsObject().Remove("noticeEvidenceVersion");
+                File.WriteAllText(file, cache.ToJsonString());
+                using var migrated = Service(name);
+                var legacy = migrated.Get();
+                check(legacy is { Unread: false, NoticePending: false, Report: { NoticeImpacts: not null, NoticeEvidenceVersion: 0 } },
+                    "a legacy weekly fine digest retains its read and claim state before migration: " + scenario);
+                clock = clock.AddMinutes(16);
+                var changedReport = scenario == "changed-report";
+                if (changedReport)
+                {
+                    weekly = CompleteWeekly(); weeklyCommit = new string('6', 40);
+                    weekly["sources"]![7]!["baseline"] = new JsonObject { ["commit"] = new string('e', 40) };
+                }
+                var refreshed = await migrated.CheckAsync(CancellationToken.None, manual: true);
+                check(refreshed.Report is { NoticeEvidenceVersion: 1 } &&
+                    UpstreamReview.ImpactFingerprint(refreshed.Report) == UpstreamReview.ImpactFingerprint(legacy.Report!) &&
+                    refreshed.Unread == changedReport && refreshed.NoticePending == changedReport,
+                    "a legacy weekly source without its comparison base inherits only the same immutable report: " + scenario);
+                if (changedReport)
+                {
+                    migrated.ClaimNotice(refreshed.Report!.Id);
+                    migrated.MarkRead(refreshed.Report.Id);
+                }
+                clock = clock.AddMinutes(16); weekly = CompleteWeekly(); weeklyCommit = new string('8', 40);
+                weekly["sources"]![7]!["baseline"] = new JsonObject { ["commit"] = new string('7', 40) };
+                var verified = await migrated.CheckAsync(CancellationToken.None, manual: true);
+                check(!verified.Unread && !verified.NoticePending && verified.Report is { NoticeEvidenceVersion: 1 },
+                    "verified weekly evidence resumes semantic deduplication across report and baseline changes: " + scenario);
+            }
+            {
+                // Captured from actual old/new Python collectors. The old docs
+                // patch contained U+200B, which its producer silently removed.
+                var fixtureRoot = Path.Combine(AppContext.BaseDirectory, "Fixtures");
+                var oldFixture = Path.Combine(fixtureRoot, "weekly-legacy-lossy-docs.json");
+                var newFixture = Path.Combine(fixtureRoot, "weekly-versioned-clean-docs.json");
+                ready = false; phase = "unchanged"; weeklyFailure = "";
+                foreach (var component in local.Components)
+                {
+                    component.InstalledCommit = new string('d', 40);
+                    component.InstalledVersion = "2.0.0";
+                }
+                weekly = JsonNode.Parse(File.ReadAllText(oldFixture))!.AsObject();
+                clock = DateTimeOffset.Parse(weekly["generatedAt"]!.GetValue<string>());
+                weeklyCommit = new string('1', 40);
+                using var freshConsumer = Service("fresh-consumer-old-producer");
+                var first = await freshConsumer.CheckAsync(CancellationToken.None);
+                check(first.Report?.OfficialWeekly is not null && first.NoticePending,
+                    "new consumer accepts the actual complete legacy producer report before migration");
+                freshConsumer.ClaimNotice(first.Report!.Id); freshConsumer.MarkRead(first.Report.Id);
+                clock = clock.AddMinutes(16);
+                var sameLegacy = await freshConsumer.CheckAsync(CancellationToken.None, manual: true);
+                check(!sameLegacy.Unread && !sameLegacy.NoticePending,
+                    "the identical legacy producer archive is not re-notified after acknowledgement");
+                weekly = JsonNode.Parse(File.ReadAllText(newFixture))!.AsObject();
+                clock = DateTimeOffset.Parse(weekly["generatedAt"]!.GetValue<string>()).AddMinutes(17);
+                weeklyCommit = new string('2', 40);
+                var next = await freshConsumer.CheckAsync(CancellationToken.None);
+                check(next.Report?.OfficialWeekly?.ReportCommit == weeklyCommit,
+                    "the next scheduled check actually reads the new immutable weekly archive after the manual cooldown");
+                check(next.Unread && next.NoticePending,
+                    "new consumer must not promote a legacy weekly producer to lossless evidence and swallow a changed documentation source");
+                check(freshConsumer.ClaimNotice(next.Report!.Id).Claimed,
+                    "the first observed legacy documentation change remains durably deliverable");
+                freshConsumer.MarkRead(next.Report.Id);
+                clock = clock.AddDays(7);
+                weekly["week"] = UpstreamMaintenance.WeekOf(clock);
+                weekly["generatedAt"] = clock.ToString("O");
+                weeklyCommit = new string('3', 40);
+                weekly["sources"]![7]!["headCommit"] = new string('e', 40);
+                var sameCompleteImpact = await freshConsumer.CheckAsync(CancellationToken.None);
+                check(!sameCompleteImpact.Unread && !sameCompleteImpact.NoticePending,
+                    "after a versioned producer establishes complete evidence, unrelated heads do not repeat the documentation warning");
+                foreach (var scenario in new[] { "same-archive", "new-archive" })
+                {
+                    var name = "actual-87-cache-" + scenario;
+                    var stateRoot = Path.Combine(temporaryRoot, "upstream-review-" + name, "state");
+                    Directory.CreateDirectory(stateRoot);
+                    // This is the actual persisted 87c cache from a fresh read
+                    // of the old 5ba report, including its misleading local v1
+                    // proof and original durable acknowledgement/claim IDs.
+                    File.Copy(Path.Combine(fixtureRoot, "weekly-cache-from-87c.json"), Path.Combine(stateRoot, "upstream-review.json"));
+                    using var legacyConsumer = Service(name);
+                    weekly = JsonNode.Parse(File.ReadAllText(oldFixture))!.AsObject();
+                    clock = DateTimeOffset.Parse(weekly["generatedAt"]!.GetValue<string>()).AddMinutes(16);
+                    weeklyCommit = new string('1', 40);
+                    var original = legacyConsumer.Get();
+                    check(original is { Unread: false, NoticePending: false, Report: { NoticeEvidenceVersion: 1, WeeklyEvidenceVersion: 0 } },
+                        "actual 87c cache keeps its original read and claim state before migration: " + scenario);
+                    if (scenario == "new-archive")
+                    {
+                        weekly = JsonNode.Parse(File.ReadAllText(newFixture))!.AsObject();
+                        clock = DateTimeOffset.Parse(weekly["generatedAt"]!.GetValue<string>());
+                        weeklyCommit = new string('2', 40);
+                    }
+                    var migrated = await legacyConsumer.CheckAsync(CancellationToken.None, manual: true);
+                    var changedArchive = scenario == "new-archive";
+                    check(migrated.Report is { WeeklyEvidenceVersion: 1 } && migrated.Unread == changedArchive && migrated.NoticePending == changedArchive,
+                        "an actual old consumer projection inherits acknowledgement only for the same immutable archive: " + scenario);
+                }
             }
         }
         finally { await server.StopAsync(); }

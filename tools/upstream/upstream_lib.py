@@ -594,9 +594,9 @@ def check_compatibility(component_id: str, policy: dict, lock: dict, old: Tree, 
     bootstrap = lock["bootstrap"]
     if component_id in ("llbot", "ntqq", "onebot11"):
         old_meta, meta = read_metadata(old, "package.json"), read_metadata(incoming, "package.json")
-        node = str(lock["dependencies"]["node"]["major"]) + ".0.0"
-        if not satisfies(node, meta.get("engines", {}).get("node", "")):
-            raise Blocked("Upstream Node requirement is not compatible with the pinned Node family.")
+        node = lock["dependencies"]["node"].get("version", "")
+        if stable_version(node) is None or not satisfies(node, meta.get("engines", {}).get("node", "")):
+            raise Blocked("Upstream Node requirement is not compatible with the exact pinned Node version.")
         manager = meta.get("packageManager")
         if manager != old_meta.get("packageManager") or component_id == "llbot" and manager != "yarn@" + bootstrap["yarn"]["version"]:
             raise Blocked("Upstream package manager changed; update the source builder explicitly.")

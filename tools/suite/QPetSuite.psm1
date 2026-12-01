@@ -272,9 +272,9 @@ function Initialize-QPetSuiteRoot {
 }
 
 function Read-QPetSuiteJson {
-    param([string]$Path)
+    param([string]$Path, [int]$MaxBytes = 2MB)
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
-    if ((Get-Item -LiteralPath $Path -Force).Length -gt 2MB) { throw "Unexpectedly large state file: $Path" }
+    if ((Get-Item -LiteralPath $Path -Force).Length -gt $MaxBytes) { throw "Unexpectedly large state file: $Path" }
     return [IO.File]::ReadAllText($Path, $script:Utf8) | ConvertFrom-Json
 }
 
@@ -314,7 +314,30 @@ function Get-QPetSuiteManifest {
     foreach ($id in @('git', 'ffmpeg')) {
         Assert-QPetSuiteRuntimeSpec $id (Get-QPetSuiteProperty $manifest.bootstrap $id)
     }
+    [void](Get-QPetSuiteToolchain $manifest)
     return $manifest
+}
+
+function Get-QPetSuiteToolchain {
+    param($Manifest)
+    foreach ($id in @('node', 'dotnet')) {
+        Assert-QPetSuiteRuntimeSpec $id (Get-QPetSuiteProperty $Manifest.dependencies $id)
+    }
+    $python = Get-QPetSuiteProperty $Manifest.dependencies 'python'
+    if (!$python -or (Get-QPetSuiteProperty $python 'uvVersion') -cne $Manifest.bootstrap.uv.version) {
+        throw 'The pinned Python download table must match the pinned uv version.'
+    }
+    foreach ($id in @('astrbot', 'maibot')) {
+        $version = Get-QPetSuiteProperty (Get-QPetSuiteProperty $Manifest.components $id) 'python' ''
+        $runtime = Get-QPetSuiteProperty (Get-QPetSuiteProperty $python 'runtimes') $version
+        if ($version -notmatch '^3\.[0-9]+\.[0-9]+$' -or !$runtime -or
+            (Get-QPetSuiteProperty $runtime 'sha256' '') -notmatch '^[0-9a-fA-F]{64}$') {
+            throw ('Missing exact pinned Python build: ' + $id)
+        }
+        Assert-QPetSuiteDownloadUrl $runtime.url
+    }
+    return [pscustomobject]@{ node = $Manifest.dependencies.node.version; dotnet = $Manifest.dependencies.dotnet.version
+        uv = $Manifest.bootstrap.uv.version; astrbotPython = $Manifest.components.astrbot.python; maibotPython = $Manifest.components.maibot.python }
 }
 
 function Assert-QPetSuiteDownloadUrl {
@@ -523,13 +546,19 @@ function Set-QPetSuiteEnvironment {
 }
 
 function Assert-QPetSuiteRuntimeSpec {
-    param([ValidateSet('git', 'ffmpeg')][string]$Id, $Spec)
+    param([ValidateSet('git', 'ffmpeg', 'node', 'dotnet', 'uv')][string]$Id, $Spec)
     $version = Get-QPetSuiteProperty $Spec 'version'
     $artifact = Get-QPetSuiteProperty $Spec 'artifact'
+    $hashField = if ($Id -eq 'dotnet') { 'sha512' } else { 'sha256' }
+    $hashLength = if ($Id -eq 'dotnet') { 128 } else { 64 }
     if (!$version -or $version -notmatch '^[0-9][0-9A-Za-z.+-]*$' -or !$artifact -or
         (Get-QPetSuiteProperty $artifact 'kind') -cne 'zip' -or
-        (Get-QPetSuiteProperty $artifact 'sha256' '') -notmatch '^[0-9a-fA-F]{64}$') {
+        (Get-QPetSuiteProperty $artifact $hashField '') -notmatch ('^[0-9a-fA-F]{' + $hashLength + '}$')) {
         throw ('Invalid pinned native runtime: ' + $Id)
+    }
+    if ($Id -in @('node', 'dotnet') -and ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
+        $version.Split('.')[0] -cne [string](Get-QPetSuiteProperty $Spec 'major'))) {
+        throw ('An exact reviewed version in the supported major family is required: ' + $Id)
     }
     Assert-QPetSuiteDownloadUrl $artifact.url
     if ([IO.Path]::GetFileName($artifact.filename) -cne $artifact.filename -or $artifact.filename -match '[\\/]') {
@@ -551,47 +580,93 @@ function Assert-QPetSuiteRuntimeSpec {
 }
 
 function Install-QPetSuiteArchiveRuntime {
-    param([string]$Root, [ValidateSet('git', 'ffmpeg')][string]$Id, $Spec)
+    param([string]$Root, [ValidateSet('git', 'ffmpeg', 'node', 'dotnet', 'uv')][string]$Id, $Spec)
     Assert-QPetSuiteRuntimeSpec $Id $Spec
-    $relativeTarget = 'runtime/' + $Id + '/' + $Spec.version
+    $versionDirectory = if ($Id -eq 'node') { 'v' + $Spec.version } else { $Spec.version }
+    $relativeTarget = 'runtime/' + $Id + '/' + $versionDirectory
     $target = Assert-QPetSuiteGeneratedPath $Root $relativeTarget
     $markerName = '.qpet-runtime.json'
     $required = @($Spec.requiredFiles)
+    $algorithm = if ($Id -eq 'dotnet') { 'SHA512' } else { 'SHA256' }
+    $archiveHash = Get-QPetSuiteProperty $Spec.artifact $algorithm.ToLowerInvariant()
+    $recordHashField = 'archive' + $algorithm.Substring(0, 1) + $algorithm.Substring(1).ToLowerInvariant()
+    $fullReceipt = $Id -in @('node', 'dotnet', 'uv')
+    $receiptSchema = if ($fullReceipt) { 2 } else { 1 }
+    $legacy = $false
     if (Test-Path -LiteralPath $target) {
-        $record = Read-QPetSuiteJson (Join-Path $target $markerName)
-        if (!$record -or (Get-QPetSuiteProperty $record 'schemaVersion') -ne 1 -or (Get-QPetSuiteProperty $record 'id') -cne $Id -or
+        # SDK archives contain thousands of files; only this content receipt
+        # needs a larger bounded document than normal user/state JSON.
+        $record = Read-QPetSuiteJson (Join-Path $target $markerName) -MaxBytes 16MB
+        $legacy = $fullReceipt -and !(Test-Path -LiteralPath (Join-Path $target $markerName))
+        if (!$legacy -and (!$record -or (Get-QPetSuiteProperty $record 'schemaVersion') -ne $receiptSchema -or (Get-QPetSuiteProperty $record 'id') -cne $Id -or
             (Get-QPetSuiteProperty $record 'version') -cne $Spec.version -or
-            (Get-QPetSuiteProperty $record 'archiveSha256') -ine $Spec.artifact.sha256) {
+            (Get-QPetSuiteProperty $record $recordHashField) -ine $archiveHash)) {
             throw ('An unverified native runtime already exists at ' + $relativeTarget + '. It was not overwritten.')
         }
         # These are relative paths and content hashes only; the record remains
         # valid after moving the project. Never reuse an old absolute executable.
-        $hashes = Get-QPetSuiteProperty $record 'files'
-        foreach ($relative in $required) {
-            $path = Join-Path $target $relative
-            $expected = Get-QPetSuiteProperty $hashes $relative ''
-            if (!(Test-Path -LiteralPath $path -PathType Leaf) -or $expected -notmatch '^[0-9a-fA-F]{64}$' -or
-                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $expected) {
-                throw ('The managed ' + $Id + ' package is incomplete or changed: ' + $relativeTarget + '/' + $relative)
+        if (!$legacy) {
+            $hashes = Get-QPetSuiteProperty $record 'files'
+            $verifiedFiles = if ($fullReceipt -and $hashes) { @($hashes.PSObject.Properties.Name) } else { $required }
+            if (@($required | Where-Object { $_ -cnotin $verifiedFiles }).Count -gt 0) { throw ('The managed ' + $Id + ' content receipt is incomplete.') }
+            foreach ($relative in $verifiedFiles) {
+                if ([IO.Path]::IsPathRooted($relative) -or $relative -match '(^[\\/]|:|(^|[\\/])\.\.([\\/]|$))') {
+                    throw 'A native runtime receipt contains an unsafe file path.'
+                }
+                $path = Join-Path $target $relative
+                $expected = Get-QPetSuiteProperty $hashes $relative ''
+                if (!(Test-Path -LiteralPath $path -PathType Leaf) -or $expected -notmatch '^[0-9a-fA-F]{64}$' -or
+                    (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $expected) {
+                    throw ('The managed ' + $Id + ' package is incomplete or changed: ' + $relativeTarget + '/' + $relative)
+                }
             }
+            return $target
         }
-        return $target
     }
     [void](Assert-QPetSuiteGeneratedPath $Root 'cache' -SkipChildren)
-    $archive = Get-QPetSuiteDownload $Root $Spec.artifact.url $Spec.artifact.filename $Spec.artifact.sha256
+    $archive = Get-QPetSuiteDownload $Root $Spec.artifact.url $Spec.artifact.filename $archiveHash $algorithm
     $staging = Join-Path $Root ('cache/native-' + $Id + '-' + [guid]::NewGuid().ToString('N'))
     try {
         Expand-QPetSuiteZip $archive $staging
         $archiveRoot = Get-QPetSuiteProperty $Spec 'archiveRoot' ''
         $source = if ($archiveRoot) { Join-Path $staging $archiveRoot } else { $staging }
+        if ($Id -eq 'uv') {
+            $candidates = @(Get-ChildItem -LiteralPath $staging -Filter uv.exe -File -Recurse)
+            if ($candidates.Count -ne 1) { throw 'The official uv package does not contain exactly one uv.exe.' }
+            $source = $candidates[0].DirectoryName
+        }
         $hashes = [ordered]@{}
         foreach ($relative in $required) {
             $path = Join-Path $source $relative
             if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw ('The verified ' + $Id + ' ZIP is missing ' + $relative) }
             $hashes[$relative] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
         }
-        Write-QPetSuiteJson (Join-Path $source $markerName) @{ schemaVersion = 1; id = $Id; version = $Spec.version
-            archiveSha256 = $Spec.artifact.sha256; files = $hashes }
+        # Earlier uv installers copied only the two self-contained binaries.
+        # Verify both against the official ZIP without adding/deleting files.
+        if ($fullReceipt -and !($legacy -and $Id -eq 'uv')) {
+            foreach ($file in @(Get-ChildItem -LiteralPath $source -File -Recurse -Force)) {
+                $relative = $file.FullName.Substring($source.TrimEnd('\', '/').Length + 1).Replace('\', '/')
+                if ($relative -ceq $markerName) { throw 'The upstream ZIP must not supply a Q-PET runtime receipt.' }
+                $hashes[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+        }
+        $record = @{ schemaVersion = $receiptSchema; id = $Id; version = $Spec.version; files = $hashes }
+        $record[$recordHashField] = $archiveHash
+        if ($legacy) {
+            # Older installers used the same version directories without a
+            # receipt. Compare every official file before adopting one. Keep
+            # additional files and all other versions; never overlay this tree.
+            foreach ($relative in $hashes.Keys) {
+                $existing = Join-Path $target $relative
+                if (!(Test-Path -LiteralPath $existing -PathType Leaf) -or
+                    (Get-FileHash -LiteralPath $existing -Algorithm SHA256).Hash -ine $hashes[$relative]) {
+                    throw ('The unverified legacy ' + $Id + ' package is incomplete or changed: ' + $relativeTarget + '/' + $relative + '. It was not overwritten.')
+                }
+            }
+            Write-QPetSuiteJson (Join-Path $target $markerName) $record
+            return $target
+        }
+        Write-QPetSuiteJson (Join-Path $source $markerName) $record
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
         # Preserve the entire verified upstream distribution: Git needs its
         # bundled DLLs/helpers, and both archives carry licensing documentation.
@@ -615,79 +690,111 @@ function Install-QPetSuiteFfmpeg {
 
 function Install-QPetSuiteUv {
     param([string]$Root, $Manifest)
-    $bootstrap = $Manifest.bootstrap.uv
-    $target = Join-Path $Root ('runtime\uv\' + $bootstrap.version)
-    $executable = Join-Path $target 'uv.exe'
-    if (Test-Path -LiteralPath $executable -PathType Leaf) { return $executable }
-    $artifact = $bootstrap.artifact
-    $archive = Get-QPetSuiteDownload $Root $artifact.url $artifact.filename $artifact.sha256
-    $staging = Join-Path $Root ('cache\uv-' + [guid]::NewGuid().ToString('N'))
-    try {
-        Expand-QPetSuiteZip $archive $staging
-        $candidates = @(Get-ChildItem -LiteralPath $staging -Filter uv.exe -File -Recurse)
-        if ($candidates.Count -ne 1) { throw 'The official uv package does not contain exactly one uv.exe.' }
-        [void][IO.Directory]::CreateDirectory($target)
-        Copy-Item -LiteralPath $candidates[0].FullName -Destination $executable
-        $uvx = Join-Path $candidates[0].DirectoryName 'uvx.exe'
-        if (Test-Path -LiteralPath $uvx) { Copy-Item -LiteralPath $uvx -Destination (Join-Path $target 'uvx.exe') }
-    } finally { if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force } }
-    return $executable
+    $spec = [pscustomobject]@{ version = $Manifest.bootstrap.uv.version; artifact = $Manifest.bootstrap.uv.artifact
+        entryPoint = 'uv.exe'; requiredFiles = @('uv.exe', 'uvx.exe') }
+    $target = Install-QPetSuiteArchiveRuntime $Root 'uv' $spec
+    return (Join-Path $target 'uv.exe')
 }
 
 function Install-QPetSuiteNode {
-    param([string]$Root)
-    # A private runtime makes a checkout self-contained even if another app
-    # upgrades/removes its globally installed Node later.
-    $releases = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing
-    $release = @($releases | Where-Object { $_.version -match '^v24\.' -and $_.lts -and 'win-x64-zip' -in $_.files })[0]
-    if (!$release) { throw 'No supported Node 24 LTS Windows x64 release was found in official metadata.' }
-    $version = $release.version
-    $target = Join-Path $Root ('runtime\node\' + $version)
-    $executable = Join-Path $target 'node.exe'
-    if (Test-Path -LiteralPath $executable -PathType Leaf) { return $executable }
-    $filename = 'node-' + $version + '-win-x64.zip'
-    $base = 'https://nodejs.org/dist/' + $version + '/'
-    $sums = (Invoke-WebRequest -Uri ($base + 'SHASUMS256.txt') -UseBasicParsing).Content
-    $line = @($sums -split '\r?\n' | Where-Object { $_ -match ('^[a-fA-F0-9]{64}\s+' + [regex]::Escape($filename) + '$') })
-    if ($line.Count -ne 1) { throw 'Official Node checksum metadata did not contain the selected archive.' }
-    $archive = Get-QPetSuiteDownload $Root ($base + $filename) $filename (($line[0] -split '\s+')[0])
-    $staging = Join-Path $Root ('cache\node-' + [guid]::NewGuid().ToString('N'))
-    try {
-        Expand-QPetSuiteZip $archive $staging
-        $source = Join-Path $staging ('node-' + $version + '-win-x64')
-        if (!(Test-Path -LiteralPath (Join-Path $source 'node.exe'))) { throw 'Node package layout does not match its release metadata.' }
-        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
-        [IO.Directory]::Move($source, $target)
-    } finally { if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force } }
-    return $executable
+    param([string]$Root, $Manifest)
+    $spec = $Manifest.dependencies.node
+    $target = Install-QPetSuiteArchiveRuntime $Root 'node' $spec
+    return (Join-Path $target $spec.entryPoint)
 }
 
 function Install-QPetSuiteDotnet {
-    param([string]$Root)
-    $metadata = Invoke-RestMethod -Uri 'https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json' -UseBasicParsing
-    $version = $metadata.'latest-sdk'
-    $sdk = $null
-    foreach ($release in $metadata.releases) {
-        foreach ($candidate in @((Get-QPetSuiteProperty $release 'sdks' @())) + @((Get-QPetSuiteProperty $release 'sdk'))) {
-            if ($candidate -and $candidate.version -eq $version) { $sdk = $candidate; break }
-        }
-        if ($sdk) { break }
+    param([string]$Root, $Manifest)
+    $spec = $Manifest.dependencies.dotnet
+    $target = Install-QPetSuiteArchiveRuntime $Root 'dotnet' $spec
+    return (Join-Path $target $spec.entryPoint)
+}
+
+function Get-QPetSuiteInstalledToolchainVersions {
+    param($Paths, $Manifest)
+    $pins = Get-QPetSuiteToolchain $Manifest
+    $versions = [ordered]@{}
+    foreach ($id in @('node', 'uv', 'dotnet')) {
+        $executable = Get-QPetSuiteProperty $Paths $id
+        if (!$executable -and $id -eq 'dotnet') { continue }
+        if (!$executable) { throw ('Missing pinned build tool: ' + $id) }
+        $actual = (Invoke-QPetSuiteNative $executable @('--version') | Out-String).Trim()
+        $expected = Get-QPetSuiteProperty $pins $id
+        if ($id -eq 'node') { $expected = 'v' + $expected }
+        if ($id -eq 'uv') {
+            if ($actual -cnotmatch ('^uv ' + [regex]::Escape($expected) + '(?:\s|$)')) { throw 'The active uv version does not match the pinned toolchain.' }
+        } elseif ($actual -cne $expected) { throw ('The active ' + $id + ' version does not match the pinned toolchain.') }
+        $versions[$id] = $actual
     }
-    if (!$sdk) { throw 'Official .NET metadata did not contain the selected .NET 10 SDK.' }
-    $asset = @($sdk.files | Where-Object { $_.rid -eq 'win-x64' -and $_.url.EndsWith('.zip') })
-    if ($asset.Count -ne 1) { throw 'The .NET 10 SDK Windows x64 ZIP was not found.' }
-    $target = Join-Path $Root ('runtime\dotnet\' + $version)
-    $executable = Join-Path $target 'dotnet.exe'
-    if (Test-Path -LiteralPath $executable -PathType Leaf) { return $executable }
-    $archive = Get-QPetSuiteDownload $Root $asset[0].url ([IO.Path]::GetFileName(([uri]$asset[0].url).AbsolutePath)) $asset[0].hash 'SHA512'
-    $staging = Join-Path $Root ('cache\dotnet-' + [guid]::NewGuid().ToString('N'))
+    return $versions
+}
+
+function Test-QPetSuitePythonComponentRuntime {
+    param([string]$Root, [ValidateSet('astrbot', 'maibot')][string]$Id, [string]$Version)
+    if ($Version -notmatch '^3\.[0-9]+\.[0-9]+$') { throw 'A component must select an exact pinned Python version.' }
+    $python = Assert-QPetSuiteGeneratedPath $Root ('runtime/uv-tools/' + $Id + '/Scripts/python.exe') -SkipChildren
+    if (!(Test-Path -LiteralPath $python -PathType Leaf)) { return $false }
+    # A Windows venv launcher can itself be inside this root while pyvenv.cfg
+    # still refers to an external or previous installation's base interpreter.
+    # Keep double quotes out of the native -c argument: Windows PowerShell 5.1
+    # otherwise strips them while constructing the process command line.
+    $probe = "import json,sys; print(json.dumps({'version':'.'.join(map(str,sys.version_info[:3])),'prefix':sys.prefix,'base':sys._base_executable}))"
+    $actual = (Invoke-QPetSuiteNative $python @('-I', '-c', $probe) | Out-String).Trim() | ConvertFrom-Json
+    if ((Get-QPetSuiteProperty $actual 'version') -cne $Version) { return $false }
+    $prefix = Get-QPetSuiteProperty $actual 'prefix' ''
+    $base = Get-QPetSuiteProperty $actual 'base' ''
+    if (!$prefix -or !$base) { return $false }
+    $expectedPrefix = [IO.Path]::GetFullPath((Join-Path $Root ('runtime/uv-tools/' + $Id))).TrimEnd('\', '/')
+    if ([IO.Path]::GetFullPath($prefix).TrimEnd('\', '/') -ine $expectedPrefix) { return $false }
+    $base = [IO.Path]::GetFullPath($base)
+    $privatePython = [IO.Path]::GetFullPath((Join-Path $Root 'runtime/python')).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    if (!$base.StartsWith($privatePython, [StringComparison]::OrdinalIgnoreCase) -or
+        !(Test-Path -LiteralPath $base -PathType Leaf)) { return $false }
+    $relative = $base.Substring([IO.Path]::GetFullPath($Root).TrimEnd('\', '/').Length + 1)
+    [void](Assert-QPetSuiteGeneratedPath $Root $relative -SkipChildren)
+    return $true
+}
+
+function Install-QPetSuitePython {
+    param([string]$Root, [string]$Uv, $Manifest, [switch]$Reinstall)
+    $toolchain = Get-QPetSuiteToolchain $Manifest
+    $uvVersion = (Invoke-QPetSuiteNative $Uv @('--version') | Out-String).Trim()
+    if ($uvVersion -cnotmatch ('^uv ' + [regex]::Escape($toolchain.uv) + '(?:\s|$)')) {
+        throw 'Python installation requires the pinned uv version and its reviewed download table.'
+    }
+    # uv's fixed release embeds the exact official Python URLs and SHA-256s
+    # documented in the lock. Ignore caller metadata/mirror overrides for this
+    # bootstrap, without changing persistent environment or configuration files.
+    $overrides = @('UV_PYTHON_DOWNLOADS_JSON_URL', 'UV_PYTHON_INSTALL_MIRROR')
+    $saved = @{}
+    foreach ($name in $overrides) {
+        $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+    }
     try {
-        Expand-QPetSuiteZip $archive $staging
-        if (!(Test-Path -LiteralPath (Join-Path $staging 'dotnet.exe'))) { throw 'The .NET SDK package is incomplete.' }
-        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
-        [IO.Directory]::Move($staging, $target)
-    } finally { if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force } }
-    return $executable
+        $arguments = @('python', 'install', '--no-config', '--no-bin', '--no-registry')
+        if ($Reinstall) { $arguments += '--reinstall' }
+        Invoke-QPetSuiteNative $Uv ($arguments + @($toolchain.astrbotPython, $toolchain.maibotPython)) | Out-Host
+        $pythonRoot = [IO.Path]::GetFullPath((Join-Path $Root 'runtime/python')).TrimEnd('\', '/')
+        $paths = [ordered]@{}
+        foreach ($id in @('astrbot', 'maibot')) {
+            $version = (Get-QPetSuiteProperty $Manifest.components $id).python
+            $path = (Invoke-QPetSuiteNative $Uv @('python', 'find', '--no-config', '--system', $version) | Out-String).Trim()
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw ('The pinned Python ' + $version + ' runtime was not found.') }
+            $path = [IO.Path]::GetFullPath($path)
+            if (!$path.StartsWith($pythonRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Python discovery escaped the private suite runtime. No external interpreter was used.'
+            }
+            $relative = $path.Substring([IO.Path]::GetFullPath($Root).TrimEnd('\', '/').Length + 1)
+            [void](Assert-QPetSuiteGeneratedPath $Root $relative -SkipChildren)
+            $actual = (Invoke-QPetSuiteNative $path @('--version') | Out-String).Trim()
+            if ($actual -cne ('Python ' + $version)) { throw ('The managed Python version does not match the pinned ' + $version + '.') }
+            $paths[$id] = $path
+        }
+        return [pscustomobject]$paths
+    } finally {
+        foreach ($name in $overrides) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    }
 }
 
 function Test-QPetSuitePort {

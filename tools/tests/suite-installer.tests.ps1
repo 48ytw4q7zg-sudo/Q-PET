@@ -22,6 +22,8 @@ try {
     # The user can preview on a fresh machine without touching the chosen root.
     $planRoot = Join-Path $testRoot 'plan folder with spaces'
     $shell = (Get-Process -Id $PID).Path
+    & $shell -NoProfile -File (Join-Path $repo 'tools/tests/toolchain.tests.ps1')
+    Assert-That ($LASTEXITCODE -eq 0) 'Pinned toolchains must survive cache reuse, legacy verification and relocation without version drift.'
     $planText = & $shell -NoProfile -File (Join-Path $repo 'tools\Install-QPetSuite.ps1') -Root $planRoot -Plan -NoStart
     Assert-That ($LASTEXITCODE -eq 0) 'Plan should succeed.'
     $plan = ($planText | Out-String) | ConvertFrom-Json
@@ -29,6 +31,31 @@ try {
     Assert-That (!(Test-Path -LiteralPath $planRoot)) 'Plan must not create the runtime directory.'
     Assert-That (@($plan.components).Count -eq 6) 'All six pinned components must be in the plan.'
     Assert-That ($plan.sourceMode -ceq 'Vendor') 'A fresh install must use local vendored source by default.'
+    Assert-That (@($plan.diagnostics.missingSourcePaths).Count -eq 0 -and !$plan.diagnostics.existingSuiteInstallRecord) 'Plan must identify a complete source checkout and unused suite directory.'
+    Assert-That (@($plan.optionalQQPrerequisites).Count -eq 2 -and @($plan.prerequisites).Count -eq 1) 'QQ setup must not be listed as a prerequisite for desktop chat.'
+    $existing = Join-Path $testRoot 'existing'
+    $fixtureHome = Join-Path $testRoot 'desktop home'
+    $outside = Join-Path $testRoot 'outside-data-dir'
+    $record = Join-Path $existing 'state/install.json'
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $record))
+    [void][IO.Directory]::CreateDirectory($fixtureHome)
+    Set-Content -LiteralPath $record -Encoding ASCII -Value '{"privateFixture":"do-not-print"}'
+    $beforeHash = (Get-FileHash -LiteralPath $record -Algorithm SHA256).Hash
+    $oldDataOverride = $env:Q_PET_DATA_DIR
+    try {
+        $env:Q_PET_DATA_DIR = $outside
+        $checkedText = (& $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $existing -QPetHome $fixtureHome -Plan -NoStart | Out-String)
+        $checked = $checkedText | ConvertFrom-Json
+        Assert-That ($LASTEXITCODE -eq 0 -and $checked.diagnostics.existingSuiteInstallRecord -and
+            $checked.diagnostics.existingQPetHome -and $checked.diagnostics.externalDataDirectoryConfigured -and
+            ($checked.diagnostics.warnings -contains 'external-data-directory-not-supported-by-whole-suite-update')) 'Plan must flag an existing installation and a separate data directory.'
+        Assert-That (!$checkedText.Contains('do-not-print') -and !$checkedText.Contains('outside-data-dir') -and
+            ((Get-FileHash -LiteralPath $record -Algorithm SHA256).Hash -ceq $beforeHash) -and
+            !(Test-Path -LiteralPath $outside)) 'Plan must not disclose or modify private data.'
+        $env:Q_PET_DATA_DIR = $fixtureHome + [IO.Path]::DirectorySeparatorChar
+        $same = (& $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $existing -QPetHome $fixtureHome -Plan | Out-String) | ConvertFrom-Json
+        Assert-That (!$same.diagnostics.externalDataDirectoryConfigured) 'The same home with a trailing separator is not external.'
+    } finally { $env:Q_PET_DATA_DIR = $oldDataOverride }
     $candidatePlan = (& $shell -NoProfile -File (Join-Path $repo 'tools/Install-QPetSuite.ps1') -Root $planRoot -Plan -NoStart -SkipQPet -NoBind | Out-String) | ConvertFrom-Json
     Assert-That ($LASTEXITCODE -eq 0 -and !$candidatePlan.qpet -and !$candidatePlan.startAfterInstall) 'A staged candidate must disable Q-PET publication and process start.'
     $savedErrorPreference = $ErrorActionPreference

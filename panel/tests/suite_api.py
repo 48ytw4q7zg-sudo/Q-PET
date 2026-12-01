@@ -52,11 +52,11 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
         origin = cli("--url").rstrip("/")
         address = urlsplit(origin)
 
-        def request(path, body=None, headers=None):
+        def request(path, body=None, headers=None, method=None):
             connection = http.client.HTTPConnection("127.0.0.1", address.port, timeout=10)
             fields = {"Origin": origin, "Content-Type": "application/json", "X-Q-Pet": "panel"}
             fields.update(headers or {})
-            connection.request("GET" if body is None else "POST", path,
+            connection.request(method or ("GET" if body is None else "POST"), path,
                                None if body is None else json.dumps(body).encode(), fields)
             response = connection.getresponse()
             data = response.read()
@@ -83,6 +83,7 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
             ("/api/suite/upstreams/review/run", {}),
             ("/api/suite/upstreams/review/settings", {"enabled": True}),
             ("/api/suite/upstreams/review/ack", {"reportId": "fixture-report"}),
+            ("/api/suite/upstreams/review/notice", {"reportId": "a" * 32}),
             ("/api/suite/upstreams/update", {}),
             ("/api/suite/upstreams/update/preview", {}),
             ("/api/suite/upstreams/update/preview", {"mode": "advanced"}),
@@ -110,6 +111,25 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
             assert request("/api/suite/upstreams/update", body)[0] == 400
         for body in ({"enabled": "true"}, {"enabled": True, "interval": 0}, {}):
             assert request("/api/suite/upstreams/review/settings", body)[0] == 400
+        notice = "/api/suite/upstreams/review/notice"
+        for body in ([], {}, {"reportId": None}, {"reportId": 123}, {"reportId": ""},
+                     {"reportId": "a" * 31}, {"reportId": "a" * 33}, {"reportId": "A" * 32},
+                     {"reportId": "g" * 32}, {"reportId": "a" * 31 + "\n"},
+                     {"reportId": "a" * 32, "read": True}):
+            code, body = request(notice, body)
+            assert code == 400 and json.loads(body)["error"] == "请指定当前报告，再领取桌宠提醒。"
+        for headers in ({"Host": "outside.invalid"}, {"Sec-Fetch-Site": "cross-site"},
+                        {"Sec-Fetch-Site": "same-site"}, {"Origin": ""}, {"Content-Type": "text/plain"}):
+            assert request(notice, {"reportId": "a" * 32}, headers)[0] == 403
+        assert request(notice, {"reportId": "a" * 32, "oversize": "x" * 20000})[0] == 413
+        for method in ("GET", "HEAD"):
+            connection = http.client.HTTPConnection("127.0.0.1", address.port, timeout=10)
+            connection.request(method, notice, headers={"Origin": origin})
+            response = connection.getresponse()
+            code, allowed, body = response.status, response.getheader("Allow"), response.read()
+            connection.close()
+            assert code == 405, f"{method} cannot claim or acknowledge a desktop notification: {code}"
+            assert allowed == "POST" and not body, f"{method} must advertise only POST without serving an asset"
         assert config.read_bytes() == original
         assert not (suite / "state").exists()
         assert request("/suite.mjs")[0] == 200 and request("/suite.css")[0] == 200
