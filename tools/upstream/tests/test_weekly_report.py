@@ -84,6 +84,14 @@ def report(client=None, previous=None, at=NOW):
     return weekly.collect(lock(), client or EvidenceClient(), base_commit=BEFORE, previous=previous, at=at)
 
 
+def next_week(value, days=7):
+    later = copy.deepcopy(value)
+    generated = dt.datetime.fromisoformat(value["generatedAt"]) + dt.timedelta(days=days)
+    year, number, _ = generated.astimezone(weekly.REPORT_TIMEZONE).isocalendar()
+    later.update(week=f"{year:04d}-W{number:02d}", generatedAt=generated.isoformat(), baseCommit="c" * 40)
+    return later
+
+
 class WeeklyRulesTests(unittest.TestCase):
     def test_historical_rule_profiles_remain_readable_without_relabeling_their_evidence(self):
         # Captured from the actual synthetic collectors at b872853 (extended
@@ -243,6 +251,91 @@ class WeeklyRulesTests(unittest.TestCase):
         self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
         self.assertNotEqual(first["number"], 7)
 
+    def test_unchanged_impact_does_not_notify_again_after_the_week_or_controller_changes(self):
+        value = report()
+        api = IssueApi()
+        first = weekly.sync_issue(api, value, AFTER)
+        api.items[0]["state"] = "closed"
+        for days in (7, 14, 21):
+            later = next_week(value, days)
+            weekly.validate(later)
+            self.assertIn(later["week"], weekly.render(later))
+            outcome = weekly.sync_issue(api, later, "d" * 40)
+            self.assertEqual(outcome["status"], "unchanged")
+            self.assertEqual(outcome["number"], first["number"])
+        self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
+        self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
+        self.assertEqual(api.items[0]["state"], "closed")
+
+    def test_changed_risk_source_or_verification_advice_notifies_in_a_later_week(self):
+        first = report()
+        changed_risk = report(EvidenceClient(truncated=True), at=NOW + dt.timedelta(days=7))
+        changed_source = json.loads(json.dumps(next_week(first)).replace(AFTER, "d" * 40))
+        changed_advice = next_week(first)
+        changed_advice["sources"][0]["validation"].append("Review the updated protocol contract before applying this source.")
+        for change, value in (("risk", changed_risk), ("source", changed_source), ("advice", changed_advice)):
+            with self.subTest(change=change):
+                weekly.validate(value)
+                api = IssueApi()
+                original = weekly.sync_issue(api, first, AFTER)
+                outcome = weekly.sync_issue(api, value, "d" * 40)
+                self.assertEqual(outcome["status"], "created")
+                self.assertNotEqual(outcome["number"], original["number"])
+                self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 2)
+
+    def test_legacy_content_fingerprint_suppresses_cross_week_duplicates_without_migration_writes(self):
+        value = report()
+        for legacy_marker in (False, True):
+            with self.subTest(legacy_marker=legacy_marker):
+                api = IssueApi()
+                original = weekly.sync_issue(api, value, AFTER)
+                body = "\n".join(line for line in api.items[0]["body"].splitlines()
+                                 if not line.startswith("<!-- qpet-upstream-impact:")) + "\n"
+                if legacy_marker:
+                    body = body.replace(weekly.issue_marker(value["week"]), "<!-- qpet-upstream-weekly:" + value["week"] + " -->", 1)
+                api.items[0]["body"] = body
+                self.assertEqual(weekly.sync_issue(api, value, AFTER)["status"], "unchanged")
+                later = weekly.sync_issue(api, next_week(value), "d" * 40)
+                self.assertEqual(later["status"], "unchanged")
+                self.assertEqual(later["number"], original["number"])
+                self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
+                self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
+                self.assertEqual(api.items[0]["body"], body)
+
+    def test_reverted_impact_is_compared_with_latest_notice_not_any_historical_match(self):
+        original = report()
+        changed = report(EvidenceClient(truncated=True), at=NOW + dt.timedelta(days=7))
+        api = IssueApi()
+        weekly.sync_issue(api, original, AFTER)
+        second = weekly.sync_issue(api, changed, AFTER)
+        reverted = weekly.sync_issue(api, next_week(original, 14), AFTER)
+        self.assertEqual(reverted["status"], "created")
+        self.assertNotEqual(reverted["number"], second["number"])
+        self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 3)
+
+    def test_current_week_correction_takes_precedence_over_matching_older_notice(self):
+        original = report()
+        api = IssueApi()
+        weekly.sync_issue(api, original, AFTER)
+        second = weekly.sync_issue(api, report(EvidenceClient(truncated=True), at=NOW + dt.timedelta(days=7)), AFTER)
+        corrected = weekly.sync_issue(api, next_week(original), AFTER)
+        self.assertEqual(corrected["status"], "updated")
+        self.assertEqual(corrected["number"], second["number"])
+        self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 2)
+        self.assertEqual(sum(method == "PATCH" for method, _, _ in api.calls), 1)
+
+    def test_historical_bot_identity_is_verified_before_suppressing_a_new_notice(self):
+        original = report()
+        for identity in (17, 41898282.0, "41898282", True, None):
+            with self.subTest(identity=identity):
+                api = IssueApi()
+                weekly.sync_issue(api, original, AFTER)
+                api.items[0]["user"]["id"] = identity
+                api.calls.clear()
+                with self.assertRaises(weekly.EvidenceError):
+                    weekly.sync_issue(api, next_week(original), AFTER)
+                self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+
     def test_changed_evidence_updates_one_issue_and_lost_create_ack_does_not_duplicate(self):
         class LostAck(IssueApi):
             def request(self, method, path, body=None, **kwargs):
@@ -344,12 +437,14 @@ class IssueApi:
         if method == "GET" and path.startswith("/issues?"):
             return self.items
         if method == "POST" and path == "/issues":
-            item = {"number": 57, "body": body["body"], "user": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}
+            number = max([56] + [item["number"] for item in self.items]) + 1
+            item = {"number": number, "body": body["body"], "user": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}
             self.items.append(item)
             return item
-        if method == "PATCH" and path == "/issues/57":
-            self.items[-1].update(body)
-            return self.items[-1]
+        if method == "PATCH" and path.startswith("/issues/"):
+            item = next(item for item in self.items if path == "/issues/" + str(item["number"]))
+            item.update(body)
+            return item
         raise AssertionError((method, path, body))
 
 

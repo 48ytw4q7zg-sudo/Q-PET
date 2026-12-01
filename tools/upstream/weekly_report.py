@@ -677,8 +677,8 @@ def issue_marker(week):
     return "<!-- qpet-upstream-weekly-issue:v1 week=" + week + " -->"
 
 
-def _find_issue(api, marker):
-    matches = []
+def _find_issue(api, marker, *, include_previous=False):
+    matches, previous = [], []
     found = re.fullmatch(r"<!-- qpet-upstream-weekly-issue:v1 week=(\d{4}-W\d{2}) -->", marker)
     if not found:
         raise EvidenceError("Invalid weekly issue marker.")
@@ -687,19 +687,39 @@ def _find_issue(api, marker):
         values = api.request("GET", "/issues?" + urlencode({"state": "all", "per_page": 100, "page": page}))
         if not isinstance(values, list) or len(values) > 100:
             raise EvidenceError("Weekly issue inventory could not be verified.")
-        matches += [item for item in values if isinstance(item, dict) and "pull_request" not in item
-                    and isinstance(item.get("user"), dict) and item["user"].get("login") == "github-actions[bot]"
-                    and isinstance(item.get("body"), str) and item["body"].splitlines()
-                    and item["body"].splitlines()[0] in markers]
-        if any(type(item["user"].get("id")) is not int or item["user"]["id"] != 41898282
-               or item["user"].get("type") != "Bot" for item in matches):
-            raise EvidenceError("Weekly issue bot identity could not be verified; no issue was changed.")
+        for item in values:
+            if (not isinstance(item, dict) or "pull_request" in item or not isinstance(item.get("user"), dict)
+                    or item["user"].get("login") != "github-actions[bot]"
+                    or not isinstance(item.get("body"), str) or not item["body"].splitlines()):
+                continue
+            first = item["body"].splitlines()[0]
+            prior = re.fullmatch(r"<!-- qpet-upstream-weekly(?:-issue:v1 week=|:)(\d{4}-W\d{2}) -->", first)
+            if first not in markers and not (include_previous and prior and prior[1] < found[1]):
+                continue
+            if (type(item["user"].get("id")) is not int or item["user"]["id"] != 41898282
+                    or item["user"].get("type") != "Bot"):
+                raise EvidenceError("Weekly issue bot identity could not be verified; no issue was changed.")
+            if type(item.get("number")) is not int or item["number"] < 1:
+                raise EvidenceError("Invalid existing weekly issue identity.")
+            if first in markers:
+                matches.append(item)
+            else:
+                report_path(prior[1])
+                previous.append((prior[1], item))
         if len(values) < 100:
             if len(matches) > 1:
                 raise EvidenceError("More than one bot issue has the same weekly identity; no issue was changed.")
-            if matches and (type(matches[0].get("number")) is not int or matches[0]["number"] < 1):
-                raise EvidenceError("Invalid existing weekly issue identity.")
-            return matches[0] if matches else None
+            if matches:
+                return matches[0]
+            if previous:
+                # Compare only the latest notice. An older matching impact
+                # must not hide a later change followed by a reversion.
+                latest = max(week for week, _ in previous)
+                candidates = [item for week, item in previous if week == latest]
+                if len(candidates) > 1:
+                    raise EvidenceError("More than one bot issue has the same weekly identity; no issue was changed.")
+                return candidates[0]
+            return None
     raise EvidenceError("Weekly issue search exceeded its bounded pages; no duplicate was created.")
 
 
@@ -712,11 +732,28 @@ def sync_issue(api, value, report_commit):
     stable = {key: item for key, item in value.items() if key not in {"generatedAt", "baseCommit"}}
     digest = hashlib.sha256(json.dumps(stable, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     fingerprint = "<!-- qpet-upstream-weekly-content:" + digest + " -->"
-    existing = _find_issue(api, marker)
-    if existing is not None and fingerprint in existing.get("body", ""):
-        return {"status": "unchanged", "number": existing["number"], "url": f"https://github.com/{api.repository}/issues/{existing['number']}"}
+    # Reports retain their own week and controller commit. Notifications depend
+    # on the observed impact, including source identities, rules and validation
+    # advice, rather than the passage of another week or a Q-PET-only commit.
+    impact = {key: item for key, item in stable.items() if key != "week"}
+    impact_digest = hashlib.sha256(json.dumps(impact, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    impact_fingerprint = "<!-- qpet-upstream-impact:v1 sha256=" + impact_digest + " -->"
+    existing = _find_issue(api, marker, include_previous=True)
+    if existing is not None:
+        lines = existing["body"].splitlines()
+        prior = re.fullmatch(r"<!-- qpet-upstream-weekly(?:-issue:v1 week=|:)(\d{4}-W\d{2}) -->", lines[0])
+        # Existing published notices only carry the week-sensitive v1 digest.
+        # Recompute that digest with the authenticated notice's original week
+        # so rollout does not require editing old issues or repeating alerts.
+        prior_stable = {**stable, "week": prior[1]}
+        prior_digest = hashlib.sha256(json.dumps(prior_stable, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        prior_fingerprint = "<!-- qpet-upstream-weekly-content:" + prior_digest + " -->"
+        if fingerprint in lines or impact_fingerprint in lines or prior_fingerprint in lines:
+            return {"status": "unchanged", "number": existing["number"], "url": f"https://github.com/{api.repository}/issues/{existing['number']}"}
+        if lines[0] not in {marker, "<!-- qpet-upstream-weekly:" + value["week"] + " -->"}:
+            existing = None  # Different impact: preserve the older weekly issue.
     link = "https://github.com/" + api.repository + "/blob/" + report_commit + "/" + report_path(value["week"])
-    lines = [marker, fingerprint, "## Q-PET 上游兼容性提醒 " + value["week"], "", "固定规则发现潜在影响或证据缺口。总体风险：**" + value["risk"] + "**。", "",
+    lines = [marker, fingerprint, impact_fingerprint, "## Q-PET 上游兼容性提醒 " + value["week"], "", "固定规则发现潜在影响或证据缺口。总体风险：**" + value["risk"] + "**。", "",
              "[完整周报、原始链接与具体验证项](" + link + ")", "", "本报告未执行构建或兼容性测试；预览版不会进入稳定更新候选。", ""]
     for row in value["sources"]:
         if row["potentialImpact"]:

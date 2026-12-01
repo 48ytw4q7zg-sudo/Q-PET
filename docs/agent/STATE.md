@@ -1,5 +1,16 @@
 # Q-PET maintenance state
 
+## Current maintenance checkpoint — 2026-12-01
+
+- The live baseline is `main@de6b914578fd31c49605c0952c9271c7c89acbe1`, following merged PR #27. The original R1–R4 repairs remain present; this run re-executed seven focused activation, rollback, private-file collision and managed-deletion regressions successfully. The clock/restart checks remain in CoreChecks and run in the full CI suite.
+- [The current audit and execution plan](../ops/audit-2026-12-01.md) supersedes earlier inventory snapshots below. PR #28's four-file resource-ledger failure was reproduced, then repaired as `f57a692d27820de34b6f27fb33199b99d28bbe44`; all 6,710 resource entries verify. Its exact new suite is [46544861017](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46544861017), whose live conclusion is the authority for that commit.
+- Cross-week issue deduplication now compares substantive source/risk/evidence/validation advice, excluding week, collection time and the Q-PET-only base commit. It preserves each weekly report, accepts both historical bot issue formats and their old content digests, keeps closed unchanged issues closed, and compares the latest notice so a real change or reversion is not suppressed. Two red/green regression rounds preceded independent review; all 31 weekly-report tests passed. Validation advice is not an executed CI result.
+- The existing [Q-PET project space](https://chatgpt.com/space/page_6b0e11e57c2881919b96f41fd69aafcd) and [risk report page](https://chatgpt.com/space/page_bfe64a2572a08191b7133312818d8c77) are the continuing operational record. The enabled page task runs every Monday at 11:17 Asia/Singapore, next scheduled for 2026-12-07. Preserve concurrent user edits and notify only a new impact, material risk change, validation change or new blocker.
+- Browser inspection confirmed Actions may already create/approve PRs and default tokens remain read-only. The final protection plan requires `qpet/upstream-integration` with strict freshness, no force push or deletion, preserving the weekly reusable validation path. `qpet/suite-verified` remains an additional installed-source identity check and is not globally required from the weekly finalizer.
+- Fourteen old branches have no unique commits and already have exact matching `archive/2026-12-01/...` tags. No branch has been deleted in this run; the final deletion still requires Q to confirm a fresh exact-SHA plan. Original license boundaries, user data, and the established update transaction remain unchanged.
+
+The earlier six-round entries below are retained history, including their then-current pending states. Record final merge/protection/report-run evidence in the linked risk page and the corresponding live PRs rather than interpreting those historical pending lines as current failures.
+
 ## Goal
 
 One integrated source installation; weekly upstream evidence and optional model summaries; previewed safe updates preserving all personal settings; reviewed PRs and one protected main branch. Follow the user's six-round maximum; stop only for a concrete license conflict, final branch deletion confirmation, or an observed access blocker.
