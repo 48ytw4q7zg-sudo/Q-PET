@@ -270,6 +270,16 @@ internal static class Program
                 throw new ArgumentException("请指定当前报告，再标记已读。");
             return Results.Json(suite.AcknowledgeReview(reportId), Json);
         });
+        app.MapPost("/api/suite/upstreams/review/notice", async (HttpRequest request, CancellationToken ct) =>
+        {
+            using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
+            var value = body.RootElement;
+            if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() != 1 ||
+                !value.TryGetProperty("reportId", out var id) || id.ValueKind != JsonValueKind.String ||
+                id.GetString() is not { Length: 32 } reportId || reportId.Any(character => !char.IsAsciiHexDigitLower(character)))
+                throw new ArgumentException("请指定当前报告，再领取桌宠提醒。");
+            return Results.Json(suite.ClaimReviewNotice(reportId), Json);
+        });
         app.MapGet("/api/suite/upstreams/update", () => Results.Json(suite.UpdateState(), Json));
         app.MapPost("/api/suite/upstreams/update/preview", async (HttpRequest request, CancellationToken ct) =>
         {

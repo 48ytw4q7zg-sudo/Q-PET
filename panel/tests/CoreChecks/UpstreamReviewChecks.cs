@@ -835,6 +835,137 @@ internal static class UpstreamReviewChecks
                     File.ReadAllText(file) == broken && !JsonSerializer.Serialize(result).Contains("untrusted.example.invalid"),
                     "damaged persisted report fails closed without calls, link exposure or silent record replacement: " + corrupt);
             }
+
+            phase = "normal"; ready = true; modelMode = "valid"; weekly = null;
+            foreach (var component in local.Components)
+            {
+                component.InstalledCommit = beforeSha;
+                component.InstalledVersion = "1.0.0";
+            }
+            using (var sameImpact = Service("impact-read"))
+            {
+                var firstImpact = await sameImpact.CheckAsync(CancellationToken.None);
+                check(firstImpact.Unread && !sameImpact.MarkRead(firstImpact.Report!.Id).Unread,
+                    "an observed impact can be acknowledged before its next weekly review");
+                clock = clock.AddDays(7);
+                modelMode = "downplay";
+                var repeatedImpact = await sameImpact.CheckAsync(CancellationToken.None);
+                check(repeatedImpact.Report!.Id != firstImpact.Report!.Id && repeatedImpact.Report.GeneratedAt > firstImpact.Report.GeneratedAt &&
+                    repeatedImpact.Report.Components[0].Summary != firstImpact.Report.Components[0].Summary && !repeatedImpact.Unread,
+                    "identical upstream impact stays read across weeks even when report identity, timestamp and model wording change");
+                check(!repeatedImpact.NoticePending && !sameImpact.ClaimNotice(repeatedImpact.Report.Id).Claimed,
+                    "acknowledged repeated impact does not acquire a new desktop notification");
+            }
+
+            modelMode = "valid";
+            using (var notices = Service("impact-notices"))
+            {
+                var firstImpact = await notices.CheckAsync(CancellationToken.None);
+                var firstId = firstImpact.Report!.Id;
+                check(firstImpact.Unread && firstImpact.NoticePending && !notices.ClaimNotice("stale-report").Claimed,
+                    "a fresh impact is pending but a stale report cannot claim its desktop notification");
+                var file = Path.Combine(temporaryRoot, "upstream-review-impact-notices", "state", "upstream-review.json");
+                var saved = JsonNode.Parse(File.ReadAllText(file))!;
+                saved["futurePreference"] = new JsonObject { ["keep"] = new JsonArray("opaque", 7, true) };
+                var original = saved.ToJsonString();
+                File.WriteAllText(file, original);
+                using (var lease = new FileStream(Path.ChangeExtension(file, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var busy = notices.ClaimNotice(firstId);
+                    check(!busy.Claimed && busy.Review.Unread && busy.Review.NoticePending && File.ReadAllText(file) == original,
+                        "a leased notification state is not changed or reported as claimed");
+                }
+                Directory.CreateDirectory(file + ".tmp");
+                try
+                {
+                    var failed = notices.ClaimNotice(firstId);
+                    check(!failed.Claimed && failed.Review.Unread && failed.Review.NoticePending && File.ReadAllText(file) == original,
+                        "failed durable notification saves preserve both pending and unread state");
+                }
+                finally { Directory.Delete(file + ".tmp"); }
+                using var competing = Service("impact-notices");
+                var claims = await Task.WhenAll(Task.Run(() => notices.ClaimNotice(firstId)), Task.Run(() => competing.ClaimNotice(firstId)));
+                check(claims.Count(item => item.Claimed) == 1 && notices.Get() is { Unread: true, NoticePending: false },
+                    "only one instance wins the durable notification claim while the report stays unread");
+                var retained = JsonNode.Parse(File.ReadAllText(file))!;
+                check(retained["schemaVersion"]!.GetValue<int>() == 1 &&
+                    JsonNode.DeepEquals(retained["futurePreference"], saved["futurePreference"]),
+                    "delivery recording retains the v1 schema and unknown personal state fields");
+                using (var reopened = Service("impact-notices"))
+                {
+                    check(reopened.Get() is { Unread: true, NoticePending: false } && !reopened.ClaimNotice(firstId).Claimed,
+                        "delivered but unread impact survives restart without another desktop bubble");
+                }
+                notices.SetEnabled(false); notices.SetEnabled(true);
+                var oldDue = notices.Get().NextDueAt;
+                clock = clock.AddDays(7); modelMode = "downplay";
+                var repeated = await notices.CheckAsync(CancellationToken.None);
+                check(repeated.Report!.Id != firstId && repeated.Unread && !repeated.NoticePending &&
+                    repeated.NextDueAt == oldDue!.Value.AddDays(7) && !notices.ClaimNotice(repeated.Report.Id).Claimed,
+                    "unchanged weekly impact inherits delivery independently of unread state and without changing cadence");
+                clock = clock.AddDays(7); ready = false;
+                var rulesOnly = await notices.CheckAsync(CancellationToken.None);
+                check(rulesOnly.Report is { ModelAssisted: false } && rulesOnly.Unread && !rulesOnly.NoticePending,
+                    "changing only model availability retains the same notified impact without fabricating acknowledgement");
+                ready = true; clock = clock.AddDays(7); tipSha = new string('e', 40);
+                var changed = await notices.CheckAsync(CancellationToken.None);
+                check(changed.Unread && changed.NoticePending && notices.ClaimNotice(changed.Report!.Id).Claimed,
+                    "a real upstream commit change creates a fresh durable desktop notification");
+                notices.MarkRead(changed.Report!.Id);
+                clock = clock.AddDays(7); tipSha = new string('a', 40);
+                var reverted = await notices.CheckAsync(CancellationToken.None);
+                check(reverted.Unread && reverted.NoticePending && notices.ClaimNotice(reverted.Report!.Id).Claimed,
+                    "A to B to A compares adjacent impact and does not suppress a returned condition using older history");
+                var reference = reverted.Report!;
+                var fingerprint = UpstreamReview.ImpactFingerprint(reference);
+                foreach (var field in new[] { "risk", "scope", "validation", "evidence" })
+                {
+                    var rows = reference.Components.ToArray();
+                    var proofs = reference.Evidence.ToArray();
+                    if (field == "risk") rows[0] = rows[0] with { Risk = rows[0].Risk == "high" ? "medium" : "high" };
+                    if (field == "scope") rows[0] = rows[0] with { Impact = rows[0].Impact + " Additional affected interface." };
+                    if (field == "validation") rows[0] = rows[0] with { Validation = ["Check the revised contract."] };
+                    if (field == "evidence") proofs[0] = proofs[0] with { Excerpt = "Changed official release evidence." };
+                    check(UpstreamReview.ImpactFingerprint(reference with { Components = rows, Evidence = proofs }) != fingerprint,
+                        "material rules or evidence changes remain part of notification identity: " + field);
+                }
+                var corrupt = JsonNode.Parse(File.ReadAllText(file))!;
+                corrupt["notifiedReportId"] = firstId + "\n";
+                var broken = corrupt.ToJsonString();
+                File.WriteAllText(file, broken);
+                using var invalidNotice = Service("impact-notices");
+                check(!invalidNotice.ClaimNotice(reverted.Report!.Id).Claimed && invalidNotice.Get().Report is null &&
+                    File.ReadAllText(file) == broken, "malformed persisted notification IDs fail closed without rewriting state");
+            }
+
+            JsonObject CoupledWeekly()
+            {
+                var result = UpstreamChecks.WeeklyFixture(clock, "maibot-docs", "high");
+                result["sources"]![4]!["potentialImpact"] = true;
+                result["sources"]![4]!["risk"] = "high";
+                return result;
+            }
+            ready = false; modelMode = "valid";
+            weekly = CoupledWeekly();
+            using (var officialImpact = Service("impact-weekly"))
+            {
+                var first = await officialImpact.CheckAsync(CancellationToken.None);
+                officialImpact.MarkRead(first.Report!.Id);
+                var digest = first.Report.OfficialWeeklyImpact;
+                clock = clock.AddDays(7);
+                weekly = CoupledWeekly();
+                weekly["baseCommit"] = new string('e', 40); weeklyCommit = new string('9', 40);
+                weekly["sources"] = new JsonArray(weekly["sources"]!.AsArray().Reverse().Select(item => item!.DeepClone()).ToArray());
+                var repeated = await officialImpact.CheckAsync(CancellationToken.None);
+                check(repeated.Report!.OfficialWeeklyImpact == digest && !repeated.Unread && !repeated.NoticePending,
+                    "weekly date, report container, controller commits and source order do not change otherwise identical upstream evidence");
+                clock = clock.AddDays(7);
+                weekly = CoupledWeekly();
+                weekly["sources"]![7]!["validation"] = new JsonArray("Verify the changed documentation contract.");
+                var newAdvice = await officialImpact.CheckAsync(CancellationToken.None);
+                check(newAdvice.Report!.OfficialWeeklyImpact != digest && newAdvice.Unread && newAdvice.NoticePending,
+                    "official evidence and verification advice outside the display projection still create a new notification");
+            }
         }
         finally { await server.StopAsync(); }
     }
