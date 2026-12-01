@@ -1,5 +1,13 @@
 # Q-PET maintenance state
 
+## 2026-12-01 follow-up — bounded acceptance continuation
+
+- Audit fixes main at `de6b914`, PR #28 at `bf1062e7` (already includes #29 `928cef8`). See [current audit and repair plan](../ops/acceptance-followup-2026-12-01.md). Existing six historical rounds below remain historical.
+- Current three objectives: complete reviewed guide candidate; persist desktop impact identity across weeks; retain documentation comparison baselines across failed/partial observations. No integration redesign or new distribution is authorized by this continuation.
+- Documentation baseline repair: failure-first tests reproduce 11 failures; 42 weekly tests and 265 upstream tests pass, two Windows-only cases await their runner. Independent reverse-test review reproduces all nine partial-evidence failure variants. Source coverage caps remain explicit.
+- Existing Space, Page and Monday 11:17 Singapore automation are verified active; no duplicate task. Actions create/approve switch is on with default read permission; main protection remains absent. Fourteen exact historic archive tags already exist; final branch deletion still awaits the user's exact-list confirmation.
+- Next: independently review desktop repair, publish focused PRs, verify exact complete CI and ordinary merges, refresh Page evidence and final branch manifest. Root/bridge/asset/native redistribution licenses and actual user QQ/model/Windows acceptance remain open.
+
 ## 2026-12-01 combined documentation and weekly-notice follow-up
 
 - Preserve both reviewed histories: PR #28 at `5a73495a70fb07f03e5c10e921fa60f58ee503a3` and concurrent PR #29, including its original `586fcf39231c56df89b99525fb0179c0f1a49e12` and reviewed recovery fix `928cef8b101037acb0d1c941f1a4a6a7c9c6277f`, on main `de6b914578fd31c49605c0952c9271c7c89acbe1`. Resolve only the actual documentation/state/ledger conflicts; keep the complete new installation and whole-suite update instructions.

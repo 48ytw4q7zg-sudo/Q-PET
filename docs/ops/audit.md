@@ -1,5 +1,7 @@
 # Q-PET maintenance audit — 2026-11-30
 
+> Historical audit. The 2026-12-01 continuation and newly reproduced desktop-notice/document-coverage defects are tracked in [acceptance-followup-2026-12-01.md](acceptance-followup-2026-12-01.md). Preserve this original baseline; do not read its pending status as the current outcome.
+
 The installation snapshot below predates concurrent PR #29. Its cross-week notification review, recovered-risk regression and combined-source plan are recorded in [the 2026-12-01 audit](audit-2026-12-01.md), [change plan](change-plan.md) and the current [state checkpoint](../agent/STATE.md). Keep each historical inventory bound to its stated main and source head.
 
 ## 2026-12-01 follow-up: merged suite and installation instructions
