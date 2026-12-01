@@ -206,7 +206,7 @@ function Build-QPetSuiteSources {
         [IO.File]::WriteAllText($versionFile, ('v' + $Manifest.components.astrbot.version + "`n"), [Text.UTF8Encoding]::new($false))
         Copy-QPetSuiteBuildTree (Join-Path $astrDashboard 'dist') (Join-Path $astrSource 'astrbot/dashboard/dist')
         $wheels = Join-Path $artifacts 'wheels'
-        Invoke-QPetSuiteBuildStep $astrSource $uv @('build', '--python', '3.12', '--wheel', '--out-dir', $wheels, $astrSource)
+        Invoke-QPetSuiteBuildStep $astrSource $uv @('build', '--python', $Manifest.components.astrbot.python, '--wheel', '--out-dir', $wheels, $astrSource)
         $astrWheel = Join-Path $wheels ('astrbot-' + $Manifest.components.astrbot.version + '-py3-none-any.whl')
         Invoke-QPetSuiteNative $python @($helper, 'wheel', $astrWheel, '--package', 'astrbot') | Out-Host
 
@@ -224,8 +224,8 @@ function Build-QPetSuiteSources {
         Invoke-QPetSuiteBuildStep $maiDashboard $bun @('run', 'build')
         $dashboardPackage = Join-Path $buildRoot 'maibot-dashboard-package'
         Invoke-QPetSuiteNative $python @($helper, 'dashboard', $maiSource, $dashboardPackage) | Out-Host
-        Invoke-QPetSuiteBuildStep $dashboardPackage $uv @('build', '--python', '3.13', '--wheel', '--out-dir', $wheels, $dashboardPackage)
-        Invoke-QPetSuiteBuildStep $maiSource $uv @('build', '--python', '3.13', '--wheel', '--out-dir', $wheels, $maiSource)
+        Invoke-QPetSuiteBuildStep $dashboardPackage $uv @('build', '--python', $Manifest.components.maibot.python, '--wheel', '--out-dir', $wheels, $dashboardPackage)
+        Invoke-QPetSuiteBuildStep $maiSource $uv @('build', '--python', $Manifest.components.maibot.python, '--wheel', '--out-dir', $wheels, $maiSource)
         $maiWheel = Join-Path $wheels ('maibot-' + $Manifest.components.maibot.version + '-py3-none-any.whl')
         $dashboardVersion = (Read-QPetSuiteJson (Join-Path $maiDashboard 'package.json')).version
         $dashboardWheel = Join-Path $wheels ('maibot_dashboard-' + $dashboardVersion + '-py3-none-any.whl')
@@ -239,6 +239,7 @@ function Build-QPetSuiteSources {
             artifacts = @{ llbot = $core; astrbotWheel = $astrWheel; maibotWheel = $maiWheel; maibotDashboardWheel = $dashboardWheel
                 maiOneBot = (Join-Path $artifacts 'maibot-onebot') }
             toolVersions = @{ node = (& $node --version | Out-String).Trim(); uv = (& $uv --version | Out-String).Trim()
+                astrbotPython = $Manifest.components.astrbot.python; maibotPython = $Manifest.components.maibot.python
                 yarn = $Manifest.bootstrap.yarn.version; pnpm = $Manifest.bootstrap.pnpm.version; bun = (& $bun --version | Out-String).Trim() }
         }
         Write-QPetSuiteJson $resultFile $build

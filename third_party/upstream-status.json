@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "lastAttempt": {
-    "at": "2026-11-30T19:23:08Z",
+    "at": "2026-12-01T03:30:18Z",
     "status": "ok"
   },
   "lastSuccess": {
-    "checkedAt": "2026-11-30T19:23:08Z",
-    "baseCommit": "de6b914578fd31c49605c0952c9271c7c89acbe1",
+    "checkedAt": "2026-12-01T03:30:18Z",
+    "baseCommit": "128adb7d5c29bbd62e85931bf20109337a35b3c7",
     "components": [
       {
         "id": "llbot",
@@ -87,12 +87,23 @@
       }
     ]
   },
+  "weeklyNotification": {
+    "schemaVersion": 1,
+    "lastClearAt": null
+  },
+  "weeklySourceNotification": {
+    "schemaVersion": 1,
+    "clearedAtBySource": {
+      "onebot11": "2026-12-01T03:30:19.459196+00:00",
+      "maiOneBot": "2026-12-01T03:30:19.459196+00:00"
+    }
+  },
   "weekly": {
     "schemaVersion": 1,
     "rulesVersion": 2,
     "week": "2026-W49",
-    "generatedAt": "2026-11-30T19:23:08.856388+00:00",
-    "baseCommit": "de6b914578fd31c49605c0952c9271c7c89acbe1",
+    "generatedAt": "2026-12-01T03:30:19.459196+00:00",
+    "baseCommit": "128adb7d5c29bbd62e85931bf20109337a35b3c7",
     "modelAssisted": false,
     "potentialImpact": true,
     "risk": "high",
@@ -103,6 +114,7 @@
         "name": "LLBot",
         "repository": "LuckyLilliaDev/LuckyLilliaBot",
         "kind": "component",
+        "patchEvidenceVersion": 1,
         "baseline": {
           "commit": "42edd25a4cd06efcc2f51af020be81f038ea4ece",
           "version": "9.0.8",
@@ -176,6 +188,7 @@
         "name": "LLBot NTQQ",
         "repository": "LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol",
         "kind": "component",
+        "patchEvidenceVersion": 1,
         "baseline": {
           "commit": "ac7b1d6f12028f99a850c202c60adeded76d9a5d",
           "version": "1.0.6",
@@ -285,6 +298,7 @@
         "name": "LLBot OneBot11",
         "repository": "LuckyLilliaDev/lucky-lillia-plugin-onebot11",
         "kind": "component",
+        "patchEvidenceVersion": 1,
         "baseline": {
           "commit": "e2b5d593071ab93a6e0a9494306f63b1ace5202d",
           "version": "1.0.4",
@@ -356,6 +370,7 @@
         "name": "AstrBot",
         "repository": "AstrBotDevs/AstrBot",
         "kind": "component",
+        "patchEvidenceVersion": 1,
         "baseline": {
           "commit": "61335414433db721b3f7ecc93f90deafe0a59d78",
           "version": "4.29.4",
@@ -590,6 +605,7 @@
         "name": "MaiBot",
         "repository": "Mai-with-u/MaiBot",
         "kind": "component",
+        "patchEvidenceVersion": 1,
         "baseline": {
           "commit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
           "version": "1.4.9",
@@ -663,6 +679,7 @@
         "name": "MaiBot OneBot adapter",
         "repository": "Mai-with-u/MaiBot-SnowLuma-Adapter",
         "kind": "component",
+        "patchEvidenceVersion": 1,
         "baseline": {
           "commit": "bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
           "version": "1.3.3",
@@ -734,6 +751,7 @@
         "name": "LLBot 独立文档",
         "repository": "LuckyLilliaDev/LuckyLilliaDoc",
         "kind": "documentation",
+        "patchEvidenceVersion": 1,
         "baseline": {
           "commit": "",
           "version": "",
@@ -810,6 +828,7 @@
         "name": "MaiBot 独立文档",
         "repository": "Mai-with-u/docs",
         "kind": "documentation",
+        "patchEvidenceVersion": 1,
         "baseline": {
           "commit": "",
           "version": "",

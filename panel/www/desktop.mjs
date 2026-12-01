@@ -2,7 +2,7 @@
 import { createStage } from '/renderer.mjs';
 import { bindTaskCards } from '/task-cards.mjs';
 import { renderAttachments, fileSegments } from '/media-view.mjs';
-import { maintenanceBubble } from '/maintenance-notice.mjs';
+import { claimMaintenanceBubble } from '/maintenance-notice.mjs';
 
 const $ = (id) => document.getElementById(id);
 const hostApi = () => window.qPetDesktop || {};
@@ -13,6 +13,7 @@ const state = {
   snapshot: null,
   lastBubbleId: null,
   lastMaintenanceId: '',
+  maintenanceInFlight: false,
   voice: 'idle', // idle | recording | processing | review | error
   voiceToken: 0,
   pollTimer: null,
@@ -167,13 +168,18 @@ async function pollBubble() {
 }
 
 async function pollMaintenance() {
+  if (state.maintenanceInFlight) return;
+  state.maintenanceInFlight = true;
   try {
     const response = await fetch('/api/suite/upstreams/review', { cache: 'no-store' });
     if (!response.ok) return;
     const review = await response.json();
     $('maintenanceNotice').hidden = review.unread !== true;
-    const notice = maintenanceBubble(review, state.lastMaintenanceId, !$('miniBubble').hidden);
-    if (notice) {
+    const notice = await claimMaintenanceBubble(review, state.lastMaintenanceId, !$('miniBubble').hidden, async reportId => {
+      const claimed = await postJson('/api/suite/upstreams/review/notice', { reportId });
+      return claimed.ok ? claimed.data : null;
+    });
+    if (notice && $('miniBubble').hidden) {
       state.lastMaintenanceId = notice.id;
       setLine('miniText', notice.text);
       $('miniAttachments').replaceChildren();
@@ -181,7 +187,8 @@ async function pollMaintenance() {
       clearTimeout(state.dismissBubble);
       state.dismissBubble = setTimeout(() => { $('miniBubble').hidden = true; }, 12000);
     }
-  } catch { /* Keep the last notice until a successful status refresh. */ }
+  } catch { /* Keep the unread badge; an uncertain claim is not replayed locally. */ }
+  finally { state.maintenanceInFlight = false; }
 }
 $('maintenanceNotice').addEventListener('click', () => {
   if (typeof hostApi().openMaintenance === 'function') hostApi().openMaintenance();

@@ -122,6 +122,13 @@ internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = nu
         return Reviews().MarkRead(reportId);
     }
 
+    internal UpstreamReview.NoticeClaim ClaimReviewNotice(string reportId)
+    {
+        RequireInstalled();
+        RequireNoUpdate();
+        return Reviews().ClaimNotice(reportId);
+    }
+
     internal Task<LocalUpstreamUpdate.Snapshot> PreviewUpdateAsync(string mode, CancellationToken ct) =>
         RunUpdateOperationAsync(() => Updates().PreviewAsync(mode, ct), ct);
 

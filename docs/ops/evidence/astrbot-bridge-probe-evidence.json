@@ -1,0 +1,73 @@
+{
+  "date": "2026-12-01",
+  "qpetCommit": "bf1062e7bd0d5219f1b9eb0f5f9be64cd4576d29",
+  "base": "61335414433db721b3f7ecc93f90deafe0a59d78",
+  "beta": "6ee16ac19fdf3f181ac1a0ec83416108f1b74d81",
+  "paths": [
+    {
+      "path": "astrbot/core/platform/sources/webchat/webchat_adapter.py",
+      "baseBlob": "79ec12233d73d2335d5b19f21fa791e72edcc01a",
+      "betaBlob": "fc53d8f54b81051b6cd62ea50c862d512e25d834",
+      "qpetBlob": "0f69ab2604cbcacd1124206502791f603c8c8c50",
+      "exitCode": 1,
+      "conflicts": 1,
+      "errors": "",
+      "exactBlobBytesVerified": true
+    },
+    {
+      "path": "astrbot/core/pipeline/process_stage/stage.py",
+      "baseBlob": "4298c5d570a36a65dd3aa77aae6be13aaa61272e",
+      "betaBlob": "a1b04d2cbb6716f536d2639dfc97ee1f767af891",
+      "qpetBlob": "7f89a6b3df28356b4d53ab38d9611d4bfbb05332",
+      "exitCode": 0,
+      "conflicts": 0,
+      "errors": "",
+      "syntax": "valid",
+      "exactBlobBytesVerified": true
+    },
+    {
+      "path": "astrbot/core/pipeline/result_decorate/stage.py",
+      "baseBlob": "892095e25825b2395131046b37cadfb4172469eb",
+      "betaBlob": "64a1985ad340c6537f7e836e9eaa55c303aab8c4",
+      "qpetBlob": "6b10dbad5c624fec775062264485f571090e4e67",
+      "exitCode": 0,
+      "conflicts": 0,
+      "errors": "",
+      "syntax": "valid",
+      "exactBlobBytesVerified": true
+    },
+    {
+      "path": "astrbot/core/pipeline/respond/stage.py",
+      "baseBlob": "fa90ec70e41f02e13487b4a49b7430181146579e",
+      "betaBlob": "5c055cb8b6da0d65c0394d60ee997c381457c9df",
+      "qpetBlob": "9bd2e6465a7c9bf4d0359b7c9e8f4866ea09c01f",
+      "exitCode": 0,
+      "conflicts": 0,
+      "errors": "",
+      "syntax": "valid",
+      "exactBlobBytesVerified": true
+    },
+    {
+      "path": "astrbot/core/star/filter/command.py",
+      "baseBlob": "abf339fda7f0740f542a91cd4adb859d5ef6ed5f",
+      "betaBlob": "7b5c9263e1e43cbe902865b37e6e0f6ded5bc801",
+      "qpetBlob": "abf339fda7f0740f542a91cd4adb859d5ef6ed5f",
+      "exitCode": 0,
+      "conflicts": 0,
+      "errors": "",
+      "syntax": "valid",
+      "exactBlobBytesVerified": true
+    },
+    {
+      "path": "astrbot/core/star/filter/command_group.py",
+      "baseBlob": "2e0641362e7d7dcdcec9b5a9cf0e629ca44455e8",
+      "betaBlob": "c372349aec9af0417fc6e816403fd858ca92261d",
+      "qpetBlob": "2e0641362e7d7dcdcec9b5a9cf0e629ca44455e8",
+      "exitCode": 0,
+      "conflicts": 0,
+      "errors": "",
+      "syntax": "valid",
+      "exactBlobBytesVerified": true
+    }
+  ]
+}

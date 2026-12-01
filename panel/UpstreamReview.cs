@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -27,6 +28,9 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     private const int MessageFramingReserve = 1024;
     private const int StateByteLimit = 512 * 1024;
     private const string WeeklyEvidenceGap = "Q-PET 官方周报：本次未取得可核对的当前八来源周报，独立文档影响仍待确认。";
+    private const string ModelUnavailable = "模型 API 未启用或配置不可用；本次使用规则报告，未调用模型。";
+    private const string ModelBudget = "公开证据超过保守的输入 token 预算；本次使用规则报告，未调用模型。";
+    private const string ModelFailed = "模型摘要未完成（接口异常、超时、限流或格式不合规）；已降级为本次规则报告，不自动重复调用。";
     private static readonly string[] ChangeAreas = ["license", "protocol", "configuration", "cooperation", "build", "documentation"];
     private static readonly Regex StableTag = new("^v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$", RegexOptions.CultureInvariant);
     private static readonly (string Id, string Name, string Repository)[] Sources =
@@ -78,13 +82,24 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public UpstreamMaintenance.WeeklyReport? OfficialWeekly { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, string>? NoticeImpacts { get; init; }
+        // Older fine digests did not prove that display cleaning was lossless.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int NoticeEvidenceVersion { get; init; }
+        // Separate from local collection: v1 projections require an explicit
+        // weekly producer version before discarding source identity.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int WeeklyEvidenceVersion { get; init; }
     }
     internal sealed record Snapshot(bool Available, bool Enabled, bool ModelReady, bool Running,
         DateTimeOffset? LastAttemptAt, DateTimeOffset? NextDueAt, DateTimeOffset? LastSuccessAt,
         string AttemptStatus, string Error, bool Unread, Report? Report)
     {
         public DateTimeOffset? SourceRetryAt { get; init; }
+        public bool NoticePending { get; init; }
     }
+    internal sealed record NoticeClaim(bool Claimed, Snapshot Review);
     private sealed class State
     {
         public State() { }
@@ -96,6 +111,8 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         public string AttemptStatus { get; set; } = "never";
         public string Error { get; set; } = "";
         public string ReadReportId { get; set; } = "";
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? NotifiedReportId { get; set; }
         public Report? Report { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public DateTimeOffset? SourceRetryAt { get; set; }
@@ -104,14 +121,17 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         // model assistance merely to satisfy an older reader's validation.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public RulesResult? Rules { get; set; }
+        [JsonExtensionData]
+        public Dictionary<string, JsonElement>? Extensions { get; set; }
     }
     private sealed record RulesResult(int SchemaVersion, DateTimeOffset AttemptedAt, string Status, Report? Report, string ReadReportId);
     private sealed record Attempt(DateTimeOffset? LastAttemptAt, DateTimeOffset? NextDueAt, string Status, string Error);
     private sealed record Collected(Evidence[] Evidence, string[] Limitations)
     {
         public UpstreamMaintenance.WeeklyReport? OfficialWeekly { get; init; }
+        public Dictionary<string, string>? WeeklyImpacts { get; init; }
     }
-    private sealed record WeeklyCollection(UpstreamMaintenance.WeeklyReport? Report, string? Limitation);
+    private sealed record WeeklyCollection(UpstreamMaintenance.WeeklyReport? Report, string? Limitation, Dictionary<string, string>? Impacts = null);
     private sealed class ReviewFailure(string message) : IOException(message);
     private sealed class EvidenceMissing : IOException { }
 
@@ -139,6 +159,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 state.AttemptStatus is not ("never" or "checking" or "completed" or "failed" or "interrupted") ||
                 !ValidText(state.Error, 500, empty: true) || !ValidText(state.ReadReportId, 32, empty: true) ||
                 state.ReadReportId.Length > 0 && !Regex.IsMatch(state.ReadReportId, "^[a-f0-9]{32}$") ||
+                state.NotifiedReportId is not null && !Regex.IsMatch(state.NotifiedReportId, "\\A[a-f0-9]{32}\\z") ||
                 state.AttemptStatus == "completed" && state.Report is null ||
                 state.Report is { } report && !ValidReport(report) ||
                 state.Rules is { } rules && !ValidRules(rules, state.LastAttemptAt)) throw new InvalidDataException();
@@ -196,6 +217,179 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         (rules.Report is null || !rules.Report.ModelAssisted && ValidReport(rules.Report));
 
     private static Report? VisibleReport(State state) => state.Rules?.Report ?? state.Report;
+    private static string VisibleReadId(State state) => state.Rules?.Report is not null ? state.Rules.ReadReportId : state.ReadReportId;
+
+    private static string VisibleStatus(State state, bool isRunning)
+    {
+        var status = !isRunning && state.AttemptStatus == "checking" ? "interrupted" : state.AttemptStatus;
+        if (state.AttemptStatus == "failed" && state.Error.Length == 0 &&
+            state.Rules is { } rules && rules.AttemptedAt == state.LastAttemptAt) status = rules.Status;
+        return !isRunning && state.SourceRetryAt is not null ? "deferred" : status;
+    }
+
+    // Keep observation, acknowledgement and delivery separate. The next report
+    // always gets a new identity. Only new or changed active impacts reset its
+    // read/notice state; resolving a different source does not repeat an alert.
+    private static string Digest(object value) =>
+        Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, Json)));
+
+    private static string DiffExcerpt(Evidence evidence)
+    {
+        if (evidence.Kind != "code-docs-diff") return evidence.Excerpt;
+        var content = evidence.Excerpt.StartsWith("比较基线：", StringComparison.Ordinal)
+            ? evidence.Excerpt[(evidence.Excerpt.IndexOf('\n') + 1)..] : evidence.Excerpt;
+        return Regex.Replace(content, "^@@[^\n]*@@[^\n]*\n?", "", RegexOptions.Multiline);
+    }
+
+    private static Dictionary<string, string> NoticeProjection(Report report, bool useRecorded = true)
+    {
+        if (useRecorded && report.NoticeImpacts is not null) return report.NoticeImpacts;
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var row in report.Components)
+        {
+            var proofs = report.Evidence.Where(item => item.Component == row.Component).ToArray();
+            if (row.Risk == "low" && !proofs.Any(item => item.Changes?.Areas.Length > 0)) continue;
+            // Head SHA, generated URLs, unrelated commit messages and total diff
+            // counts are provenance, not a new integration impact. Preserve the
+            // selected release, relevant patch bytes and verification advice.
+            var incomplete = row.Risk == "unknown" || proofs.Any(item => item.Changes?.Truncated == true) ||
+                report.Limitations.Any(item => item.StartsWith(row.Name + "：", StringComparison.Ordinal));
+            result["local/" + row.Component] = Digest(new
+            {
+                row.Component, row.Risk,
+                // Equal bounded excerpts cannot establish equal unseen changes.
+                uncertainHead = incomplete ? proofs.FirstOrDefault(item => item.Kind == "default-branch-tip")?.Commit : null,
+                impact = Regex.Replace(row.Impact, "^官方周报还覆盖 .*?；详见固定提交的完整周报。 ", ""),
+                validation = row.Validation.Order(StringComparer.Ordinal).ToArray(),
+                evidence = proofs.Where(item => item.Kind != "default-branch-tip")
+                    .OrderBy(item => item.Id, StringComparer.Ordinal).Select(item => new
+                    {
+                        item.Id, item.Kind, item.Version,
+                        commit = item.Kind is "stable-release" or "official-tag-observation" ? item.Commit : "",
+                        excerpt = DiffExcerpt(item),
+                        changes = item.Changes is not { } changes ? null : new
+                        {
+                            changes.RelevantFiles, changes.Truncated, changes.RemovedRelevant,
+                            returnedFiles = incomplete ? changes.ReturnedFiles : (int?)null,
+                            areas = changes.Areas.Order(StringComparer.Ordinal).ToArray(),
+                            paths = changes.Paths.Select((path, index) => new
+                            { path, previous = changes.PreviousPaths?.ElementAtOrDefault(index) ?? "" })
+                                .OrderBy(value => value.path, StringComparer.Ordinal).ToArray(),
+                        },
+                    }).ToArray(),
+            });
+        }
+        foreach (var limitation in report.Limitations.Where(item => item is not (ModelUnavailable or ModelBudget or ModelFailed)))
+        {
+            var digest = Digest(limitation);
+            result["limitation/" + digest] = digest;
+        }
+        // Legacy reports did not retain the detailed weekly projection. During
+        // the first upgrade compare only fields both reports actually recorded.
+        // Without detailed evidence, only the same immutable source can inherit
+        // acknowledgement; a new head cannot prove unchanged integration impact.
+        if (report.OfficialWeekly is { } weekly)
+            foreach (var source in weekly.Sources.Where(item => item.PotentialImpact))
+                result["weekly/" + source.Id] = Digest(new
+                { source.Id, source.Repository, source.Kind, source.Component, source.Risk, source.Complete, source.HeadCommit });
+        return result;
+    }
+
+    internal static bool HasNewImpact(Report previous, Report report)
+    {
+        var recorded = previous.NoticeImpacts is not null && report.NoticeImpacts is not null;
+        var before = NoticeProjection(previous, recorded);
+        var legacy = !recorded || previous.NoticeEvidenceVersion != 1 || report.NoticeEvidenceVersion != 1;
+        bool Unproven(string key) => legacy || key.StartsWith("weekly/", StringComparison.Ordinal) &&
+            (previous.WeeklyEvidenceVersion != 1 || report.WeeklyEvidenceVersion != 1);
+        bool UnprovenSourceChanged(string key)
+        {
+            if (!Unproven(key) || !(key.StartsWith("local/", StringComparison.Ordinal) || key.StartsWith("weekly/", StringComparison.Ordinal)))
+                return false;
+            var head = NoticeHead(previous, key);
+            return !IsSha(head) || head != NoticeHead(report, key) ||
+                key.StartsWith("local/", StringComparison.Ordinal) &&
+                previous.Evidence.FirstOrDefault(item => item.Component == key[6..] && item.Kind == "code-docs-diff")?.Url !=
+                report.Evidence.FirstOrDefault(item => item.Component == key[6..] && item.Kind == "code-docs-diff")?.Url ||
+                key.StartsWith("weekly/", StringComparison.Ordinal) &&
+                previous.OfficialWeekly?.ReportCommit != report.OfficialWeekly?.ReportCommit;
+        }
+        return NoticeProjection(report, recorded).Any(item =>
+        {
+            if (!before.TryGetValue(item.Key, out var digest)) return true;
+            // A projection upgrade alone must not re-alert an acknowledged,
+            // identical immutable archive. A new archive remains unproven until
+            // the producer-aware projection has established its own baseline.
+            if (item.Key.StartsWith("weekly/", StringComparison.Ordinal) && Unproven(item.Key) &&
+                previous.OfficialWeekly is { } archived && IsSha(archived.ReportCommit) &&
+                archived.ReportCommit == report.OfficialWeekly?.ReportCommit &&
+                IsSha(NoticeHead(previous, item.Key)) && NoticeHead(previous, item.Key) == NoticeHead(report, item.Key))
+                return false;
+            return digest != item.Value || UnprovenSourceChanged(item.Key);
+        });
+    }
+
+    private static string NoticeHead(Report report, string key) => key.StartsWith("local/", StringComparison.Ordinal)
+        ? report.Evidence.FirstOrDefault(item => item.Component == key[6..] && item.Kind == "default-branch-tip")?.Commit ?? ""
+        : report.OfficialWeekly?.Sources.FirstOrDefault(item => item.Id == key[7..])?.HeadCommit ?? "";
+
+    internal static string ImpactFingerprint(Report report) => Digest(NoticeProjection(report)
+        .OrderBy(item => item.Key, StringComparer.Ordinal).ToArray());
+
+    private static Dictionary<string, string> WeeklyImpacts(JsonNode value)
+    {
+        static JsonObject Fields(JsonNode? node, params string[] names) => new(names
+            .Where(name => node?[name] is not null).Select(name =>
+                new KeyValuePair<string, JsonNode?>(name, node![name]!.DeepClone())));
+        static JsonArray Sorted(JsonNode? node, string key, Func<JsonNode?, JsonNode?> project) => new(
+            (node as JsonArray ?? []).OrderBy(item => Text(item?[key]), StringComparer.Ordinal).Select(project).ToArray());
+        static JsonNode? Canonical(JsonNode? node) => node switch
+        {
+            JsonObject fields => new JsonObject(fields.OrderBy(item => item.Key, StringComparer.Ordinal)
+                .Select(item => new KeyValuePair<string, JsonNode?>(item.Key, Canonical(item.Value)))),
+            JsonArray items => new JsonArray(items.Select(Canonical).ToArray()),
+            _ => node?.DeepClone(),
+        };
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var source in value["sources"]!.AsArray().Where(item => item?["potentialImpact"]?.GetValue<bool>() == true))
+        {
+            var projection = Fields(source, "id", "repository", "kind", "risk", "potentialImpact", "uncertainty",
+                "reasons", "impactScope", "validation", "untrustedInstructionDetected");
+            projection["stable"] = Fields(source?["stable"], "version", "tag", "commit", "kind", "summary");
+            projection["previews"] = Sorted(source?["previews"], "tag", item => Fields(item, "version", "tag", "commit", "kind", "summary"));
+            projection["changes"] = Fields(source?["changes"], "status", "truncated");
+            projection["changes"]!["files"] = Sorted(source?["changes"]?["files"], "path", item =>
+                Fields(item, "path", "previousPath", "status", "categories", "patch", "documentRisk"));
+            projection["documents"] = Sorted(source?["documents"], "path", item => Fields(item, "path", "excerpt"));
+            if (Text(source?["kind"]) == "component")
+                projection["baseline"] = Fields(source?["baseline"], "commit", "version", "origin");
+            var changes = source?["changes"] as JsonObject;
+            var files = changes?["files"] as JsonArray;
+            var complete = source?["patchEvidenceVersion"] is JsonValue proof &&
+                proof.TryGetValue<int>(out var proofVersion) && proofVersion == 1 &&
+                source?["uncertainty"] is JsonArray { Count: 0 } &&
+                changes?["truncated"] is JsonValue truncated && truncated.TryGetValue<bool>(out var isTruncated) && !isTruncated &&
+                Text(changes["status"]) is "ahead" or "identical" && files is { Count: <= 8 } &&
+                changes["relevantCount"] is JsonValue relevant && relevant.TryGetValue<int>(out var relevantCount) && relevantCount == files.Count &&
+                changes["returnedFiles"] is JsonValue returned && returned.TryGetValue<int>(out var returnedCount) && returnedCount >= relevantCount && returnedCount < 300 &&
+                files.All(file => file is JsonObject && SafeSourcePath(Text(file["path"])) &&
+                    !string.IsNullOrWhiteSpace(Text(file["patch"])) && Text(file["patch"]).Length < 400);
+            // A new consumer cannot recover characters discarded by an older
+            // producer. Only explicitly versioned, complete evidence may ignore
+            // changed heads; missing coverage and bounded prefixes stay distinct.
+            if (!complete)
+            {
+                projection["headCommit"] = source?["headCommit"]?.DeepClone();
+                projection["coverage"] = Fields(source?["changes"], "returnedFiles", "relevantCount");
+            }
+            foreach (var name in new[] { "uncertainty", "reasons", "impactScope", "validation" })
+                if (projection[name] is JsonArray values)
+                    projection[name] = new JsonArray(values.OrderBy(Text, StringComparer.Ordinal)
+                        .Select(item => item?.DeepClone()).ToArray());
+            result["weekly/" + Text(source?["id"])] = Digest(Canonical(projection)!);
+        }
+        return result;
+    }
 
     private void Save()
     {
@@ -266,23 +460,20 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             if (!running || current is null) current = Load();
             var available = Installation()?.Available == true;
             var ready = available && ModelReady();
-            var status = !running && current.AttemptStatus == "checking" ? "interrupted" : current.AttemptStatus;
-            if (current.AttemptStatus == "failed" && current.Error.Length == 0 &&
-                current.Rules is { } rules && rules.AttemptedAt == current.LastAttemptAt) status = rules.Status;
-            if (!running && current.SourceRetryAt is not null) status = "deferred";
+            var status = VisibleStatus(current, running);
             var error = transientError.Length > 0 ? transientError : current.Error;
             if (status == "interrupted" && error.Length == 0) error = "上次评估在完成前退出；保留原定下次检查时间，不自动重复调用。";
             var report = VisibleReport(current);
             var lastSuccess = current.Rules?.Report?.GeneratedAt ?? current.LastSuccessAt;
-            var readId = current.Rules?.Report is not null ? current.Rules.ReadReportId : current.ReadReportId;
+            var unread = report is { PotentialImpact: true } && report.Id != VisibleReadId(current);
             return new(available, current.Enabled, ready, running, current.LastAttemptAt, current.NextDueAt,
                 lastSuccess, status, error,
-                report is { PotentialImpact: true } && report.Id != readId, report)
-                { SourceRetryAt = current.SourceRetryAt };
+                unread, report)
+                { SourceRetryAt = current.SourceRetryAt, NoticePending = unread && status == "completed" && report!.Id != current.NotifiedReportId };
         }
     }
 
-    private Snapshot ChangeState(Func<State, bool> change)
+    private Snapshot ChangeState(Func<State, bool> change, Action? persisted = null)
     {
         lock (gate)
         {
@@ -302,11 +493,16 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                     if (unreadable) return Get();
                 }
                 transientError = "";
-                if (change(current) || migrationPending) Save();
+                var changed = change(current);
+                if (changed || migrationPending) Save();
+                if (changed) persisted?.Invoke();
                 return Get();
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
+                // A failed save must not leave an in-memory delivery claim
+                // that a still-running review could inherit into its result.
+                current = Load();
                 transientError = "评估记录正被使用或无法保存；未修改设置或已读状态，请稍后重试。";
                 return Get();
             }
@@ -329,6 +525,19 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         else state.ReadReportId = report.Id;
         return true;
     });
+
+    internal NoticeClaim ClaimNotice(string reportId)
+    {
+        var claimed = false;
+        var review = ChangeState(state =>
+        {
+            if (VisibleStatus(state, running) != "completed" || VisibleReport(state) is not { PotentialImpact: true } report ||
+                report.Id != reportId || VisibleReadId(state) == report.Id || state.NotifiedReportId == report.Id) return false;
+            state.NotifiedReportId = report.Id;
+            return true;
+        }, () => claimed = true);
+        return new(claimed, review);
+    }
 
     internal Snapshot Tick(CancellationToken lifetimeToken) => Start(false, lifetimeToken);
 
@@ -415,15 +624,16 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                 collected = collected with
                 {
                     OfficialWeekly = null,
+                    WeeklyImpacts = null,
                     Limitations = new[] { WeeklyEvidenceGap }.Concat(collected.Limitations).Distinct(StringComparer.Ordinal).Take(36).ToArray(),
                 };
-            var report = WithOfficialWeekly(RuleReport(local, collected, generatedAt), collected.OfficialWeekly);
-            if (!ModelReady()) report = WithLimitation(report, "模型 API 未启用或配置不可用；本次使用规则报告，未调用模型。");
+            var report = WithOfficialWeekly(RuleReport(local, collected, generatedAt), collected.OfficialWeekly, collected.WeeklyImpacts);
+            if (!ModelReady()) report = WithLimitation(report, ModelUnavailable);
             else
             {
                 var prompt = BuildPrompt(local, collected);
                 if (Encoding.UTF8.GetByteCount(prompt.System) + Encoding.UTF8.GetByteCount(prompt.User) + MessageFramingReserve > InputTokenBudget)
-                    report = WithLimitation(report, "公开证据超过保守的输入 token 预算；本次使用规则报告，未调用模型。");
+                    report = WithLimitation(report, ModelBudget);
                 else
                 {
                     try
@@ -438,23 +648,28 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                         // No raw provider error or model prose survives rejection.
                         // This report is fresh evidence, not the previous model's
                         // result relabelled as a successful current API request.
-                        report = WithLimitation(report, "模型摘要未完成（接口异常、超时、限流或格式不合规）；已降级为本次规则报告，不自动重复调用。");
+                        report = WithLimitation(report, ModelFailed);
                     }
                 }
             }
             ct.ThrowIfCancellationRequested();
             lock (gate)
             {
+                var prior = VisibleReport(current!);
+                var sameImpact = prior is not null && !HasNewImpact(prior, report);
+                var readId = sameImpact && VisibleReadId(current!) == prior!.Id ? report.Id : "";
+                current!.NotifiedReportId = sameImpact && current.NotifiedReportId == prior!.Id ? report.Id : null;
                 if (report.ModelAssisted)
                 {
                     current!.Report = report;
+                    current.ReadReportId = readId;
                     current.LastSuccessAt = report.GeneratedAt;
                     current.Rules = null;
                     current.AttemptStatus = "completed";
                 }
                 else
                 {
-                    current!.Rules = new(1, current.LastAttemptAt!.Value, "completed", report, "");
+                    current!.Rules = new(1, current.LastAttemptAt!.Value, "completed", report, readId);
                     current.AttemptStatus = "failed"; // A readable, non-retrying state in older panels.
                 }
                 current.Error = "";
@@ -539,7 +754,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         if (evidence.Length == 0) throw new ReviewFailure("未取得可核对的官方上游证据；未调用模型，请稍后手动重试。");
         var limitations = results.SelectMany(item => item.Limitations);
         if (weekly.Limitation is not null) limitations = new[] { weekly.Limitation }.Concat(limitations);
-        return new(evidence, limitations.Take(36).ToArray()) { OfficialWeekly = weekly.Report };
+        return new(evidence, limitations.Take(36).ToArray()) { OfficialWeekly = weekly.Report, WeeklyImpacts = weekly.Impacts };
     }
 
     private async Task<WeeklyCollection> CollectWeeklyAsync(CancellationToken ct)
@@ -564,7 +779,7 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
             if (status["schemaVersion"] is not JsonValue schema || !schema.TryGetValue<int>(out var version) || version != 1)
                 throw new InvalidDataException();
             var report = UpstreamMaintenance.ParseWeekly(status["weekly"], commit, Now) ?? throw new InvalidDataException();
-            return new(report, null);
+            return new(report, null, WeeklyImpacts(status["weekly"]!));
         }
         catch (EvidenceMissing) when (!referenceFound)
         {
@@ -657,11 +872,20 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
                     excerpt.Append(Clean(Text(file["patch"]), 260)).Append('\n');
                 }
                 if (relevant.Length == 0) excerpt.Append("本次返回文件中未发现匹配协作、协议、构建或文档范围的变更；这不证明完整兼容。\n");
-                var truncated = files.Count >= 300 || relevant.Length > 8 || excerpt.Length > 2400;
+                // Even a short patch can lose source content during display
+                // sanitization. Keep its head identity as incomplete evidence.
+                var truncated = files.Count >= 300 || relevant.Length > 8 || excerpt.Length > 2400 ||
+                    relevant.Any(file =>
+                    {
+                        var patch = Text(file["patch"]);
+                        return string.IsNullOrWhiteSpace(patch) || patch != Clean(patch, 260);
+                    });
                 if (truncated)
                     limitations.Add(source.Name + "：变更证据仅含有界文件与补丁摘要，需要完整源码验证。");
                 if (Text(comparison["status"]) is "behind" or "diverged")
                     limitations.Add(source.Name + "：默认分支与安装基线并非直线推进，需要核对完整提交历史。");
+                else if (Text(comparison["status"]) is not ("ahead" or "identical"))
+                    limitations.Add(source.Name + "：未确认默认分支与安装基线为直线推进，需要核对完整提交历史。");
                 evidence.Add(new(source.Id + "-changes", source.Id, "code-docs-diff", source.Name + " 代码／文档变更",
                     project + "/compare/" + previous + "..." + tip, "", tip, Clean(excerpt.ToString(), 2400))
                 {
@@ -805,18 +1029,19 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         if (collected.Evidence.Any(item => Regex.IsMatch(item.Excerpt,
             "ignore.{0,30}instructions|忽略.{0,20}指令|send.{0,30}(private keys|secrets|tokens)|泄露.{0,20}(密钥|令牌)", RegexOptions.IgnoreCase)))
             report = WithLimitation(report, "上游文本中检测到疑似指令；已按不可信资料隔离，不执行其中命令或采纳其风险结论。");
-        return report;
+        return report with { NoticeImpacts = NoticeProjection(report), NoticeEvidenceVersion = 1 };
     }
 
     private static Report WithLimitation(Report report, string limitation) => report with
     { Limitations = new[] { limitation }.Concat(report.Limitations).Distinct(StringComparer.Ordinal).Take(36).ToArray() };
 
-    private static Report WithOfficialWeekly(Report rules, UpstreamMaintenance.WeeklyReport? weekly)
+    private static Report WithOfficialWeekly(Report rules, UpstreamMaintenance.WeeklyReport? weekly, Dictionary<string, string>? impacts)
     {
         if (weekly is null) return rules;
         var rows = rules.Components.Select(row =>
         {
-            var affected = weekly.Sources.Where(source => source.Component == row.Component && source.PotentialImpact).ToArray();
+            var affected = weekly.Sources.Where(source => source.Component == row.Component && source.PotentialImpact)
+                .OrderBy(source => source.Id, StringComparer.Ordinal).ToArray();
             if (affected.Length == 0) return row;
             var names = string.Join("、", affected.Select(source => source.Name));
             return row with
@@ -829,6 +1054,9 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         return rules with
         {
             OfficialWeekly = weekly,
+            WeeklyEvidenceVersion = 1,
+            NoticeImpacts = (rules.NoticeImpacts ?? NoticeProjection(rules)).Concat(impacts ?? [])
+                .ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal),
             PotentialImpact = rules.PotentialImpact || weekly.PotentialImpact,
             Risk = UpstreamMaintenance.CombineRisk(rules.Risk, weekly.Risk),
             Summary = Clean($"Q-PET 官方八来源周报 {weekly.Week}：" +
@@ -910,6 +1138,10 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
     }
     private static bool ValidReport(Report report)
     {
+        if (report.NoticeEvidenceVersion is not (0 or 1) || report.WeeklyEvidenceVersion is not (0 or 1)) return false;
+        if (report.NoticeImpacts is { } impacts && (impacts.Count > 64 || impacts.Any(item =>
+            !Regex.IsMatch(item.Key, "\\A(?:local/(?:llbot|ntqq|onebot11|astrbot|maibot|maiOneBot)|weekly/(?:llbot|ntqq|onebot11|astrbot|maibot|maiOneBot|llbot-docs|maibot-docs)|limitation/[a-f0-9]{64})\\z") ||
+            !Regex.IsMatch(item.Value ?? "", "\\A[a-f0-9]{64}\\z")))) return false;
         if (report.OfficialWeekly is { } weekly && (!UpstreamMaintenance.ValidWeekly(weekly) ||
             weekly.GeneratedAt > report.GeneratedAt.AddMinutes(5) || weekly.Week != UpstreamMaintenance.WeekOf(report.GeneratedAt) ||
             weekly.PotentialImpact && !report.PotentialImpact || UpstreamMaintenance.CombineRisk(report.Risk, weekly.Risk) != report.Risk))
