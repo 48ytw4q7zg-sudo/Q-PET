@@ -4,6 +4,20 @@
 
 实际组件版本与来源见 [版本锁](deploy/components.lock.json) 和 [UPSTREAMS](third_party/UPSTREAMS.md)；每周上游维护及已安装电脑的更新步骤见 [UPSTREAM-UPDATES.md](UPSTREAM-UPDATES.md)。安装目录中的状态与 GitHub 源码版本分别记录，不以文档中的固定版本号代替实际检查。
 
+## 已有安装：先确认再升级
+
+已经配置模型、CC Switch 或 QQ 的用户，不要用“解压到新目录并双击安装”来替换旧安装：按默认路径运行会创建一套新的 `.runtime`，不会读取另一个目录里的数据。
+
+1. 旧版统一组件页若已有 **整套与组件更新 → 整套稳定**，从该页先预览，再确认同一份计划。不需要下载 Releases 的旧包。预览会区分本机安装、候选提交与 CI 结果。
+2. 没有整套更新入口时，先确认正在使用的套件目录和 Q-PET home。将准备好的源码解压到另一个目录，从该源码目录运行只读计划。以下是示例，请替换为已核实的旧路径：
+
+   ```powershell
+   powershell.exe -NoProfile -File .\tools\Install-QPetSuite.ps1 -Plan -NoStart -Root 'D:\Q-PET\.runtime\suite' -QPetHome 'D:\Q-PET\.runtime\qpet'
+   ```
+
+   核对 `root`、`qpetHome` 和 `diagnostics`。它只报告目标是否已有安装记录/目录、源码是否齐全，以及本次 shell 是否配置了不同的 `Q_PET_DATA_DIR`，不输出该外置目录的值。它不会启动组件、下载、写文件或证明旧程序已支持升级。
+3. 旧程序必须先具备新版启动协议，才可用「整套稳定」。先备份旧数据，再按[整套升级指南的旧安装限制](docs/ops/whole-suite-update.md#旧安装的明确限制)检查保留的构建和 Codex MCP 绑定。如果个人数据另存或路径不能确定，停止并保留原目录，不要强制覆盖。完成兼容安装后，再通过统一页预览与升级。
+
 ## 1. 明确你需要准备什么
 
 | 项目 | 怎样获得 |
@@ -96,7 +110,7 @@ if ($LASTEXITCODE -ne 0) { throw "安装未完成，先处理上一条错误。"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-QPetSuite.ps1 -Plan
 ```
 
-此命令不创建目录、不下载、不更改系统。默认 `SourceMode=Vendor`；`Release` 是旧官方发行包兼容模式，不能代替带宿主补丁的完整协作模式。
+此命令不创建目录、不下载、不更改系统。预览会报告目标是否已有安装、源码目录是否齐全及当前外置数据配置是否妨碍整套升级。默认 `SourceMode=Vendor`；`Release` 是旧官方发行包兼容模式，不能代替带宿主补丁的完整协作模式。
 
 ### 3.3 安装结束后核对位置
 

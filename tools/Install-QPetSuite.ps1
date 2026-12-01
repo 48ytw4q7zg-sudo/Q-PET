@@ -6,6 +6,47 @@ Import-Module (Join-Path $PSScriptRoot 'suite\QPetSuite.psm1') -Force -DisableNa
 Import-Module (Join-Path $PSScriptRoot 'suite\QPetSourceBuild.psm1') -Force -DisableNameChecking
 $operationLock = $null
 $sourceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$vendorDirectories = @('llbot-core', 'llbot-ntqq', 'llbot-onebot11', 'astrbot', 'maibot', 'maibot-onebot')
+
+function Get-SuiteInstallPlanDiagnostics {
+    param([string]$SuiteRoot, [string]$DesktopHome)
+    $missing = @()
+    if ($SourceMode -eq 'Vendor') {
+        $missing += @($vendorDirectories | ForEach-Object {
+            $relative = 'vendor/' + $_
+            if (!(Test-Path -LiteralPath (Join-Path $sourceRoot $relative) -PathType Container)) { $relative }
+        })
+    }
+    if (!$SkipQPet -and !(Test-Path -LiteralPath (Join-Path $sourceRoot 'panel/QPet.Panel.csproj') -PathType Leaf)) {
+        $missing += 'panel/QPet.Panel.csproj'
+    }
+    $recordPresent = Test-Path -LiteralPath (Join-Path $SuiteRoot 'state/install.json') -PathType Leaf
+    $homePresent = Test-Path -LiteralPath $DesktopHome -PathType Container
+    $externalData = $false
+    $invalidDataPath = $false
+    if (!$StageQPet -and ![string]::IsNullOrWhiteSpace($env:Q_PET_DATA_DIR)) {
+        try {
+            $current = [IO.Path]::GetFullPath($env:Q_PET_DATA_DIR).TrimEnd([char[]]@('/', '\'))
+            $expected = [IO.Path]::GetFullPath($DesktopHome).TrimEnd([char[]]@('/', '\'))
+            $comparison = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+                [StringComparison]::OrdinalIgnoreCase
+            } else { [StringComparison]::Ordinal }
+            $externalData = ![string]::Equals($current, $expected, $comparison)
+        } catch { $invalidDataPath = $true }
+    }
+    $warnings = @()
+    if ($recordPresent -or $homePresent) { $warnings += 'existing-installation-or-home-review-before-install' }
+    if ($externalData) { $warnings += 'external-data-directory-not-supported-by-whole-suite-update' }
+    if ($invalidDataPath) { $warnings += 'invalid-data-directory-setting' }
+    if ($missing.Count) { $warnings += 'incomplete-source-checkout' }
+    [pscustomobject]@{
+        missingSourcePaths = $missing
+        existingSuiteInstallRecord = [bool]$recordPresent
+        existingQPetHome = [bool]$homePresent
+        externalDataDirectoryConfigured = [bool]$externalData
+        warnings = $warnings
+    }
+}
 
 function Get-ComponentMarker {
     param([string]$Id)
@@ -196,7 +237,9 @@ try {
                 [pscustomobject]@{ id = $_; version = $spec.version; sourceCommit = $spec.sourceCommit
                     source = $(if ($SourceMode -eq 'Vendor') { 'vendored-source' } else { 'official-release' }) }
             }
-            prerequisites = @('Official QQ client and user login', 'Valid LLBot Auth Token', 'A configured model provider')
+            prerequisites = @('A configured model provider for live chat')
+            optionalQQPrerequisites = @('Official QQ client and user login', 'Valid LLBot Auth Token')
+            diagnostics = Get-SuiteInstallPlanDiagnostics $Root $qpetData
             runtimes = @('Private uv/Python', 'Private Node 24 LTS', 'Private .NET 10 SDK',
                 'Pinned MinGit for plugin installation', 'Pinned FFmpeg and ffprobe for media', 'Pinned Yarn, pnpm and Bun in Vendor mode')
             qpet = !$SkipQPet; startAfterInstall = !$NoStart; stagesQPet = [bool]$StageQPet
