@@ -1,5 +1,20 @@
 # Q-PET maintenance state
 
+## 2026-12-01 combined concurrent-fix verification
+
+- Preserve the normal parent histories of PR #31 `9b1868d`, PR #30 `8b5c576` (including `12b5a7e` and #29 `3829ca4`), and #29 `bed70d6`. The latter explicitly rejects GET/HEAD on the notification claim route with 405 and `Allow: POST`, after both operating-system CI checks exposed the old fallback-route mismatch. Exact combined CI is still required.
+- Keep source-specific semantic notifications, durable per-source recovery and the fuller desktop tests from #31. Retain the concurrent two-active-source ordering case and stable display order without restoring the older whole-report fingerprint.
+- Documentation comparison recovery retains all four tests from #30. An additional real collector regression first failed for missing, exactly 400-character, and clipped non-Markdown patches in the documentation repository; those incomplete old report ranges now retain their baseline until covered.
+- The following dated checkpoints describe their earlier source trees and test counts. They do not replace verification of the final combined source.
+
+## 2026-12-01 follow-up — bounded acceptance continuation
+
+- Audit fixes main at `de6b914`, PR #28 at `bf1062e7` (already includes #29 `928cef8`). See [current audit and repair plan](../ops/acceptance-followup-2026-12-01.md). Existing six historical rounds below remain historical.
+- Current three objectives: complete reviewed guide candidate; persist desktop impact identity across weeks; retain documentation comparison baselines across failed/partial observations. No integration redesign or new distribution is authorized by this continuation.
+- Documentation baseline repair: failure-first tests reproduce 11 failures; 42 weekly tests and 265 upstream tests pass, two Windows-only cases await their runner. Independent reverse-test review reproduces all nine partial-evidence failure variants. Source coverage caps remain explicit.
+- Existing Space, Page and Monday 11:17 Singapore automation are verified active; no duplicate task. Actions create/approve switch is on with default read permission; main protection remains absent. Fourteen exact historic archive tags already exist; final branch deletion still awaits the user's exact-list confirmation.
+- Next: independently review desktop repair, publish focused PRs, verify exact complete CI and ordinary merges, refresh Page evidence and final branch manifest. Root/bridge/asset/native redistribution licenses and actual user QQ/model/Windows acceptance remain open.
+
 ## 2026-12-01 continuation — rounds 1–2 of at most 6
 
 - Round 1 audited current GitHub, exact PR heads, settings, all branch ancestry,

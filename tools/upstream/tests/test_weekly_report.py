@@ -93,6 +93,145 @@ def next_week(value, days=7):
 
 
 class WeeklyRulesTests(unittest.TestCase):
+    def test_documentation_baseline_retains_legacy_bounded_non_document_patches(self):
+        class PartialSource(EvidenceClient):
+            def __init__(self, patch):
+                super().__init__()
+                self.patch = patch
+
+            def get(self, repository, suffix):
+                value = super().get(repository, suffix)
+                if repository == "Mai-with-u/docs" and suffix.startswith("/compare/"):
+                    value["files"] = [{"filename": "src/gateway.ts", "status": "modified",
+                                       "additions": 1, "deletions": 0, "patch": self.patch}]
+                return value
+
+        warm = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        for partial_patch in ("", "+ " + "x" * 398, "+ " + "x" * 401):
+            with self.subTest(length=len(partial_patch)):
+                incomplete = report(PartialSource(partial_patch), previous=warm)
+                row = next(row for row in incomplete["sources"] if row["id"] == "maibot-docs")
+                # Older valid reports did not flag bounded non-Markdown code
+                # patches as truncated. Their unseen range must still be read.
+                self.assertFalse(row["uncertainty"])
+                self.assertFalse(row["changes"]["truncated"])
+                client = EvidenceClient()
+                recovered = report(client, previous=json.loads(json.dumps(incomplete)),
+                                   at=NOW + dt.timedelta(days=7))
+                current = next(row for row in recovered["sources"] if row["id"] == "maibot-docs")
+                self.assertEqual(current["baseline"]["commit"], BEFORE)
+                self.assertIn(("Mai-with-u/docs", f"/compare/{BEFORE}...{AFTER}?per_page=10"), client.calls)
+                self.assertTrue(current["potentialImpact"])
+                self.assertFalse(current["uncertainty"])
+
+    def test_documentation_recovery_rechecks_the_last_complete_baseline(self):
+        class IncompleteDocumentation(EvidenceClient):
+            def __init__(self, failure):
+                super().__init__()
+                self.failure = failure
+
+            def get(self, repository, suffix):
+                if repository == "Mai-with-u/docs":
+                    if (self.failure == "compare" and suffix.startswith("/compare/") or
+                            self.failure == "tip" and suffix.startswith("/commits/") or
+                            self.failure == "document" and suffix.startswith("/contents/zh/develop/plugin/tools.md")):
+                        raise weekly.EvidenceError("temporary evidence failure")
+                    value = super().get(repository, suffix)
+                    if suffix.startswith("/compare/"):
+                        if self.failure in {"file-cap", "excerpt-cap"}:
+                            count = 300 if self.failure == "file-cap" else 9
+                            value["files"] = [{"filename": f"docs/change-{index}.md", "status": "modified",
+                                               "additions": 1, "deletions": 0, "patch": "+ updated guidance"}
+                                              for index in range(count)]
+                        elif self.failure in {"missing-patch", "large-patch"}:
+                            value["files"] = [{"filename": "docs/guide.md", "status": "modified",
+                                               "additions": 1, "deletions": 0,
+                                               "patch": "" if self.failure == "missing-patch" else "+ " + "x" * 401}]
+                        elif self.failure in {"diverged", "unknown"}:
+                            value["status"] = self.failure
+                    return value
+                return super().get(repository, suffix)
+
+        warm = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        for failure in ("compare", "tip", "document", "file-cap", "excerpt-cap", "missing-patch", "large-patch", "diverged", "unknown"):
+            with self.subTest(failure=failure):
+                incomplete = report(IncompleteDocumentation(failure), previous=warm)
+                failed_row = next(row for row in incomplete["sources"] if row["id"] == "maibot-docs")
+                self.assertTrue(failed_row["uncertainty"])
+                self.assertFalse(incomplete["complete"])
+                # A serialized report is the persisted boundary between jobs.
+                client = EvidenceClient()
+                recovered = report(client, previous=json.loads(json.dumps(incomplete)), at=NOW + dt.timedelta(days=7))
+                row = next(row for row in recovered["sources"] if row["id"] == "maibot-docs")
+                self.assertEqual(row["baseline"]["commit"], BEFORE)
+                self.assertIn(("Mai-with-u/docs", f"/compare/{BEFORE}...{AFTER}?per_page=10"), client.calls)
+                self.assertEqual(row["changes"]["status"], "ahead")
+                self.assertTrue(row["potentialImpact"])
+                self.assertFalse(row["uncertainty"])
+                # Another source with complete evidence advances independently.
+                other = next(row for row in recovered["sources"] if row["id"] == "llbot-docs")
+                self.assertEqual(other["baseline"]["commit"], AFTER)
+
+    def test_documentation_baseline_survives_repeated_failures_and_same_week_recovery(self):
+        class MissingCompare(EvidenceClient):
+            def get(self, repository, suffix):
+                if repository == "Mai-with-u/docs" and suffix.startswith("/compare/"):
+                    raise weekly.EvidenceError("temporary comparison failure")
+                return super().get(repository, suffix)
+
+        previous = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        for days in (0, 1, 7, 14):
+            previous = report(MissingCompare(), previous=previous, at=NOW + dt.timedelta(days=days))
+            row = next(row for row in previous["sources"] if row["id"] == "maibot-docs")
+            self.assertEqual(row["baseline"]["commit"], BEFORE)
+            self.assertEqual(row["changes"]["status"], "unavailable")
+        recovered = report(previous=previous, at=NOW + dt.timedelta(days=14, hours=1))
+        repeated = report(previous=recovered, at=NOW + dt.timedelta(days=14, hours=2))
+        for value in (recovered, repeated):
+            row = next(row for row in value["sources"] if row["id"] == "maibot-docs")
+            self.assertEqual(row["baseline"]["commit"], BEFORE)
+            self.assertEqual(row["changes"]["status"], "ahead")
+            self.assertFalse(row["uncertainty"])
+        next_report = report(previous=repeated, at=NOW + dt.timedelta(days=21))
+        row = next(row for row in next_report["sources"] if row["id"] == "maibot-docs")
+        self.assertEqual(row["baseline"]["commit"], AFTER)
+        self.assertEqual(row["changes"]["status"], "identical")
+
+    def test_first_documentation_observation_seeds_only_after_all_documents_are_read(self):
+        class MissingInitialDocument(EvidenceClient):
+            def get(self, repository, suffix):
+                if repository == "Mai-with-u/docs" and suffix.startswith("/contents/zh/develop/plugin/tools.md"):
+                    raise weekly.EvidenceError("initial document unavailable")
+                return super().get(repository, suffix)
+
+        first = report(MissingInitialDocument(changed=False))
+        failed = next(row for row in first["sources"] if row["id"] == "maibot-docs")
+        self.assertEqual(failed["baseline"]["commit"], "")
+        self.assertEqual(failed["headCommit"], BEFORE)
+        recovered = report(EvidenceClient(changed=False), previous=first, at=NOW + dt.timedelta(days=7))
+        row = next(row for row in recovered["sources"] if row["id"] == "maibot-docs")
+        self.assertEqual(row["baseline"]["commit"], "")
+        self.assertEqual(row["changes"]["status"], "unavailable")
+        self.assertTrue(row["potentialImpact"])
+        self.assertEqual(len(row["documents"]), 4)
+        ready = report(EvidenceClient(changed=False), previous=recovered, at=NOW + dt.timedelta(days=14))
+        row = next(row for row in ready["sources"] if row["id"] == "maibot-docs")
+        self.assertEqual(row["baseline"]["commit"], BEFORE)
+        self.assertEqual(row["changes"]["status"], "identical")
+        self.assertFalse(row["uncertainty"])
+
+    def test_first_complete_documentation_observation_can_seed_a_new_week_comparison(self):
+        first = report(EvidenceClient(changed=False))
+        self.assertTrue(all(row["uncertainty"] for row in first["sources"] if row["kind"] == "documentation"))
+        client = EvidenceClient()
+        following = report(client, previous=first, at=NOW + dt.timedelta(days=7))
+        for row in following["sources"]:
+            if row["kind"] == "documentation":
+                self.assertEqual(row["baseline"]["commit"], BEFORE)
+                self.assertEqual(row["changes"]["status"], "ahead")
+                self.assertFalse(row["uncertainty"])
+                self.assertIn((row["repository"], f"/compare/{BEFORE}...{AFTER}?per_page=10"), client.calls)
+
     def test_historical_rule_profiles_remain_readable_without_relabeling_their_evidence(self):
         # Captured from the actual synthetic collectors at b872853 (extended
         # v1), fc4af94 (extended v2), and 878cd21 (compact unversioned v1).

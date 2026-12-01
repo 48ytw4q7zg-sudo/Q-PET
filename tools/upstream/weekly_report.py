@@ -35,6 +35,7 @@ MAX_MARKDOWN = 128 * 1024
 REPORT_PREFIX = "docs/upstream-reports/"
 REPORT_TIMEZONE = dt.timezone(dt.timedelta(hours=8), "Asia/Singapore")
 RULES_VERSION = 2
+MISSING_BASELINE = "没有已验证的比较基线或默认分支提交；本次记录不能证明没有变化。"
 DOCUMENT_PATTERNS = (
     ("protocol", r"onebot|websocket|鉴权|认证|心跳|重连|echo|authenticat|authoriz|api[ _-]?token|forward[ _-]?ws"),
     ("configuration", r"schema|migrat|configuration|配置|迁移|数据库"),
@@ -160,16 +161,43 @@ def _version(tag):
     return tuple(map(int, matched.groups()[:3])) if matched else (-1, -1, -1)
 
 
+def _documentation_baseline(source, prior, *, same_week):
+    baseline = prior.get("baseline", {}).get("commit", "")
+    # Rechecks must retain this week's original interval. Across weeks, an
+    # observed tip is only a new baseline after the entire source was covered;
+    # otherwise retry from the last baseline, even if tip lookup succeeded.
+    if same_week:
+        return baseline
+    head = prior.get("headCommit", "")
+    documents = prior.get("documents", [])
+    if (not head or len(documents) != len(source["documents"])
+            or {item["path"] for item in documents} != set(source["documents"])):
+        return baseline
+    changes = prior.get("changes", {})
+    uncertainty = prior.get("uncertainty", [])
+    # Legacy reports only marked incomplete Markdown patches. A document
+    # repository may also change source/configuration files, whose missing or
+    # bounded excerpts cannot prove that the previous interval was covered.
+    if any(not item["patch"].strip() or len(item["patch"]) >= 400 for item in changes.get("files", [])):
+        return baseline
+    if not uncertainty and changes.get("status") in {"ahead", "identical"} and not changes.get("truncated", True):
+        return head
+    # First collection has no interval to compare. A complete immutable
+    # document observation can seed the next week, while that first report
+    # remains explicitly incomplete. Other failures cannot seed a baseline.
+    if (not baseline and uncertainty == [MISSING_BASELINE]
+            and changes.get("status") == "unavailable" and not changes.get("truncated", True)):
+        return head
+    return baseline
+
+
 def _source(source, lock, previous, client, week):
     repository = source["repository"]
     project = "https://github.com/" + repository
     pinned = lock["components"].get(source["id"], {})
     prior = next((row for row in (previous or {}).get("sources", []) if row.get("id") == source["id"]), {})
-    baseline = pinned.get("sourceCommit", "") if source["kind"] == "component" else prior.get("headCommit", "")
-    if source["kind"] != "component" and previous and previous.get("week") == week:
-        # Retain this week's original comparison instead of erasing earlier
-        # changes when a manual check observes the same default-branch tip.
-        baseline = prior.get("baseline", {}).get("commit", "")
+    baseline = pinned.get("sourceCommit", "") if source["kind"] == "component" else _documentation_baseline(
+        source, prior, same_week=bool(previous and previous.get("week") == week))
     row = {"id": source["id"], "name": source["name"], "repository": repository, "kind": source["kind"],
            "baseline": {"commit": baseline, "version": pinned.get("version", ""), "origin": "integration-lock" if pinned else "previous-weekly-report"},
            "defaultBranch": "", "headCommit": "", "stable": None, "previews": [],
@@ -290,7 +318,7 @@ def _source(source, lock, previous, client, week):
             row["links"].append({"label": "代码与文档差异", "url": project + "/compare/" + baseline + "..." + head})
         attempt("代码/文档比较", compare)
     else:
-        row["uncertainty"].append("没有已验证的比较基线或默认分支提交；本次记录不能证明没有变化。")
+        row["uncertainty"].append(MISSING_BASELINE)
 
     if head:
         for path in source["documents"]:

@@ -983,7 +983,8 @@ internal sealed class UpstreamReview(string suiteRoot, Func<bool> modelAvailable
         if (weekly is null) return rules;
         var rows = rules.Components.Select(row =>
         {
-            var affected = weekly.Sources.Where(source => source.Component == row.Component && source.PotentialImpact).ToArray();
+            var affected = weekly.Sources.Where(source => source.Component == row.Component && source.PotentialImpact)
+                .OrderBy(source => source.Id, StringComparer.Ordinal).ToArray();
             if (affected.Length == 0) return row;
             var names = string.Join("、", affected.Select(source => source.Name));
             return row with

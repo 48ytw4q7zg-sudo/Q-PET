@@ -942,6 +942,25 @@ internal static class UpstreamReviewChecks
                     File.ReadAllText(file) == broken, "malformed persisted notification IDs fail closed without rewriting state");
             }
 
+            JsonObject CoupledWeekly()
+            {
+                var result = UpstreamChecks.WeeklyFixture(clock, "maibot-docs", "high");
+                result["sources"]![4]!["potentialImpact"] = true;
+                result["sources"]![4]!["risk"] = "high";
+                return result;
+            }
+            ready = false; modelMode = "valid"; weekly = CoupledWeekly();
+            using (var coupled = Service("impact-weekly-coupled-order"))
+            {
+                var first = await coupled.CheckAsync(CancellationToken.None);
+                coupled.MarkRead(first.Report!.Id);
+                var digest = UpstreamReview.ImpactFingerprint(first.Report);
+                clock = clock.AddDays(7); weekly = CoupledWeekly();
+                weekly["sources"] = new JsonArray(weekly["sources"]!.AsArray().Reverse().Select(item => item!.DeepClone()).ToArray());
+                var repeated = await coupled.CheckAsync(CancellationToken.None);
+                check(UpstreamReview.ImpactFingerprint(repeated.Report!) == digest && !repeated.Unread && !repeated.NoticePending,
+                    "reordering simultaneous component and documentation impacts does not repeat an existing notification");
+            }
             ready = false; modelMode = "valid";
             weekly = UpstreamChecks.WeeklyFixture(clock, "maibot-docs", "high");
             using (var officialImpact = Service("impact-weekly"))
