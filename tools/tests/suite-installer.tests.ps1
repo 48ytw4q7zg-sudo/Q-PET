@@ -24,6 +24,8 @@ try {
     $shell = (Get-Process -Id $PID).Path
     & $shell -NoProfile -File (Join-Path $repo 'tools/tests/toolchain.tests.ps1')
     Assert-That ($LASTEXITCODE -eq 0) 'Pinned toolchains must survive cache reuse, legacy verification and relocation without version drift.'
+    & $shell -NoProfile -File (Join-Path $repo 'tools/tests/llbot-dependencies.tests.ps1')
+    Assert-That ($LASTEXITCODE -eq 0) 'Frozen LLBot dependency inputs, process failures and cache proofs must be enforced without changing personal files.'
     $planText = & $shell -NoProfile -File (Join-Path $repo 'tools\Install-QPetSuite.ps1') -Root $planRoot -Plan -NoStart
     Assert-That ($LASTEXITCODE -eq 0) 'Plan should succeed.'
     $plan = ($planText | Out-String) | ConvertFrom-Json
