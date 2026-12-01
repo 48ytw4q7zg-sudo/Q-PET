@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "lastAttempt": {
-    "at": "2026-12-01T03:30:18Z",
+    "at": "2026-12-01T03:32:40Z",
     "status": "ok"
   },
   "lastSuccess": {
-    "checkedAt": "2026-12-01T03:30:18Z",
+    "checkedAt": "2026-12-01T03:32:40Z",
     "baseCommit": "128adb7d5c29bbd62e85931bf20109337a35b3c7",
     "components": [
       {
@@ -94,15 +94,15 @@
   "weeklySourceNotification": {
     "schemaVersion": 1,
     "clearedAtBySource": {
-      "onebot11": "2026-12-01T03:30:19.459196+00:00",
-      "maiOneBot": "2026-12-01T03:30:19.459196+00:00"
+      "onebot11": "2026-12-01T03:32:41.412916+00:00",
+      "maiOneBot": "2026-12-01T03:32:41.412916+00:00"
     }
   },
   "weekly": {
     "schemaVersion": 1,
     "rulesVersion": 2,
     "week": "2026-W49",
-    "generatedAt": "2026-12-01T03:30:19.459196+00:00",
+    "generatedAt": "2026-12-01T03:32:41.412916+00:00",
     "baseCommit": "128adb7d5c29bbd62e85931bf20109337a35b3c7",
     "modelAssisted": false,
     "potentialImpact": true,
