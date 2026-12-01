@@ -1,5 +1,7 @@
 # Q-PET 安装验收后续审计 — 2026-12-01
 
+> 以下是 PR #30 文档覆盖修复发布前的审计快照，不是最终合并状态。后续整合保留 `12b5a7e15232f9c3b60542739a2f2ad794133faf` 与 PR #28/#29 的全部历史，并纳入已审桌宠持久化通知和 GET/HEAD 方法边界修复。最新状态与最终候选见 [STATE.md](../agent/STATE.md)、[执行计划](change-plan.md) 和 [PR #30](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/30)；下方“仍在实现”“运行中”和旧分支数量仅描述当时观察。
+
 本次续接既有安装验收和周报工作，不重建已存在的项目空间、周报或集成架构。所有时间按 Asia/Singapore；初始只读审计固定 main `de6b914578fd31c49605c0952c9271c7c89acbe1`，PR #28 `bf1062e7bd0d5219f1b9eb0f5f9be64cd4576d29`，PR #29 `928cef8b101037acb0d1c941f1a4a6a7c9c6277f`。本文件记录本次新增检查，历史 [审计](audit-2026-12-01.md) 与 [变更及恢复计划](change-plan.md) 继续保留。
 
 ## 阶段 A — 当前只读审计

@@ -270,6 +270,12 @@ internal static class Program
                 throw new ArgumentException("请指定当前报告，再标记已读。");
             return Results.Json(suite.AcknowledgeReview(reportId), Json);
         });
+        // Keep safe reads out of the GET asset catch-all; only POST can claim.
+        app.MapMethods("/api/suite/upstreams/review/notice", [HttpMethods.Get, HttpMethods.Head], (HttpResponse response) =>
+        {
+            response.Headers.Allow = HttpMethods.Post;
+            return Results.StatusCode(StatusCodes.Status405MethodNotAllowed);
+        });
         app.MapPost("/api/suite/upstreams/review/notice", async (HttpRequest request, CancellationToken ct) =>
         {
             using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);

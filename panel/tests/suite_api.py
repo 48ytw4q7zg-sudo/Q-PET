@@ -122,7 +122,14 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
                         {"Sec-Fetch-Site": "same-site"}, {"Origin": ""}, {"Content-Type": "text/plain"}):
             assert request(notice, {"reportId": "a" * 32}, headers)[0] == 403
         assert request(notice, {"reportId": "a" * 32, "oversize": "x" * 20000})[0] == 413
-        assert request(notice)[0] == 405, "Reading a route cannot claim or acknowledge a desktop notification"
+        for method in ("GET", "HEAD"):
+            connection = http.client.HTTPConnection("127.0.0.1", address.port, timeout=10)
+            connection.request(method, notice, headers={"Origin": origin})
+            response = connection.getresponse()
+            code, allowed, body = response.status, response.getheader("Allow"), response.read()
+            connection.close()
+            assert code == 405, f"{method} cannot claim or acknowledge a desktop notification: {code}"
+            assert allowed == "POST" and not body, f"{method} must advertise only POST without serving an asset"
         assert config.read_bytes() == original
         assert not (suite / "state").exists()
         assert request("/suite.mjs")[0] == 200 and request("/suite.css")[0] == 200
