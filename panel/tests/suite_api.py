@@ -52,11 +52,11 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
         origin = cli("--url").rstrip("/")
         address = urlsplit(origin)
 
-        def request(path, body=None, headers=None):
+        def request(path, body=None, headers=None, method=None):
             connection = http.client.HTTPConnection("127.0.0.1", address.port, timeout=10)
             fields = {"Origin": origin, "Content-Type": "application/json", "X-Q-Pet": "panel"}
             fields.update(headers or {})
-            connection.request("GET" if body is None else "POST", path,
+            connection.request(method or ("GET" if body is None else "POST"), path,
                                None if body is None else json.dumps(body).encode(), fields)
             response = connection.getresponse()
             data = response.read()
@@ -122,7 +122,9 @@ with tempfile.TemporaryDirectory(prefix="qpet-suite-api-") as temporary:
                         {"Sec-Fetch-Site": "same-site"}, {"Origin": ""}, {"Content-Type": "text/plain"}):
             assert request(notice, {"reportId": "a" * 32}, headers)[0] == 403
         assert request(notice, {"reportId": "a" * 32, "oversize": "x" * 20000})[0] == 413
-        assert request(notice)[0] == 405, "Reading a route cannot claim or acknowledge a desktop notification"
+        for method in ("GET", "HEAD"):
+            code, _ = request(notice, method=method)
+            assert code == 405, ("Reading a route cannot claim or acknowledge a desktop notification", method, code)
         assert config.read_bytes() == original
         assert not (suite / "state").exists()
         assert request("/suite.mjs")[0] == 200 and request("/suite.css")[0] == 200

@@ -270,6 +270,11 @@ internal static class Program
                 throw new ArgumentException("请指定当前报告，再标记已读。");
             return Results.Json(suite.AcknowledgeReview(reportId), Json);
         });
+        app.MapMethods("/api/suite/upstreams/review/notice", ["GET", "HEAD"], (HttpContext context) =>
+        {
+            context.Response.Headers.Allow = "POST";
+            return Results.StatusCode(StatusCodes.Status405MethodNotAllowed);
+        });
         app.MapPost("/api/suite/upstreams/review/notice", async (HttpRequest request, CancellationToken ct) =>
         {
             using var body = await JsonDocument.ParseAsync(request.Body, cancellationToken: ct);
