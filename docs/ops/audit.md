@@ -1,5 +1,7 @@
 # Q-PET maintenance audit — 2026-11-30
 
+The installation snapshot below predates concurrent PR #29. Its cross-week notification review, recovered-risk regression and combined-source plan are recorded in [the 2026-12-01 audit](audit-2026-12-01.md), [change plan](change-plan.md) and the current [state checkpoint](../agent/STATE.md). Keep each historical inventory bound to its stated main and source head.
+
 ## 2026-12-01 follow-up: merged suite and installation instructions
 
 This read-only snapshot was collected before the documentation/checksum repair. Baseline main: `de6b914578fd31c49605c0952c9271c7c89acbe1`; the only open PR was [#28](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/28), head `7b70bf9c87c861107cf941649335d2ab35e949a4`. Older sections below remain historical evidence, not a list of defects still present in this baseline.

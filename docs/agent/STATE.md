@@ -1,5 +1,14 @@
 # Q-PET maintenance state
 
+## 2026-12-01 combined documentation and weekly-notice follow-up
+
+- Preserve both reviewed histories: PR #28 at `5a73495a70fb07f03e5c10e921fa60f58ee503a3` and concurrent PR #29, including its original `586fcf39231c56df89b99525fb0179c0f1a49e12` and reviewed recovery fix `928cef8b101037acb0d1c941f1a4a6a7c9c6277f`, on main `de6b914578fd31c49605c0952c9271c7c89acbe1`. Resolve only the actual documentation/state/ledger conflicts; keep the complete new installation and whole-suite update instructions.
+- Independent review reproduced a new PR #29 blocker with validated reports: source outage A, one no-impact recovery week, then the same outage A produced `created / not-needed / unchanged`. Two production-path tests failed before the focused repair. The fixed outer `weeklyNotification.lastClearAt` persists the recovery boundary with notes; suppression verifies the old issue's immutable report and observation time. The versioned risk evidence, personal data and update transaction do not change.
+- The focused fix passed 38 weekly tests, including seven independently repeated recovery/old-issue/same-week/lost-acknowledgement/notes-persistence regressions. Both the focused source and the combined candidate ran the complete 263-test upstream suite: 261 passed and two Windows-only checks skipped on Linux. All 6,711 resource entries and whitespace checks verify. The combined candidate still requires its own five-job suite and independent proof before merge.
+- The active plan is [change-plan.md](../ops/change-plan.md). All older checkpoint statements below are source-freeze history. Latest exact head/tree, five-job suite, independent proof and merge outcome belong in the live PR closeout; previous green runs do not validate a later combined tree.
+- Main protection is prepared with `qpet/upstream-integration`, strict freshness, conversation resolution and no administrator bypass. It has not been saved in this checkpoint. Actions create/approve is already enabled with read-only defaults.
+- The final branch inventory must include both newly merged branches, each archived at its exact head before Q confirms deletion. No branch deletion is authorized by this integration.
+
 ## 2026-12-01 installation-guide follow-up
 
 - The six-round implementation below has already converged through merged PR #27. Its exact main `de6b914578fd31c49605c0952c9271c7c89acbe1` passed [all five suite jobs](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46494253694) and [independent proof](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46500493252). [Rules-only weekly check](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46494517149) also succeeded. Historical pending gates below describe the source-freeze time; [PR #27 closeout](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/27#issuecomment-7290180902) records their subsequent execution.
@@ -10,6 +19,19 @@
 - Independent review found no new source blocker in the four original PR #28 files other than the missing ledger update. The final head still requires its own complete five-job CI and independent proof before ordinary merge; see the live [PR #28](https://github.com/48ytw4q7zg-sudo/Q-PET/pull/28) checks and closeout for the outcome without changing the verified tree merely to record it.
 - Actions create/approve was read back enabled with repository-default read permissions. Main protection still requires completion of GitHub's Confirm access flow. All fourteen previous branch archives match their heads; closed-unmerged alternatives are main ancestors. No deletion is authorized. A final-main exact-SHA plan must include any newly merged branch before Q confirms deletion.
 - Licence, native resources, source reproducibility and real-account Windows acceptance limits remain as recorded in `docs/ops/`. No new offline bundle or licence change is part of this repair. Ordinary revert PRs remain the repository rollback path.
+
+
+## Concurrent PR #29 source-freeze checkpoint — 2026-12-01
+
+- The live baseline is `main@de6b914578fd31c49605c0952c9271c7c89acbe1`, following merged PR #27. The original R1–R4 repairs remain present; this run re-executed seven focused activation, rollback, private-file collision and managed-deletion regressions successfully. The clock/restart checks remain in CoreChecks and run in the full CI suite.
+- [The current audit and execution plan](../ops/audit-2026-12-01.md) supersedes earlier inventory snapshots below. PR #28's four-file resource-ledger failure was reproduced, then repaired as `f57a692d27820de34b6f27fb33199b99d28bbe44`; all 6,710 resource entries verify. Its exact new suite is [46544861017](https://github.com/48ytw4q7zg-sudo/Q-PET/actions/runs/46544861017), whose live conclusion is the authority for that commit.
+- Cross-week issue deduplication now compares substantive source/risk/evidence/validation advice, excluding week, collection time and the Q-PET-only base commit. It preserves each weekly report, accepts both historical bot issue formats and their old content digests, keeps closed unchanged issues closed, and compares the latest notice so a real change or reversion is not suppressed. Two red/green regression rounds preceded independent review; all 31 weekly-report tests passed. Validation advice is not an executed CI result.
+- The existing [Q-PET project space](https://chatgpt.com/space/page_6b0e11e57c2881919b96f41fd69aafcd) and [risk report page](https://chatgpt.com/space/page_bfe64a2572a08191b7133312818d8c77) are the continuing operational record. The enabled page task runs every Monday at 11:17 Asia/Singapore, next scheduled for 2026-12-07. Preserve concurrent user edits and notify only a new impact, material risk change, validation change or new blocker.
+- Browser inspection confirmed Actions may already create/approve PRs and default tokens remain read-only. The final protection plan requires `qpet/upstream-integration` with strict freshness, no force push or deletion, preserving the weekly reusable validation path. `qpet/suite-verified` remains an additional installed-source identity check and is not globally required from the weekly finalizer.
+- Fourteen old branches have no unique commits and already have exact matching `archive/2026-12-01/...` tags. No branch has been deleted in this run; the final deletion still requires Q to confirm a fresh exact-SHA plan. Original license boundaries, user data, and the established update transaction remain unchanged.
+
+The earlier six-round entries below are retained history, including their then-current pending states. Record final merge/protection/report-run evidence in the linked risk page and the corresponding live PRs rather than interpreting those historical pending lines as current failures.
+
 
 ## Goal
 

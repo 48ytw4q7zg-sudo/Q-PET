@@ -84,6 +84,14 @@ def report(client=None, previous=None, at=NOW):
     return weekly.collect(lock(), client or EvidenceClient(), base_commit=BEFORE, previous=previous, at=at)
 
 
+def next_week(value, days=7):
+    later = copy.deepcopy(value)
+    generated = dt.datetime.fromisoformat(value["generatedAt"]) + dt.timedelta(days=days)
+    year, number, _ = generated.astimezone(weekly.REPORT_TIMEZONE).isocalendar()
+    later.update(week=f"{year:04d}-W{number:02d}", generatedAt=generated.isoformat(), baseCommit="c" * 40)
+    return later
+
+
 class WeeklyRulesTests(unittest.TestCase):
     def test_historical_rule_profiles_remain_readable_without_relabeling_their_evidence(self):
         # Captured from the actual synthetic collectors at b872853 (extended
@@ -243,6 +251,91 @@ class WeeklyRulesTests(unittest.TestCase):
         self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
         self.assertNotEqual(first["number"], 7)
 
+    def test_unchanged_impact_does_not_notify_again_after_the_week_or_controller_changes(self):
+        value = report()
+        api = IssueApi()
+        first = weekly.sync_issue(api, value, AFTER)
+        api.items[0]["state"] = "closed"
+        for days in (7, 14, 21):
+            later = next_week(value, days)
+            weekly.validate(later)
+            self.assertIn(later["week"], weekly.render(later))
+            outcome = weekly.sync_issue(api, later, "d" * 40)
+            self.assertEqual(outcome["status"], "unchanged")
+            self.assertEqual(outcome["number"], first["number"])
+        self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
+        self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
+        self.assertEqual(api.items[0]["state"], "closed")
+
+    def test_changed_risk_source_or_verification_advice_notifies_in_a_later_week(self):
+        first = report()
+        changed_risk = report(EvidenceClient(truncated=True), at=NOW + dt.timedelta(days=7))
+        changed_source = json.loads(json.dumps(next_week(first)).replace(AFTER, "d" * 40))
+        changed_advice = next_week(first)
+        changed_advice["sources"][0]["validation"].append("Review the updated protocol contract before applying this source.")
+        for change, value in (("risk", changed_risk), ("source", changed_source), ("advice", changed_advice)):
+            with self.subTest(change=change):
+                weekly.validate(value)
+                api = IssueApi()
+                original = weekly.sync_issue(api, first, AFTER)
+                outcome = weekly.sync_issue(api, value, "d" * 40)
+                self.assertEqual(outcome["status"], "created")
+                self.assertNotEqual(outcome["number"], original["number"])
+                self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 2)
+
+    def test_legacy_content_fingerprint_suppresses_cross_week_duplicates_without_migration_writes(self):
+        value = report()
+        for legacy_marker in (False, True):
+            with self.subTest(legacy_marker=legacy_marker):
+                api = IssueApi()
+                original = weekly.sync_issue(api, value, AFTER)
+                body = "\n".join(line for line in api.items[0]["body"].splitlines()
+                                 if not line.startswith("<!-- qpet-upstream-impact:")) + "\n"
+                if legacy_marker:
+                    body = body.replace(weekly.issue_marker(value["week"]), "<!-- qpet-upstream-weekly:" + value["week"] + " -->", 1)
+                api.items[0]["body"] = body
+                self.assertEqual(weekly.sync_issue(api, value, AFTER)["status"], "unchanged")
+                later = weekly.sync_issue(api, next_week(value), "d" * 40)
+                self.assertEqual(later["status"], "unchanged")
+                self.assertEqual(later["number"], original["number"])
+                self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 1)
+                self.assertFalse(any(method == "PATCH" for method, _, _ in api.calls))
+                self.assertEqual(api.items[0]["body"], body)
+
+    def test_reverted_impact_is_compared_with_latest_notice_not_any_historical_match(self):
+        original = report()
+        changed = report(EvidenceClient(truncated=True), at=NOW + dt.timedelta(days=7))
+        api = IssueApi()
+        weekly.sync_issue(api, original, AFTER)
+        second = weekly.sync_issue(api, changed, AFTER)
+        reverted = weekly.sync_issue(api, next_week(original, 14), AFTER)
+        self.assertEqual(reverted["status"], "created")
+        self.assertNotEqual(reverted["number"], second["number"])
+        self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 3)
+
+    def test_current_week_correction_takes_precedence_over_matching_older_notice(self):
+        original = report()
+        api = IssueApi()
+        weekly.sync_issue(api, original, AFTER)
+        second = weekly.sync_issue(api, report(EvidenceClient(truncated=True), at=NOW + dt.timedelta(days=7)), AFTER)
+        corrected = weekly.sync_issue(api, next_week(original), AFTER)
+        self.assertEqual(corrected["status"], "updated")
+        self.assertEqual(corrected["number"], second["number"])
+        self.assertEqual(sum(method == "POST" for method, _, _ in api.calls), 2)
+        self.assertEqual(sum(method == "PATCH" for method, _, _ in api.calls), 1)
+
+    def test_historical_bot_identity_is_verified_before_suppressing_a_new_notice(self):
+        original = report()
+        for identity in (17, 41898282.0, "41898282", True, None):
+            with self.subTest(identity=identity):
+                api = IssueApi()
+                weekly.sync_issue(api, original, AFTER)
+                api.items[0]["user"]["id"] = identity
+                api.calls.clear()
+                with self.assertRaises(weekly.EvidenceError):
+                    weekly.sync_issue(api, next_week(original), AFTER)
+                self.assertTrue(all(method == "GET" for method, _, _ in api.calls))
+
     def test_changed_evidence_updates_one_issue_and_lost_create_ack_does_not_duplicate(self):
         class LostAck(IssueApi):
             def request(self, method, path, body=None, **kwargs):
@@ -344,16 +437,182 @@ class IssueApi:
         if method == "GET" and path.startswith("/issues?"):
             return self.items
         if method == "POST" and path == "/issues":
-            item = {"number": 57, "body": body["body"], "user": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}
+            number = max([56] + [item["number"] for item in self.items]) + 1
+            item = {"number": number, "body": body["body"], "user": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}
             self.items.append(item)
             return item
-        if method == "PATCH" and path == "/issues/57":
-            self.items[-1].update(body)
-            return self.items[-1]
+        if method == "PATCH" and path.startswith("/issues/"):
+            item = next(item for item in self.items if path == "/issues/" + str(item["number"]))
+            item.update(body)
+            return item
         raise AssertionError((method, path, body))
 
 
+class WeeklyNotificationRecoveryTests(unittest.TestCase):
+    """Exercise collection/publication/notification boundaries across restarts."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / "deploy").mkdir()
+        (self.root / "deploy/components.lock.json").write_text(json.dumps(lock()), encoding="utf-8")
+        self.path = self.root / "report.json"
+        self.latest = {"schemaVersion": 1, "lastAttempt": {"status": "ok"},
+                       "weekly": report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))}
+
+        class PublishedIssueApi(IssueApi):
+            def __init__(self):
+                super().__init__()
+                self.reports = {}
+
+            def request(self, method, path, body=None, **kwargs):
+                if method == "GET" and path.startswith("/git/commits/"):
+                    return {"sha": path.rsplit("/", 1)[-1]}
+                if method == "GET" and path.startswith("/contents/third_party/upstream-status.json?ref="):
+                    value = self.reports[path.rsplit("=", 1)[-1]]
+                    return {"encoding": "base64", "content": base64.b64encode(json.dumps(value).encode()).decode()}
+                return super().request(method, path, body, **kwargs)
+
+        self.api = PublishedIssueApi()
+
+    def publish(self, at, *, outage):
+        class PartialOutage(EvidenceClient):
+            def get(self, repository, suffix):
+                if outage and repository == "LuckyLilliaDev/LuckyLilliaBot":
+                    raise weekly.EvidenceError("connection unavailable")
+                return super().get(repository, suffix)
+
+        actual_collect = weekly.collect
+        self.path.write_text(json.dumps(self.latest), encoding="utf-8")
+        with patch.object(sys, "argv", ["weekly_report", "--repo", str(self.root), "--report", str(self.path)]), \
+                patch.dict(os.environ, {"GH_TOKEN": "fixture"}), \
+                patch.object(workflow, "policy_at", return_value={"enabled": True, "repository": self.api.repository}), \
+                patch.object(workflow, "report_at", return_value=copy.deepcopy(self.latest)), \
+                patch.object(workflow, "git", return_value=BEFORE), \
+                patch.object(weekly, "PublicClient", return_value=PartialOutage(changed=False)), \
+                patch.object(weekly, "collect", side_effect=lambda *args, **kwargs: actual_collect(*args, **kwargs, at=at)), \
+                patch("builtins.print"):
+            self.assertEqual(weekly.main(), 0)
+        self.latest = json.loads(self.path.read_text("utf-8"))
+        weekly.validate(self.latest["weekly"])
+        # Publication happens before the separate notification job; retain an
+        # immutable copy exactly as the real notes report payload does.
+        commit = hashlib.sha1(json.dumps(self.latest, sort_keys=True).encode()).hexdigest()
+        self.api.reports[commit] = copy.deepcopy(self.latest)
+        return commit
+
+    def notify(self, commit):
+        with patch.object(workflow, "policy_at", return_value={"enabled": True, "repository": self.api.repository}), \
+                patch.object(workflow, "GitHub", return_value=self.api), patch("builtins.print") as printed:
+            workflow.notify_weekly(self.root, commit)
+        return json.loads(printed.call_args.args[0])["notification"]
+
+    def test_recovered_source_failure_notifies_again_after_a_no_impact_week(self):
+        first = self.publish(NOW, outage=True)
+        original = self.notify(first)
+        self.api.items[0]["state"] = "closed"
+        old_body = self.api.items[0]["body"]
+        clear = self.publish(NOW + dt.timedelta(days=7), outage=False)
+        self.assertFalse(self.latest["weekly"]["potentialImpact"])
+        self.assertEqual(self.notify(clear)["status"], "not-needed")
+        self.assertEqual(self.api.items[0]["body"], old_body)
+        recurring = self.publish(NOW + dt.timedelta(days=14), outage=True)
+        result = self.notify(recurring)
+        self.assertEqual(result["status"], "created")
+        self.assertNotEqual(result["number"], original["number"])
+        self.assertEqual(self.api.items[0]["state"], "closed")
+        unchanged = self.publish(NOW + dt.timedelta(days=21), outage=True)
+        self.assertEqual(self.notify(unchanged)["status"], "unchanged")
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.api.calls), 2)
+
+    def test_reappearance_survives_publication_before_failed_notification_and_same_week_recheck(self):
+        original = self.notify(self.publish(NOW, outage=True))
+        self.notify(self.publish(NOW + dt.timedelta(days=7), outage=False))
+        self.publish(NOW + dt.timedelta(days=14), outage=True)  # notification job failed before its first write
+        retried = self.publish(NOW + dt.timedelta(days=14, hours=1), outage=True)
+        result = self.notify(retried)
+        self.assertEqual(result["status"], "created")
+        self.assertNotEqual(result["number"], original["number"])
+        self.assertEqual(self.notify(retried)["status"], "unchanged")
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.api.calls), 2)
+
+    def test_same_week_recovery_updates_once_and_retains_closed_issue_state(self):
+        original = self.notify(self.publish(NOW, outage=True))
+        self.api.items[0]["state"] = "closed"
+        self.notify(self.publish(NOW + dt.timedelta(hours=1), outage=False))
+        recurring = self.publish(NOW + dt.timedelta(hours=2), outage=True)
+        corrected = self.notify(recurring)
+        self.assertEqual((corrected["status"], corrected["number"]), ("updated", original["number"]))
+        self.assertEqual(self.notify(recurring)["status"], "unchanged")
+        self.assertEqual(self.api.items[0]["state"], "closed")
+        self.assertEqual(sum(method == "PATCH" for method, _, _ in self.api.calls), 1)
+
+    def test_legacy_notice_without_impact_marker_uses_its_immutable_observation(self):
+        original = self.notify(self.publish(NOW, outage=True))
+        self.api.items[0]["body"] = "\n".join(
+            line for line in self.api.items[0]["body"].splitlines()
+            if not line.startswith("<!-- qpet-upstream-impact:")) + "\n"
+        self.api.items[0]["body"] = self.api.items[0]["body"].replace(
+            weekly.issue_marker(self.latest["weekly"]["week"]),
+            "<!-- qpet-upstream-weekly:" + self.latest["weekly"]["week"] + " -->", 1)
+        self.assertEqual(self.notify(self.publish(NOW + dt.timedelta(days=7), outage=True))["status"], "unchanged")
+        self.notify(self.publish(NOW + dt.timedelta(days=14), outage=False))
+        result = self.notify(self.publish(NOW + dt.timedelta(days=21), outage=True))
+        self.assertEqual(result["status"], "created")
+        self.assertNotEqual(result["number"], original["number"])
+
+    def test_reappearing_issue_lost_acknowledgement_is_read_back_without_duplicate(self):
+        self.notify(self.publish(NOW, outage=True))
+        self.notify(self.publish(NOW + dt.timedelta(days=7), outage=False))
+        recurring = self.publish(NOW + dt.timedelta(days=14), outage=True)
+        request = self.api.request
+
+        def lose_ack(method, path, body=None, **kwargs):
+            result = request(method, path, body, **kwargs)
+            if method == "POST" and path == "/issues":
+                error = workflow.WorkflowError("Lost create acknowledgement")
+                error.uncertain = True
+                raise error
+            return result
+
+        with patch.object(self.api, "request", side_effect=lose_ack):
+            self.assertEqual(self.notify(recurring)["status"], "created")
+        self.assertEqual(self.notify(recurring)["status"], "unchanged")
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.api.calls), 2)
+
+    def test_future_or_invalid_continuity_state_cannot_suppress_notifications(self):
+        commit = self.publish(NOW, outage=True)
+        for state in ({"schemaVersion": True, "lastClearAt": None},
+                      {"schemaVersion": 1, "lastClearAt": "not-a-date"},
+                      {"schemaVersion": 1, "lastClearAt": (NOW + dt.timedelta(days=1)).isoformat()}):
+            with self.subTest(state=state):
+                self.api.reports[commit]["weeklyNotification"] = state
+                with self.assertRaises(weekly.EvidenceError):
+                    self.notify(commit)
+                self.assertFalse(self.api.items)
+
+
 class WeeklyArchiveTests(cleanup_tests.GitFixture):
+    def test_recovery_boundary_survives_real_notes_publication_and_report_recollection(self):
+        warm = report(EvidenceClient(changed=False), at=NOW - dt.timedelta(days=7))
+        clear = report(EvidenceClient(changed=False), previous=warm)
+        self.assertFalse(clear["potentialImpact"])
+        state = weekly.advance_notification_state(clear, {"weekly": warm})
+        outer = {"schemaVersion": 1, "lastAttempt": {"status": "ok"}, "weekly": clear,
+                 "weeklyNotification": state}
+        first = workflow.publish_report(self.api, self.policy, outer)
+        restored = workflow.report_at(self.api, self.policy)
+        self.assertEqual(restored["weeklyNotification"], state)
+        current = report(previous=clear, at=NOW + dt.timedelta(days=7))
+        restored.update(weeklyNotification=weekly.advance_notification_state(current, restored), weekly=current)
+        second = workflow.publish_report(self.api, self.policy, restored)
+        reread = workflow.report_at(self.api, self.policy)
+        self.assertEqual(reread["weeklyNotification"], state)
+        self.assertEqual(self.command("show", "-s", "--format=%P", second, root=self.remote), first)
+        self.assertEqual(self.command("show", second + ":" + weekly.report_path(clear["week"]), root=self.remote),
+                         weekly.render(clear).strip())
+
     def test_historical_v1_and_current_v2_publish_and_preserve_the_previous_archive(self):
         historical = json.loads((Path(__file__).parent / "fixtures/weekly/rules-v1-extended.json").read_text("utf-8"))
         prior = workflow.publish_report(self.api, self.policy, {
@@ -454,7 +713,7 @@ class WeeklyArchiveTests(cleanup_tests.GitFixture):
                 patch.object(workflow, 'GitHub', return_value=self.api), \
                 patch.object(weekly, 'sync_issue', return_value={'status': 'created', 'number': 7}) as notify:
             workflow.notify_weekly(self.repo, commit)
-        notify.assert_called_once_with(self.api, value, commit)
+        notify.assert_called_once_with(self.api, value, commit, notification_state=None)
 
     advance_main_snapshot = cleanup_tests.ReportNotesTests.advance_main_snapshot
 
