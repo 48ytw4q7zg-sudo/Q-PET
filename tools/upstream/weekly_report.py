@@ -723,8 +723,84 @@ def _find_issue(api, marker, *, include_previous=False):
     raise EvidenceError("Weekly issue search exceeded its bounded pages; no duplicate was created.")
 
 
-def sync_issue(api, value, report_commit):
+def validate_notification_state(value, state):
+    """Notification continuity is separate from the versioned risk evidence."""
+    if state is None:
+        return None  # Historical notes have no continuity checkpoint.
+    if (not isinstance(state, dict) or set(state) != {"schemaVersion", "lastClearAt"}
+            or type(state["schemaVersion"]) is not int or state["schemaVersion"] != 1):
+        raise EvidenceError("Invalid weekly notification continuity state.")
+    stamp = state["lastClearAt"]
+    if stamp is None:
+        return None
+    try:
+        if not isinstance(stamp, str) or len(stamp) > 64:
+            raise ValueError()
+        cleared = dt.datetime.fromisoformat(stamp)
+        if cleared.tzinfo is None or cleared > dt.datetime.fromisoformat(value["generatedAt"]):
+            raise ValueError()
+        return cleared
+    except (ValueError, TypeError, KeyError):
+        raise EvidenceError("Invalid weekly notification recovery time.") from None
+
+
+def advance_notification_state(value, previous_report):
+    """Persist a recovery boundary before the separate issue job can fail."""
     validate(value)
+    previous_report = previous_report or {}
+    cleared = validate_notification_state(value, previous_report.get("weeklyNotification"))
+    previous = previous_report.get("weekly")
+    if previous is not None:
+        try:
+            validate(previous)
+        except EvidenceError:
+            previous = None  # Keep the collector's existing invalid-history fallback.
+    if previous is not None and not previous["potentialImpact"]:
+        observed = dt.datetime.fromisoformat(previous["generatedAt"])
+        cleared = max(cleared, observed) if cleared is not None else observed
+    if not value["potentialImpact"]:
+        cleared = dt.datetime.fromisoformat(value["generatedAt"])
+    state = {"schemaVersion": 1, "lastClearAt": cleared.isoformat() if cleared is not None else None}
+    validate_notification_state(value, state)
+    return state
+
+
+def _notice_after_recovery(api, existing, cleared, current):
+    if cleared is None:
+        return True
+    lines = existing["body"].splitlines()
+    prior = re.fullmatch(r"<!-- qpet-upstream-weekly(?:-issue:v1 week=|:)(\d{4}-W\d{2}) -->", lines[0])
+    prefix = "[完整周报、原始链接与具体验证项](https://github.com/" + api.repository + "/blob/"
+    suffix = "/" + report_path(prior[1]) + ")"
+    links = [line[len(prefix):-len(suffix)] for line in lines if line.startswith(prefix) and line.endswith(suffix)]
+    if len(links) != 1 or not SHA.fullmatch(links[0]):
+        return False  # Missing immutable observation cannot suppress a recurrence.
+    remote = api.request("GET", "/contents/third_party/upstream-status.json?ref=" + links[0])
+    try:
+        if (not isinstance(remote, dict) or remote.get("encoding") != "base64"
+                or not isinstance(remote.get("content"), str) or len(remote["content"]) > 1500000):
+            raise ValueError()
+        payload = base64.b64decode(remote["content"], validate=False)
+        if len(payload) > 1024 * 1024:
+            raise ValueError()
+        outer = json.loads(payload)
+        if outer.get("schemaVersion") != 1 or not isinstance(outer.get("lastAttempt"), dict):
+            raise ValueError()
+        observed = outer["weekly"]
+        validate(observed)
+        stable = {key: item for key, item in observed.items() if key not in {"generatedAt", "baseCommit"}}
+        digest = hashlib.sha256(json.dumps(stable, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        if observed["week"] != prior[1] or "<!-- qpet-upstream-weekly-content:" + digest + " -->" not in lines:
+            raise ValueError()
+        stamp = dt.datetime.fromisoformat(observed["generatedAt"])
+        return cleared < stamp <= dt.datetime.fromisoformat(current["generatedAt"])
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise EvidenceError("The previous issue's immutable report could not be verified.") from None
+
+
+def sync_issue(api, value, report_commit, *, notification_state=None):
+    validate(value)
+    cleared = validate_notification_state(value, notification_state)
     if not value["potentialImpact"]:
         return {"status": "not-needed"}
     checked_sha(report_commit)
@@ -748,7 +824,8 @@ def sync_issue(api, value, report_commit):
         prior_stable = {**stable, "week": prior[1]}
         prior_digest = hashlib.sha256(json.dumps(prior_stable, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         prior_fingerprint = "<!-- qpet-upstream-weekly-content:" + prior_digest + " -->"
-        if fingerprint in lines or impact_fingerprint in lines or prior_fingerprint in lines:
+        if ((fingerprint in lines or impact_fingerprint in lines or prior_fingerprint in lines)
+                and _notice_after_recovery(api, existing, cleared, value)):
             return {"status": "unchanged", "number": existing["number"], "url": f"https://github.com/{api.repository}/issues/{existing['number']}"}
         if lines[0] not in {marker, "<!-- qpet-upstream-weekly:" + value["week"] + " -->"}:
             existing = None  # Different impact: preserve the older weekly issue.
@@ -799,16 +876,21 @@ def main():
             print("Weekly upstream reporting is disabled by repository policy; no sources or issues were contacted.")
             return 0
         previous = None
+        previous_report = report
         token = os.environ.get("GH_TOKEN", "")
         if token:
             try:
-                previous = (workflow.report_at(workflow.GitHub(policy["repository"], token), policy) or {}).get("weekly")
+                remote_previous = workflow.report_at(workflow.GitHub(policy["repository"], token), policy) or {}
+                previous = remote_previous.get("weekly")
                 if previous is not None:
                     validate(previous)
+                if remote_previous:
+                    previous_report = remote_previous
             except (workflow.WorkflowError, EvidenceError, ValueError):
                 previous = None  # The initial documentation baseline remains explicitly unknown.
         lock = json.loads((root / "deploy/components.lock.json").read_text("utf-8-sig"))
         weekly = collect(lock, PublicClient(token), base_commit=workflow.git(root, "rev-parse", "HEAD"), previous=previous)
+        report["weeklyNotification"] = advance_notification_state(weekly, previous_report)
         report["weekly"] = weekly
         workflow.save_report(args.report, report)
         # This file is a deterministic build artifact, not a source-branch write.

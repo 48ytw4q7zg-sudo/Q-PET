@@ -269,6 +269,7 @@ def publish_report(api: GitHub, policy: dict, report: dict, *, expected_legacy: 
     weekly = report.get("weekly")
     if weekly is not None:
         weekly_report.validate(weekly)
+        weekly_report.validate_notification_state(weekly, report.get("weeklyNotification"))
     previous_tree = None
     old = api.request("GET", "/git/ref/" + reference[5:], missing=True)
     parents = []
@@ -821,7 +822,8 @@ def notify_weekly(root: Path, commit: str) -> None:
         raise WorkflowError("Weekly notification report commit was not confirmed.")
     report = decode_report(api.request("GET", "/contents/" + STATUS_PATH + "?ref=" + commit))
     if report.get("weekly") is not None:
-        outcome = weekly_report.sync_issue(api, report["weekly"], commit)
+        outcome = weekly_report.sync_issue(api, report["weekly"], commit,
+                                          notification_state=report.get("weeklyNotification"))
         print(json.dumps({"reportCommit": commit, "notification": outcome}, ensure_ascii=False))
 
 
