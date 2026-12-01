@@ -1,5 +1,13 @@
 # Q-PET maintenance state
 
+## 2026-12-01 continuation — round 3 source freeze
+
+- Reviewed the later PR #30 head `1c5d0406c91daca4db0a18b64bc3ea0b44ddc9e0`: its normal parents and useful `Allow: POST`/empty-body HTTP assertions are retained. Its alternative GET/HEAD implementation has the same behavior already fixed in #31; older candidate-selection notes do not override the fuller current source-specific recovery and toolchain work. The final integration preserves these remote histories in one reviewed candidate before any main merge.
+- PR #31 is published at `6c7cfa9a6ca956783e9e13b2008287f601f68a9e`, tree `24d673d76e08a4e78093bd5d648659354484f63a`, retaining the reviewed #28/#29/#30 histories. Its complete local checks passed 838 assertions and 279 upstream tests (277 passed, two Windows-only skips). The new exact CI must confirm the repaired GET/HEAD route and full installation; the earlier failed HTTP run is not acceptance evidence.
+- The separate toolchain follow-up retains the reviewed `e61b98c` changes: Node 24.22.3, .NET SDK 10.0.404, uv 0.13.10, AstrBot CPython 3.12.16 and MaiBot CPython 3.13.18. Official archive identities, content receipts, legacy-directory comparison, actual component-venv version/private-base checks and PowerShell Legacy argument handling were independently reviewed. Plan remains read-only and existing personal data is not replaced.
+- Both operating guides, the source notes and build-reproducibility document now describe the actual pinned behavior. Existing same-patch Python caches and all transitive dependencies are not claimed to have complete byte-for-byte reproducibility. Keep the trusted main suite workflow byte-identical, as required by the independent attestor; its broad auxiliary tool ranges remain extra coverage. The full Windows suite uses the exact installer pins, and the existing installer-check step executes the new toolchain regressions. No proof or CI gate is weakened.
+- Only the final combined gates, ordinary reviewed merge, live no-key report, main protection and exact archive proposal remain in this bounded round. No optional redesign follows. Keep actual CI/merge evidence in the PRs and risk Page; branch deletion still requires Q's final exact-list confirmation.
+
 ## 2026-12-01 combined concurrent-fix verification
 
 - Preserve the normal parent histories of PR #31 `9b1868d`, PR #30 `8b5c576` (including `12b5a7e` and #29 `3829ca4`), and #29 `bed70d6`. The latter explicitly rejects GET/HEAD on the notification claim route with 405 and `Allow: POST`, after both operating-system CI checks exposed the old fallback-route mismatch. Exact combined CI is still required.

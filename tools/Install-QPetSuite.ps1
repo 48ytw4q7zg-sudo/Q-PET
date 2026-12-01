@@ -86,7 +86,8 @@ function Install-PythonComponent {
     $marker = Get-ComponentMarker $Id
     $digest = if ($LocalWheel) { (Get-FileHash -LiteralPath $LocalWheel -Algorithm SHA256).Hash.ToLowerInvariant() } else { $Spec.artifact.sha256 }
     if ($marker -and $marker.sha256 -eq $digest -and (Get-QPetSuiteProperty $marker 'buildId' '') -ceq $BuildId -and
-        (Test-Path -LiteralPath $entry -PathType Leaf)) { return $entry }
+        (Test-Path -LiteralPath $entry -PathType Leaf) -and (Test-QPetSuitePythonComponentRuntime $Root $Id $Spec.python)) { return $entry }
+    [void](Assert-QPetSuiteGeneratedPath $Root ('runtime/uv-tools/' + $Id))
     $wheel = if ($LocalWheel) { $LocalWheel } else { Get-QPetSuiteDownload $Root $Spec.artifact.url $Spec.artifact.filename $Spec.artifact.sha256 }
     $arguments = @('tool', 'install', '--force', '--python', $Spec.python, '--reinstall-package', $Id)
     if ($LocalWheel -and $Id -eq 'maibot') { $arguments += @('--reinstall-package', 'maibot-dashboard') }
@@ -94,8 +95,9 @@ function Install-PythonComponent {
     $arguments += $wheel
     Invoke-QPetSuiteNative $Uv $arguments | Out-Host
     if (!(Test-Path -LiteralPath $entry -PathType Leaf)) { throw "$Id did not create its expected executable." }
+    if (!(Test-QPetSuitePythonComponentRuntime $Root $Id $Spec.python)) { throw ($Id + ' did not install the exact pinned Python environment.') }
     Write-QPetSuiteJson (Join-Path $Root ('state/installed-' + $Id + '.json')) @{
-        version = $Spec.version; sha256 = $digest; sourceMode = $SourceMode; buildId = $BuildId; installedAt = [DateTime]::UtcNow.ToString('o')
+        version = $Spec.version; python = $Spec.python; sha256 = $digest; sourceMode = $SourceMode; buildId = $BuildId; installedAt = [DateTime]::UtcNow.ToString('o')
     }
     return $entry
 }
@@ -240,7 +242,8 @@ try {
             prerequisites = @('A configured model provider for live chat')
             optionalQQPrerequisites = @('Official QQ client and user login', 'Valid LLBot Auth Token')
             diagnostics = Get-SuiteInstallPlanDiagnostics $Root $qpetData
-            runtimes = @('Private uv/Python', 'Private Node 24 LTS', 'Private .NET 10 SDK',
+            toolchain = Get-QPetSuiteToolchain $manifest
+            runtimes = @('Pinned private uv/Python', 'Pinned private Node 24 LTS', 'Pinned private .NET 10 SDK',
                 'Pinned MinGit for plugin installation', 'Pinned FFmpeg and ffprobe for media', 'Pinned Yarn, pnpm and Bun in Vendor mode')
             qpet = !$SkipQPet; startAfterInstall = !$NoStart; stagesQPet = [bool]$StageQPet
             publishesQPet = (!$SkipQPet -and !$StageQPet); bindsUserHome = !$NoBind
@@ -285,22 +288,16 @@ try {
     Set-QPetSuiteEnvironment $Root $null
     Write-Host 'Preparing isolated runtimes. Existing QQ, model credentials and chat histories are not deleted.'
     $uv = Install-QPetSuiteUv $Root $manifest
-    $node = Install-QPetSuiteNode $Root
-    $dotnet = if (!$SkipQPet) { Install-QPetSuiteDotnet $Root } else { $null }
+    $node = Install-QPetSuiteNode $Root $manifest
+    $dotnet = if (!$SkipQPet) { Install-QPetSuiteDotnet $Root $manifest } else { $null }
     $git = Install-QPetSuiteGit $Root $manifest
     $media = Install-QPetSuiteFfmpeg $Root $manifest
     $paths = [ordered]@{ uv = $uv; node = $node; dotnet = $dotnet
         git = $git; ffmpeg = $media.ffmpeg; ffprobe = $media.ffprobe }
     Set-QPetSuiteEnvironment $Root ([pscustomobject]@{ paths = [pscustomobject]$paths })
-    $pythonArguments = @('python', 'install', '--no-bin', '--no-registry')
-    if ($relocation) { $pythonArguments += '--reinstall' }
-    Invoke-QPetSuiteNative $uv ($pythonArguments + @('3.12', '3.13')) | Out-Host
-    $python = (& $uv python find --system '3.13' | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $python -PathType Leaf)) { throw 'The managed Python 3.13 runtime was not found.' }
-    $pythonRoot = [IO.Path]::GetFullPath((Join-Path $Root 'runtime/python')).TrimEnd('\', '/')
-    if (!$python.StartsWith($pythonRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Python discovery escaped the private suite runtime. No external interpreter was used.'
-    }
+    $runtimeVersions = Get-QPetSuiteInstalledToolchainVersions ([pscustomobject]$paths) $manifest
+    $pythons = Install-QPetSuitePython $Root $uv $manifest -Reinstall:([bool]$relocation)
+    $python = $pythons.maibot
     $paths.python = $python
 
     $sourceBuild = $null
@@ -348,8 +345,8 @@ try {
     Copy-QPetSuiteController $Root $sourceRoot
     $versions = [ordered]@{}
     foreach ($id in @('llbot', 'astrbot', 'maibot', 'ntqq', 'onebot11', 'maiOneBot')) { $versions[$id] = (Get-QPetSuiteProperty $manifest.components $id).version }
-    $runtimeVersions = [ordered]@{ node = (& $node --version | Out-String).Trim(); uv = (& $uv --version | Out-String).Trim() }
-    if ($dotnet) { $runtimeVersions.dotnet = (& $dotnet --version | Out-String).Trim() }
+    $runtimeVersions.astrbotPython = (Invoke-QPetSuiteNative $pythons.astrbot @('--version') | Out-String).Trim()
+    $runtimeVersions.maibotPython = (Invoke-QPetSuiteNative $pythons.maibot @('--version') | Out-String).Trim()
     $runtimeVersions.git = (Invoke-QPetSuiteNative $git @('--version') | Out-String).Trim()
     foreach ($id in @('ffmpeg', 'ffprobe')) {
         $versionOutput = @(Invoke-QPetSuiteNative $paths[$id] @('-version'))

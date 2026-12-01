@@ -26,7 +26,7 @@
 | --- | --- |
 | Windows x64 | 当前支持的桌面安装目标；普通当前用户运行即可 |
 | 完整 Q-PET 项目目录 | GitHub 下载 ZIP 并全部解压，或 Git 克隆 |
-| .NET、Node、uv、Python、Yarn、pnpm、Bun、Git、FFmpeg/ffprobe | 安装器自动安装在项目 `.runtime`；无需先全局安装 |
+| .NET、Node、uv、Python、Yarn、pnpm、Bun、Git、FFmpeg/ffprobe | 安装器按版本锁安装在项目 `.runtime`；无需先全局安装 |
 | 模型 | 一个可用的 OpenAI 兼容服务根地址、API Key 和模型 ID；本机 HTTP 或远端 HTTPS |
 | QQ（可选） | 使用 QQ 时准备官方客户端、机器人账号、上游要求的 LLBot Auth Token，并自己完成登录 |
 | 扩展能力（可选） | 视觉、STT、TTS、embedding 与共用人设可在统一页选择；插件服务、知识库资料及原生 Agent 配置仍按对应功能提供 |
@@ -92,6 +92,8 @@ if (Test-Path -LiteralPath (Join-Path $QPetOldSuite 'state\install.json')) {
 4. 默认启动桌宠与组件管理。若某上游首次运行弹出许可、管理账户或设置提示，按窗口说明完成。
 
 安装器的实际顺序：校验和准备工具 → 指纹与源码副本 → LLBot 核心和两个插件 → AstrBot Dashboard/wheel → MaiBot Dashboard/wheel → 运行环境与实例 → 两个 Q-PET 桥插件 → 默认配置 → Q-PET 本体。
+
+当前构建工具链固定为 **Node 24.22.3、.NET SDK 10.0.404、uv 0.13.10、AstrBot Python 3.12.16、MaiBot Python 3.13.18**。只读计划的 `toolchain` 字段显示这组精确版本；上游发布新补丁不会改变同一份 Q-PET 源码的选择。旧 Node、.NET、uv 目录只有通过锁定官方包和文件收据校验才复用；其他版本目录继续保留。若提示工具文件修改、缺失或 Python 指向外部目录，保留原安装与数据，先检查所选路径和备份，不删除收据强行继续。Python 缓存与完整可复现范围见[构建证据说明](docs/ops/build-reproducibility.md)。
 
 私有工具还包括 Git（MinGit）、FFmpeg 与 ffprobe，统一启动时自动放到组件进程的 PATH 前面。它们安装在 `.runtime/suite/runtime/`，不会修改你的全局 PATH 或 Git 配置。下载 ZIP 的用户无需预装全局 Git 才能安装上游插件。
 
