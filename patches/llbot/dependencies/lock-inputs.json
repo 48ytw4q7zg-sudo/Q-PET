@@ -1,0 +1,23 @@
+{
+  "inputs": {
+    "vendor/llbot-core/.yarnrc.yml": "f69fd3355d46b546857e03917ad03fd4637ee0a6ba394e49eccda4b50ba58800",
+    "vendor/llbot-core/package.json": "d8d000b978934b8a960900d3aae0501bdc109b4b4f1e905affd95eebcffaa416",
+    "vendor/llbot-core/packages/plugin-sdk/package.json": "48ac0c3577af1eeafb84d0d269bf90815b6fea566a44c7d39e0eab2b64d754ea",
+    "vendor/llbot-core/src/plugin/internal/service/webui/FE/package.json": "e093ec815e9b3183a313e8497f57fda171224e40a7b22079faca32a10d41164a",
+    "vendor/llbot-core/yarn.lock": "dbd11e0ad64cc22222aa7625d1fd223c3c3e41536df06776f6835526dcce2c10",
+    "vendor/llbot-ntqq/package-lock.json": "8c1725ea462ead1a144a780122a2f3ccdce920e720f721c60552d1bd8111f6b3",
+    "vendor/llbot-ntqq/package.json": "992287720b89ab0afdb67284cadfe0b4fd7f9a5fc44034f345c8891c3d84f33d",
+    "vendor/llbot-onebot11/package-lock.json": "5d3be07495a9a393f0a3bbb688f73f49a52b3cee9015a9b06e638a0d54395ba7",
+    "vendor/llbot-onebot11/package.json": "7a4e245191b33caebcd88834708622c0888c6ec26ef5300bc625298c0b2f6155"
+  },
+  "managers": {
+    "node": "24.22.3",
+    "npm": "11.19.1",
+    "yarn": "4.18.0"
+  },
+  "overlays": {
+    "webui.package-lock.json": "36a08082a4a77d8960fea2929ede1565ac37eb3e4ef06db607775a6f3ed0ad59",
+    "yarn.lock": "6f736620d541f6c6377afc4dd53e2e61d77d0c26797f6925e058fce41e1d8509"
+  },
+  "schemaVersion": 1
+}

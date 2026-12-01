@@ -11,11 +11,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from source_redactions import RECORD as REDACTION_RECORD, verify_repository as verify_source_redactions
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import llbot_dependencies
 
 SOURCES = {
     "llbot": "llbot-core", "ntqq": "llbot-ntqq", "onebot11": "llbot-onebot11",
@@ -62,6 +65,7 @@ def fingerprint(root: Path) -> dict:
 
 def plan(repo: Path) -> dict:
     verify_source_redactions(repo)
+    dependencies = llbot_dependencies.plan(repo)
     lock = json.loads((repo / "deploy/components.lock.json").read_text("utf-8-sig"))
     sources = {}
     for component, directory in SOURCES.items():
@@ -71,17 +75,21 @@ def plan(repo: Path) -> dict:
             "upstreamCommit": lock["components"][component]["sourceCommit"],
             **fingerprint(repo / "vendor" / directory),
         }
-    build_inputs = {"sources": sources, "bootstrap": lock["bootstrap"],
+    build_inputs = {"sources": sources, "bootstrap": lock["bootstrap"], "llbotDependencies": dependencies,
                     "componentLock": hashlib.sha256((repo / "deploy/components.lock.json").read_bytes()).hexdigest()}
     for name in ["tools/Build-QPetSources.ps1", "tools/suite/QPetSourceBuild.psm1", "tools/suite/source_build.py",
-                 "tools/suite/check_llbot_modules.mjs", "tools/source_redactions.py", REDACTION_RECORD]:
+                 "tools/suite/check_llbot_modules.mjs", "tools/source_redactions.py", REDACTION_RECORD,
+                 "tools/suite/llbot_dependencies.py", llbot_dependencies.RECORD,
+                 *[f"{llbot_dependencies.OVERLAY_DIRECTORY}/{name}" for name in llbot_dependencies.OVERLAYS]]:
         build_inputs[name] = hashlib.sha256((repo / name).read_bytes()).hexdigest()
     build_id = hashlib.sha256(json.dumps(build_inputs, sort_keys=True).encode()).hexdigest()
-    return {"schemaVersion": 1, "sourceMode": "Vendor", "buildId": build_id, "sources": sources}
+    return {"schemaVersion": 1, "sourceMode": "Vendor", "buildId": build_id, "sources": sources,
+            "llbotDependencies": dependencies}
 
 
 def stage(repo: Path, destination: Path) -> None:
     verify_source_redactions(repo)
+    llbot_dependencies.plan(repo)
     if destination.exists():
         raise ValueError("Refusing to overwrite an existing source staging directory")
     for directory in SOURCES.values():
@@ -92,6 +100,7 @@ def stage(repo: Path, destination: Path) -> None:
             # Documentation symlinks are materialized; no privilege or developer
             # mode is needed on Windows. Their fingerprint still uses Git text.
             shutil.copyfile(path, target, follow_symlinks=True)
+    llbot_dependencies.stage(repo, destination)
 
 
 def dashboard_package(source: Path, destination: Path) -> None:
@@ -149,10 +158,22 @@ def artifact_manifest(directory: Path, output: Path) -> None:
     output.write_text(json.dumps(files, indent=2) + "\n", "utf-8")
 
 
-def verify_artifacts(directory: Path, manifest: Path) -> None:
+def verify_artifacts(directory: Path, manifest: Path, strict: bool = False) -> None:
     files = json.loads(manifest.read_text("utf-8-sig"))
     if not isinstance(files, dict) or not files:
         raise ValueError("Empty build artifact manifest")
+    if strict:
+        actual = set()
+        for path in (directory, *directory.rglob("*")):
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise ValueError(f"Build artifact cache contains an unexpected link: {path}")
+            if path.is_file():
+                actual.add(path.relative_to(directory).as_posix())
+            elif not path.is_dir():
+                raise ValueError(f"Build artifact cache contains an unexpected file type: {path}")
+        if actual != set(files):
+            raise ValueError("Build artifact cache file set differs from its manifest (missing or unexpected files)")
     for name, digest in files.items():
         path = directory / name
         if not path.resolve().is_relative_to(directory.resolve()) or not path.is_file():
@@ -168,6 +189,7 @@ def main() -> None:
     parser.add_argument("destination", nargs="?", type=Path)
     parser.add_argument("--package")
     parser.add_argument("--dashboard", action="store_true")
+    parser.add_argument("--strict", action="store_true", help="Require the exact cache file set, with no links")
     args = parser.parse_args()
     if args.operation == "plan":
         print(json.dumps(plan(args.source), indent=2))
@@ -178,7 +200,7 @@ def main() -> None:
     elif args.operation == "manifest":
         artifact_manifest(args.source, args.destination)
     elif args.operation == "verify":
-        verify_artifacts(args.source, args.destination)
+        verify_artifacts(args.source, args.destination, strict=args.strict)
     else:
         verify_wheel(args.source, args.package, args.dashboard)
 

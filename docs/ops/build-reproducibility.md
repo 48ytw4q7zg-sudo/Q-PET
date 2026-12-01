@@ -1,6 +1,6 @@
 # 源码构建证据与可复现边界
 
-核对日期：2026-12-01（Asia/Singapore）。本轮将已成功安装的构建工具链固定到精确版本，不改变上游许可证或已发布产物。
+核对日期：2026-12-01（Asia/Singapore）。构建工具链已固定到精确版本，本轮继续冻结默认 Vendor 构建的 LLBot 依赖输入；不改变上游许可证或已发布产物。每项成功声明仍以其精确源码的实际验证为准。
 
 ## 当前能够验证的内容
 
@@ -16,10 +16,12 @@
 | Node 与 .NET SDK | 固定为 Node 24.22.3 与 .NET SDK 10.0.404，锁定 Windows x64 官方 ZIP 的 URL 和 SHA-256/SHA-512，构建前核对实际版本。复用时检查完整受管文件收据；旧无收据目录先逐文件对照已校验官方归档，不覆盖原文件，也不删除额外文件和其他版本。见[运行时安装逻辑](../../tools/suite/QPetSuite.psm1)。 |
 | Python | AstrBot 固定 3.12.16，MaiBot 固定 3.13.18。锁文件记录 uv 0.13.10 内置表中的 20261124 Windows x64 构建 URL/摘要；uv 二进制先按官方 ZIP/内容收据校验，新 Python 下载由该固定 uv 的内置表校验，并忽略本次引导的自定义下载表/镜像覆盖。基础解释器和已安装组件 venv 都检查私有路径及实际补丁版本，包括 Release 模式旧环境。已有同补丁 Python 缓存没有另做全包逐文件证明，本轮不将其描述为已完成的构建身份验证。 |
 | Python 包与构建后端 | 并非所有传递包与构建后端都拥有完整的版本和哈希锁。固定业务源码提交不会自动固定这些独立发布的文件。 |
-| LLBot 依赖安装 | 现有流程运行 `yarn install --no-immutable`。其 WebUI 的 npm 安装路径没有完整冻结的 WebUI 锁文件，仍可能产生解析差异。见[源码构建模块](../../tools/suite/QPetSourceBuild.psm1)及 [LLBot 包配置](../../vendor/llbot-core/package.json)。 |
+| LLBot 的 Vendor 依赖安装 | [构建覆盖层](../../patches/llbot/dependencies/lock-inputs.json)绑定原始 manifest、workspace、配置、原锁及两份审定锁；vendor 原字节保留。core 使用 `yarn install --immutable --mode=skip-build`，WebUI 使用独立 `npm ci --ignore-scripts`，随后显式构建 SDK、builtins 与 WebUI；不执行会松散安装 WebUI 的根 postinstall。NTQQ/OneBot 原 npm 锁、部署与共享 SDK 策略保留。安装前后核对输入，构建缓存核对证明和完整产物集合。详见[LLBot 依赖审计与验证](llbot-dependency-locks.md)。 |
 | NTQQ 原生生产资源 | 公开源码快照排除 `native/production`。构建时从锁定 SHA-256 的官方归档恢复该目录，再复制到安装产物；Q-PET 没有从公开源码重建其中全部原生文件。 |
 
 构建输入及产物清单的具体实现见 [source_build.py](../../tools/suite/source_build.py)。NTQQ 原生资源的身份与授权边界见[许可证审计](license-audit.md)；文件哈希只能验证身份，不能替代分发许可或完整对应源码。
+
+LLBot 根 Yarn 锁由固定 Yarn 4.18.0 实际修正，只去掉旧 workspace 的 7 项多余直接依赖及无引用传递项，没有改变保留项的版本。WebUI 原先无锁，本次首次用 npm 11.19.1 冻结其真实解析；不能据此声称与所有旧的无锁安装具有同一依赖树。Linux 上已验证旧锁和 manifest 不匹配的真实失败、重复冻结安装以及原 core/WebUI 构建；新候选还须通过自身 Windows 完整安装。Yarn 的平台条件包不在锁中写 checksum，未人工伪填；Windows 依赖必须由实际 Windows 构建验证。
 
 ## 固定版本的证据
 
@@ -31,6 +33,6 @@
 
 ## 尚未完成的验收
 
-构建工具链的精确版本已固定；“冻结全部传递输入、获得逐字节可复现产物”的严格要求尚未完成。后续仍需覆盖既有 Python 缓存身份、所有 Python 与构建依赖、WebUI 依赖图，以及影响产物的环境和时间戳；随后在两个干净环境执行构建并比较约定产物的逐文件清单。更改构建编号、只固定一个构建后端，或单次冒烟测试通过，都不能关闭这项验收。
+构建工具链的精确版本和默认 Vendor 的 LLBot core/WebUI 依赖图已固定；“冻结全部传递输入、获得逐字节可复现产物”的严格要求尚未完成。后续仍需覆盖既有 Python 缓存身份、所有 Python 与构建依赖，以及影响产物的环境和时间戳；随后在两个干净环境执行构建并比较约定产物的逐文件清单。旧 `SourceMode=Release` 兼容路径不属于本次 Vendor 依赖证明。更改构建编号、只固定一个构建后端，或单次冒烟测试通过，都不能关闭完整复现验收。
 
 将全部运行时内容作为一个新作品统一再分发，还涉及 [audit.md](audit.md) 与[许可证审计](license-audit.md)中尚未关闭的许可和原生源码问题。本轮保留独立进程集成，未变更根许可证、未作整体再分发授权结论，也未发布新的完整离线合并安装包。

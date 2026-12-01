@@ -41,6 +41,144 @@ function Invoke-QPetSuiteBuildStep {
     finally { Pop-Location }
 }
 
+function Assert-QPetSuiteLlbotDependencyProof {
+    param($Expected, $Actual = $null, [switch]$Cached, [switch]$Bound)
+    $fingerprint = Get-QPetSuiteProperty $Expected 'fingerprint'
+    $managers = Get-QPetSuiteProperty $Expected 'managers'
+    if ($fingerprint -isnot [string] -or $fingerprint -cnotmatch '^[a-f0-9]{64}$' -or
+        !$managers -or !(Get-QPetSuiteProperty $Expected 'inputs') -or !(Get-QPetSuiteProperty $Expected 'overlays')) {
+        throw 'The LLBot source plan lacks its frozen dependency proof.'
+    }
+    foreach ($name in @('node', 'npm', 'yarn')) {
+        $version = Get-QPetSuiteProperty $managers $name
+        if ($version -isnot [string] -or $version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw ('The LLBot dependency proof lacks an exact ' + $name + ' version.')
+        }
+    }
+    if (($Cached -or $Bound) -and ($null -eq $Actual -or
+        ($Actual | ConvertTo-Json -Depth 30 -Compress) -cne ($Expected | ConvertTo-Json -Depth 30 -Compress))) {
+        if ($Cached) { throw 'The cached LLBot dependency proof is missing or changed. Preserve the cache and explicitly rebuild the source products.' }
+        throw 'The LLBot dependency inputs changed after the source plan. No successful build can be recorded.'
+    }
+}
+
+function Assert-QPetSuiteLlbotStagedDependencies {
+    param([string]$Repository, [string]$Source, [string]$Python, $Dependencies)
+    $validator = Join-Path $PSScriptRoot 'llbot_dependencies.py'
+    $observed = Invoke-QPetSuiteNative $Python @($validator, 'verify', $Repository, $Source) | Out-String | ConvertFrom-Json
+    Assert-QPetSuiteLlbotDependencyProof $Dependencies $observed -Bound
+}
+
+function Write-QPetSuiteFrozenBuildRecord {
+    param([string]$Repository, [string]$Source, [string]$Python, $Dependencies, [string]$Path, $Build)
+    Assert-QPetSuiteLlbotDependencyProof $Dependencies (Get-QPetSuiteProperty $Build 'llbotDependencies') -Bound
+    Assert-QPetSuiteLlbotStagedDependencies $Repository $Source $Python $Dependencies
+    Write-QPetSuiteJson $Path $Build
+}
+
+function Set-QPetSuiteBuildProcessVariable {
+    param([string]$Name, $Value)
+    # On newer .NET runtimes PowerShell's untyped $null can bind to an empty
+    # string. Explicit NullString deletes the variable, while '' remains ''.
+    if ($null -eq $Value) { [Environment]::SetEnvironmentVariable($Name, [NullString]::Value, 'Process') }
+    else { [Environment]::SetEnvironmentVariable($Name, [string]$Value, 'Process') }
+}
+
+function Get-QPetSuiteLlbotManagerVersions {
+    param([string]$Node, [string]$Npm, [string]$Yarn, $Dependencies)
+    Assert-QPetSuiteLlbotDependencyProof $Dependencies
+    # A managed executable must not inherit a global Node loader or be replaced
+    # by Yarn's yarnPath setting. Restore process-only overrides on every exit.
+    $saved = @{}
+    foreach ($name in @('NODE_OPTIONS', 'NODE_PATH', 'YARN_IGNORE_PATH', 'YARN_RC_FILENAME', 'YARN_INJECT_ENVIRONMENT_FILES')) {
+        $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+    }
+    try {
+        Set-QPetSuiteBuildProcessVariable 'NODE_OPTIONS' $null
+        Set-QPetSuiteBuildProcessVariable 'NODE_PATH' $null
+        Set-QPetSuiteBuildProcessVariable 'YARN_IGNORE_PATH' '1'
+        # Even --version can load ancestor/home configuration. A unique name
+        # makes this identity probe independent of unrelated Yarn rc files.
+        Set-QPetSuiteBuildProcessVariable 'YARN_RC_FILENAME' ('.qpet-yarn-version-' + [guid]::NewGuid().ToString('N') + '.yml')
+        $environmentFile = Join-Path ([IO.Path]::GetTempPath()) ('.qpet-yarn-version-env-' + [guid]::NewGuid().ToString('N') + '.env')
+        Set-QPetSuiteBuildProcessVariable 'YARN_INJECT_ENVIRONMENT_FILES' ($environmentFile + '?')
+        $actual = [ordered]@{
+            node = (Invoke-QPetSuiteNative $Node @('--version') | Out-String).Trim()
+            npm = (Invoke-QPetSuiteNative $Node @($Npm, '--version') | Out-String).Trim()
+            yarn = (Invoke-QPetSuiteNative $Node @($Yarn, '--version') | Out-String).Trim()
+        }
+        foreach ($name in @('node', 'npm', 'yarn')) {
+            $expected = Get-QPetSuiteProperty $Dependencies.managers $name
+            if ($name -eq 'node') { $expected = 'v' + $expected }
+            if ($actual[$name] -cne $expected) {
+                throw ('The managed ' + $name + ' version does not match the frozen LLBot dependency inputs.')
+            }
+        }
+        return [pscustomobject]$actual
+    } finally {
+        foreach ($name in $saved.Keys) { Set-QPetSuiteBuildProcessVariable $name $saved[$name] }
+    }
+}
+
+function Invoke-QPetSuiteLlbotFrozenBuild {
+    param([string]$Repository, [string]$Source, [string]$Node, [string]$Npm, [string]$Yarn, [string]$Python, $Dependencies)
+    Assert-QPetSuiteLlbotDependencyProof $Dependencies
+    $core = Join-Path $Source 'llbot-core'
+    $webui = Join-Path $core 'src/plugin/internal/service/webui/FE'
+    $settings = Join-Path $Source ('.qpet-llbot-npm-' + [guid]::NewGuid().ToString('N'))
+    $yarnConfigName = '.qpet-frozen-yarn-' + [guid]::NewGuid().ToString('N') + '.yml'
+    $yarnConfig = Join-Path $core $yarnConfigName
+    $createdYarnConfig = $false
+    $overrides = @{
+        PATH = (Split-Path -Parent $Node) + [IO.Path]::PathSeparator + $env:PATH
+        NODE_OPTIONS = $null; NODE_PATH = $null; ESBUILD_BINARY_PATH = $null
+        YARN_IGNORE_PATH = '1'; YARN_ENABLE_IMMUTABLE_INSTALLS = 'true'; YARN_CHECKSUM_BEHAVIOR = 'throw'
+        YARN_NPM_REGISTRY_SERVER = 'https://registry.npmjs.org'; YARN_NODE_LINKER = 'node-modules'
+        YARN_RC_FILENAME = $yarnConfigName
+        # A unique absent optional file disables Yarn's implicit .env.yarn
+        # loading, which could otherwise restore external Node/native options.
+        YARN_INJECT_ENVIRONMENT_FILES = (Join-Path $core ('.qpet-frozen-env-' + [guid]::NewGuid().ToString('N') + '.env')) + '?'
+    }
+    $saved = @{}
+    foreach ($name in $overrides.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+    try {
+        foreach ($name in $overrides.Keys) { Set-QPetSuiteBuildProcessVariable $name $overrides[$name] }
+        [void](Get-QPetSuiteLlbotManagerVersions $Node $Npm $Yarn $Dependencies)
+        Assert-QPetSuiteLlbotStagedDependencies $Repository $Source $Python $Dependencies
+        # Yarn otherwise merges ancestor/home rc files even with IGNORE_PATH.
+        # Use only a byte copy of the already verified component configuration;
+        # the unique basename cannot select an unrelated ordinary .yarnrc.yml.
+        [IO.File]::Copy((Join-Path $core '.yarnrc.yml'), $yarnConfig, $false)
+        $createdYarnConfig = $true
+        [void][IO.Directory]::CreateDirectory($settings)
+        $userConfig = Join-Path $settings 'user.npmrc'
+        $globalConfig = Join-Path $settings 'global.npmrc'
+        [IO.File]::WriteAllText($userConfig, '', [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($globalConfig, '', [Text.UTF8Encoding]::new($false))
+        # The upstream root postinstall performs an unlocked WebUI npm install.
+        # Skip only installation hooks, then run the unchanged SDK/core scripts
+        # after explicitly installing the separate frontend from its real lock.
+        # Do not use yarn rebuild: it can also run the unbuilt root postinstall.
+        Invoke-QPetSuiteBuildStep $core $Node @($Yarn, 'install', '--immutable', '--mode=skip-build')
+        Invoke-QPetSuiteBuildStep $webui $Node @($Npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund',
+            '--include=dev', '--include=optional', '--include=peer', ('--userconfig=' + $userConfig),
+            ('--globalconfig=' + $globalConfig), '--registry=https://registry.npmjs.org')
+        Assert-QPetSuiteLlbotStagedDependencies $Repository $Source $Python $Dependencies
+        # esbuild's API resolves the locked platform optional package directly.
+        # A real transform validates that binary; no install-script download or
+        # general native rebuild is used to hide missing platform dependencies.
+        $probe = "const esbuild = require('esbuild'); const result = esbuild.transformSync('const answer: number = 42', {loader: 'ts'}); if (!result.code.includes('42')) throw new Error('esbuild transform failed'); console.log('Verified esbuild ' + esbuild.version + ' native transform');"
+        Invoke-QPetSuiteBuildStep $core $Node @('-e', $probe)
+        Invoke-QPetSuiteBuildStep $core $Node @($Yarn, 'build')
+        Invoke-QPetSuiteBuildStep $core $Node @($Yarn, 'build-webui')
+        Assert-QPetSuiteLlbotStagedDependencies $Repository $Source $Python $Dependencies
+    } finally {
+        foreach ($name in $saved.Keys) { Set-QPetSuiteBuildProcessVariable $name $saved[$name] }
+        if ($createdYarnConfig -and (Test-Path -LiteralPath $yarnConfig)) { Remove-Item -LiteralPath $yarnConfig -Force }
+        if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings -Recurse -Force }
+    }
+}
+
 function Copy-QPetSuiteBuildTree {
     param([string]$Source, [string]$Destination)
     if (!(Test-Path -LiteralPath $Source -PathType Container)) { throw "Missing build output: $Source" }
@@ -115,13 +253,22 @@ function Build-QPetSuiteSources {
     $python = $Paths.python; $node = $Paths.node; $uv = $Paths.uv
     $npm = Get-QPetSuiteNpmCli $node
     $description = Invoke-QPetSuiteNative $python @($helper, 'plan', $Repository) | Out-String | ConvertFrom-Json
+    $dependencies = Get-QPetSuiteProperty $description 'llbotDependencies'
+    Assert-QPetSuiteLlbotDependencyProof $dependencies
     $buildRoot = Join-Path $Repository ('.runtime/build/vendor-' + $description.buildId.Substring(0, 20))
     $resultFile = Join-Path $buildRoot 'build.json'
     $artifacts = Join-Path $buildRoot 'artifacts'
     $checksums = Join-Path $buildRoot 'artifacts.sha256.json'
     $previous = Read-QPetSuiteJson $resultFile
     if (!$Force -and $previous -and $previous.buildId -ceq $description.buildId) {
-        Invoke-QPetSuiteNative $python @($helper, 'verify', $artifacts, $checksums) | Out-Host
+        Assert-QPetSuiteLlbotDependencyProof $dependencies (Get-QPetSuiteProperty $previous 'llbotDependencies') -Cached
+    }
+    $yarn = Install-QPetSuiteBuildTool $Root 'yarn' $Manifest.bootstrap.yarn $python
+    $managerVersions = Get-QPetSuiteLlbotManagerVersions $node $npm $yarn $dependencies
+    if (!$Force -and $previous -and $previous.buildId -ceq $description.buildId) {
+        # Only a pure build cache has an exact file set. Installed instances may
+        # contain personal/plugin data and retain the non-strict verifier.
+        Invoke-QPetSuiteNative $python @($helper, 'verify', $artifacts, $checksums, '--strict') | Out-Host
         $dashboardVersion = (Read-QPetSuiteJson (Join-Path $Repository 'vendor/maibot/dashboard/package.json')).version
         $previous = Resolve-QPetSuiteCachedBuild $buildRoot $previous $Manifest $dashboardVersion
         Write-QPetSuiteJson $resultFile $previous
@@ -137,10 +284,10 @@ function Build-QPetSuiteSources {
     $source = Join-Path $buildRoot 'src'
     Invoke-QPetSuiteNative $python @($helper, 'stage', $Repository, $source) | Out-Host
     Write-QPetSuiteJson (Join-Path $buildRoot 'sources.json') $description
-    $yarn = Install-QPetSuiteBuildTool $Root 'yarn' $Manifest.bootstrap.yarn $python
     $pnpm = Install-QPetSuiteBuildTool $Root 'pnpm' $Manifest.bootstrap.pnpm $python
     $bun = Get-QPetSuiteProperty $Paths 'bun'
     if (!$bun) { $bun = Install-QPetSuiteBuildTool $Root 'bun' $Manifest.bootstrap.bun $python }
+    $savedPath = $env:PATH
     $env:PATH = (Split-Path -Parent $bun) + [IO.Path]::PathSeparator + $env:PATH
     $savedElectronSkip = $env:ELECTRON_SKIP_BINARY_DOWNLOAD
     $savedDashboardBuild = $env:ASTRBOT_BUILD_DASHBOARD
@@ -149,9 +296,7 @@ function Build-QPetSuiteSources {
     try {
         $coreSource = Join-Path $source 'llbot-core'
         Write-Host 'Building vendored LLBot core and WebUI...'
-        Invoke-QPetSuiteBuildStep $coreSource $node @($yarn, 'install', '--no-immutable')
-        Invoke-QPetSuiteBuildStep $coreSource $node @($yarn, 'build')
-        Invoke-QPetSuiteBuildStep $coreSource $node @($yarn, 'build-webui')
+        Invoke-QPetSuiteLlbotFrozenBuild $Repository $source $node $npm $yarn $python $dependencies
         $core = Join-Path $artifacts 'llbot'
         Copy-QPetSuiteBuildTree (Join-Path $coreSource 'dist') $core
         foreach ($required in @('llbot.js', 'llbot-manager.js', 'llbot-core.js', 'webui/index.html', 'node_modules/@luckylillia-dev/plugin-sdk/package.json')) {
@@ -232,19 +377,25 @@ function Build-QPetSuiteSources {
         Invoke-QPetSuiteNative $python @($helper, 'wheel', $maiWheel, '--package', 'src') | Out-Host
         Invoke-QPetSuiteNative $python @($helper, 'wheel', $dashboardWheel, '--package', 'maibot_dashboard', '--dashboard') | Out-Host
         Copy-QPetSuiteBuildTree (Join-Path $source 'maibot-onebot') (Join-Path $artifacts 'maibot-onebot')
+        # Plugin preparation and subsequent builds must not silently change any
+        # of the frozen dependency inputs before a successful build is recorded.
+        $managerVersions = Get-QPetSuiteLlbotManagerVersions $node $npm $yarn $dependencies
+        Assert-QPetSuiteLlbotStagedDependencies $Repository $source $python $dependencies
         Invoke-QPetSuiteNative $python @($helper, 'manifest', $artifacts, $checksums) | Out-Host
         $build = [ordered]@{
             schemaVersion = 1; sourceMode = 'Vendor'; buildId = $description.buildId; sources = $description.sources
+            llbotDependencies = $dependencies
             createdAt = [DateTime]::UtcNow.ToString('o'); artifactDirectory = $artifacts; checksums = $checksums
             artifacts = @{ llbot = $core; astrbotWheel = $astrWheel; maibotWheel = $maiWheel; maibotDashboardWheel = $dashboardWheel
                 maiOneBot = (Join-Path $artifacts 'maibot-onebot') }
-            toolVersions = @{ node = (& $node --version | Out-String).Trim(); uv = (& $uv --version | Out-String).Trim()
+            toolVersions = @{ node = $managerVersions.node; npm = $managerVersions.npm; uv = (& $uv --version | Out-String).Trim()
                 astrbotPython = $Manifest.components.astrbot.python; maibotPython = $Manifest.components.maibot.python
-                yarn = $Manifest.bootstrap.yarn.version; pnpm = $Manifest.bootstrap.pnpm.version; bun = (& $bun --version | Out-String).Trim() }
+                yarn = $managerVersions.yarn; pnpm = $Manifest.bootstrap.pnpm.version; bun = (& $bun --version | Out-String).Trim() }
         }
-        Write-QPetSuiteJson $resultFile $build
+        Write-QPetSuiteFrozenBuildRecord $Repository $source $python $dependencies $resultFile ([pscustomobject]$build)
         return [pscustomobject]$build
     } finally {
+        $env:PATH = $savedPath
         $env:ELECTRON_SKIP_BINARY_DOWNLOAD = $savedElectronSkip
         $env:ASTRBOT_BUILD_DASHBOARD = $savedDashboardBuild
     }
