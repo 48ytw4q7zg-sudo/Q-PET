@@ -95,6 +95,8 @@ if (Test-Path -LiteralPath (Join-Path $QPetOldSuite 'state\install.json')) {
 
 当前构建工具链固定为 **Node 24.22.3、.NET SDK 10.0.404、uv 0.13.10、AstrBot Python 3.12.16、MaiBot Python 3.13.18**。只读计划的 `toolchain` 字段显示这组精确版本；上游发布新补丁不会改变同一份 Q-PET 源码的选择。旧 Node、.NET、uv 目录只有通过锁定官方包和文件收据校验才复用；其他版本目录继续保留。若提示工具文件修改、缺失或 Python 指向外部目录，保留原安装与数据，先检查所选路径和备份，不删除收据强行继续。Python 缓存与完整可复现范围见[构建证据说明](docs/ops/build-reproducibility.md)。
 
+默认源码安装还会核对 LLBot 核心、管理界面及两个协议插件的依赖锁。输入或锁不一致时，安装会停止；不会重新选择最新版依赖继续安装，也不会修改正在使用的个人配置。请取得同一版本的完整 Q-PET 源码后重试，不手动删除锁文件或加入 `--no-immutable` 绕过检查。已有未带依赖证明的纯构建缓存不能冒充新版本构建；用户实例、插件数据和账号配置另行保留。维护者的锁更新与验证步骤见 [LLBot 依赖说明](docs/ops/llbot-dependency-locks.md)。
+
 私有工具还包括 Git（MinGit）、FFmpeg 与 ffprobe，统一启动时自动放到组件进程的 PATH 前面。它们安装在 `.runtime/suite/runtime/`，不会修改你的全局 PATH 或 Git 配置。下载 ZIP 的用户无需预装全局 Git 才能安装上游插件。
 
 ### 3.2 希望先装好再启动

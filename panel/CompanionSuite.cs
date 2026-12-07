@@ -315,7 +315,9 @@ internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = nu
         if (python is null || !File.Exists(script)) return fallback;
         try
         {
-            var result = await RunAsync(python, ["-I", "-X", "utf8", script, "--root", Root, "status"], null, TimeSpan.FromSeconds(15), ct);
+            // Isolated Python ignores PYTHONDONTWRITEBYTECODE; keep the sealed
+            // managed interpreter unchanged even when the desktop is launched directly.
+            var result = await RunAsync(python, ["-I", "-B", "-X", "utf8", script, "--root", Root, "status"], null, TimeSpan.FromSeconds(15), ct);
             using var parsed = JsonDocument.Parse(result);
             return parsed.RootElement.TryGetProperty("capabilities", out var state) ? state.Clone() : fallback;
         }
@@ -394,10 +396,10 @@ internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = nu
             var script = Path.Combine(Root, "control", "tools", "suite", "configure.py");
             if (!File.Exists(script)) throw new SuiteOperationException("一体化配置器缺失，请重新运行安装入口修复。");
             // Validate first, so an invalid form never stops healthy companions.
-            await RunAsync(python, ["-I", "-X", "utf8", script, "--root", Root, "validate", "--stdin"],
+            await RunAsync(python, ["-I", "-B", "-X", "utf8", script, "--root", Root, "validate", "--stdin"],
                 patch.GetRawText(), TimeSpan.FromSeconds(30), ct);
             await PowerShellAsync("Stop-QPetSuite.ps1", ["-Component", "All", "-Json"], ct);
-            await RunAsync(python, ["-I", "-X", "utf8", script, "--root", Root, "apply", "--stdin"],
+            await RunAsync(python, ["-I", "-B", "-X", "utf8", script, "--root", Root, "apply", "--stdin"],
                 patch.GetRawText(), TimeSpan.FromSeconds(45), ct);
             social.ApplySuite(ConfigFile);
             await PowerShellAsync("Start-QPetSuite.ps1", ["-Component", "All", "-Json"], ct);

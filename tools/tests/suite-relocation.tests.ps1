@@ -144,7 +144,7 @@ try {
     $environmentProbe = 'import pathlib,sys; root=pathlib.Path(sys.argv[1]).resolve(); assert pathlib.Path(sys.executable).resolve().is_relative_to(root); assert pathlib.Path(sys.prefix).resolve().is_relative_to(root); print(''PASS relocated private Python environment'')'
     foreach ($name in @('astrbot', 'maibot')) {
         $python = Join-Path $root ('runtime/uv-tools/' + $name + '/Scripts/python.exe')
-        & $python -I -c $environmentProbe $root
+        & $python -I -B -c $environmentProbe $root
         Assert-Relocation ($LASTEXITCODE -eq 0) ('the relocated Python environment could not run: ' + $name)
         & $after.paths.$name --version
         Assert-Relocation ($LASTEXITCODE -eq 0) ('the relocated installed launcher could not run: ' + $name)

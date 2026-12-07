@@ -142,14 +142,22 @@ try {
                     if ($script:TestWrongUv) { return 'uv 0.14.0' }
                     return 'uv 0.13.10'
                 }
-                if ($Arguments[0] -ceq 'python' -and $Arguments[1] -ceq 'install') { return }
+                if ($Arguments[0] -ceq 'python' -and $Arguments[1] -ceq 'install') {
+                    if ($Arguments -ccontains '--install-dir') {
+                        $stage = $Arguments[[Array]::IndexOf($Arguments, '--install-dir') + 1]
+                        $fresh = Join-Path $stage ('cpython-' + $Arguments[-1] + '-windows-x86_64-none/python.exe')
+                        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $fresh))
+                        [IO.File]::WriteAllText($fresh, 'python-fixture')
+                    }
+                    return
+                }
                 if ($Arguments[0] -ceq 'python' -and $Arguments[1] -ceq 'find') {
                     if ($script:TestOutsidePython) { return (Get-Process -Id $PID).Path }
                     return $script:TestPythonPaths[$Arguments[-1]]
                 }
                 throw ('Unexpected uv invocation: ' + ($Arguments -join ' '))
             }
-            if ($Executable -cin $script:TestPythonPaths.Values -and $Arguments[0] -ceq '--version') {
+            if ($Executable -cin $script:TestPythonPaths.Values -and $Arguments[-1] -ceq '--version') {
                 if ($script:TestWrongPython) { return 'Python 3.13.19' }
                 $version = @($script:TestPythonPaths.Keys | Where-Object { $script:TestPythonPaths[$_] -ceq $Executable })[0]
                 return ('Python ' + $version)
@@ -165,7 +173,7 @@ try {
     & $module { $script:TestWrongSdk = $false }
     $installed = Install-QPetSuitePython $pythonRoot 'test-uv' $pinned
     Assert-That ($installed.astrbot -ceq $pythonPaths['3.12.16'] -and $installed.maibot -ceq $pythonPaths['3.13.18']) 'Both actual Python runtimes must match the exact lock.'
-    $installCall = & $module { @($script:TestUvCalls | Where-Object { $_[0] -ceq 'python' -and $_[1] -ceq 'install' })[0] }
+    $installCall = & $module { @($script:TestUvCalls | Where-Object { $_[0] -ceq 'python' -and $_[1] -ceq 'install' -and $_ -ccontains '3.12.16' -and $_ -ccontains '3.13.18' })[0] }
     Assert-That ($installCall -contains '3.12.16' -and $installCall -contains '3.13.18' -and
         $installCall -notcontains '3.12' -and $installCall -notcontains '3.13') 'Python installation must never resolve a floating minor version.'
     & $module { $script:TestWrongPython = $true }
@@ -209,8 +217,8 @@ try {
         $script:TestComponentVersion = '3.13.17'
         function script:Invoke-QPetSuiteNative {
             param([string]$Executable, [string[]]$Arguments)
-            if ($Executable -cne $script:TestComponentPython -or $Arguments[0] -cne '-I' -or $Arguments[1] -cne '-c') { throw 'Unexpected venv version probe.' }
-            $script:TestComponentProbe = $Arguments[2]
+            if ($Executable -cne $script:TestComponentPython -or $Arguments[0] -cne '-I' -or $Arguments[1] -cne '-B' -or $Arguments[2] -cne '-c') { throw 'Unexpected venv version probe.' }
+            $script:TestComponentProbe = $Arguments[3]
             $base = if ($script:TestComponentExternal) { (Get-Process -Id $PID).Path } else { $script:TestComponentBase }
             return (@{ version = $script:TestComponentVersion; prefix = Split-Path -Parent (Split-Path -Parent $Executable); base = $base } | ConvertTo-Json)
         }
@@ -232,7 +240,7 @@ try {
     $savedPassing = if ($oldPassing) { $oldPassing.Value } else { $null }
     try {
         $PSNativeCommandArgumentPassing = 'Legacy'
-        $resultText = (& $nativePython.Source -I -c $actualProbe | Out-String).Trim()
+        $resultText = (& $nativePython.Source -I -B -c $actualProbe | Out-String).Trim()
         Assert-That ($LASTEXITCODE -eq 0) 'The real Python venv probe must survive Windows PowerShell legacy native quoting.'
         $result = $resultText | ConvertFrom-Json
         Assert-That ($result.version -match '^3\.[0-9]+\.[0-9]+$' -and $result.prefix -and $result.base) 'The real version probe must return its expected JSON fields.'

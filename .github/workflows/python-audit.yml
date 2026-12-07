@@ -1,0 +1,70 @@
+name: Python dependency and reproducibility audit
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qpet-python-audit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+  PYTHONDONTWRITEBYTECODE: '1'
+  POWERSHELL_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  python-audit:
+    name: Frozen Python wheels and dependency hashes (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install the existing pinned uv for this isolated audit runner
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.13.10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify dependency inputs and failure boundaries
+        shell: pwsh
+        run: |
+          python tools/suite/python_dependencies.py plan .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tools/suite/tests -p 'test_python_*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tools/tests/python-identity.tests.ps1
+          ./tools/tests/python-build.tests.ps1
+      - name: Build all three Python wheels twice and install the hashed closures
+        shell: pwsh
+        run: |
+          python tools/suite/python_build_audit.py --uv (Get-Command uv).Source --output .runtime/python-audit/evidence.json --install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        # The portable audit isolates Python packaging with labeled static
+        # frontend fixtures. The unchanged trusted suite builds real frontends
+        # and exercises complete Windows installation, update and relocation.
+      - name: Preserve actual results and logs, including failures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-audit-${{ runner.os }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            .runtime/python-audit/evidence.json
+            .runtime/python-audit/**/*.log
+          if-no-files-found: warn
+          retention-days: 30

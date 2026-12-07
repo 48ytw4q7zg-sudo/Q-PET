@@ -55,6 +55,8 @@
 
 ## 构建与分发
 
+- LLBot 的源码构建使用 `patches/llbot/dependencies/` 中两份经过真实包管理器生成的锁及输入契约。原 `vendor/llbot-core/yarn.lock` 的 root workspace 含 7 项已删除依赖；WebUI 原本没有独立锁。`llbot_dependencies.py` 在独立 staging 覆盖修正的根锁并加入 FE 锁，保留 vendor manifest、脚本和配置原字节。core 安装显式 skip-build，避免原 postinstall 的松散 npm 安装；随后由构建器用固定 npm ci 安装 FE，再执行原 SDK、builtin、Vite 构建。任何受管输入变化都会阻止沿用旧契约；不将生成后的锁继续称为原始上游文件。NTQQ/OneBot 的现有 npm 锁与共享 SDK 策略保留。实际负例、构建和回滚边界见 [LLBot 依赖审计](../docs/ops/llbot-dependency-locks.md)。
+
 - 对固定原始 Git 树的完整性复核发现，早期导入遗漏了 LLBot `packages/plugin-sdk/bin/luckylillia-plugin.mjs`、AstrBot `AGENTS.md` 和 `dashboard/src/assets/mdi-subset` 的 CSS、WOFF、WOFF2。现已按锁定提交恢复原始字节；这些是原始源码/资源，不是新写的替代实现。维护器对已经逐文件验证的 vendor 快照显式纳入 Git，避免根目录的 `bin/` 等忽略规则再次漏掉上游文件。
 - `third_party/upstream-snapshots.json` 记录所标明提交的原始来源、逐树指纹和当时的本地差异。自动维护每次以实际当前 Q-PET 提交作为三方合并的本地一侧，并刷新差异记录；它不会把旧快照中的删除直接套用到当前源码。
 - `vendor/llbot-core/.gitattributes`、`vendor/maibot/.gitattributes` 与嵌套的 `vendor/maibot/src/A_memorix/.gitattributes` 在末尾追加 Q-PET 的 `* -text`，保持固定 Git blob 的原始字节。新上游对 BAT、CMD、PowerShell 指定的 `eol=crlf` 会覆盖仓库根规则，使已记录为 LF 的 5 个脚本在 Linux 和 Windows 的全新检出中变成 CRLF；嵌套目录的旧文本归一化也不能改变原始内容。这些属性调整属于明确记录的 Q-PET 集成补丁，官方提交、原始树及来源摘要保持原身份。

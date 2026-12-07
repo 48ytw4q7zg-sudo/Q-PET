@@ -1,0 +1,151 @@
+name: Offline SBOM and release integrity audit
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qpet-sbom-audit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+  PYTHONDONTWRITEBYTECODE: '1'
+  POWERSHELL_TELEMETRY_OPTOUT: '1'
+  Q_PET_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  sbom-audit:
+    name: Source SBOM and release boundaries (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Bind the checkout identity and prepare evidence outside the repository
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $commit = (& git rev-parse --verify 'HEAD^{commit}').Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($commit -notmatch '^[0-9a-f]{40}$' -or $commit -ne $env:Q_PET_SOURCE_COMMIT) {
+            throw 'The checkout does not match the selected full source commit'
+          }
+          $version = 'q-pet-suite-ci-' + $commit.Substring(0,12)
+          $auditRoot = Join-Path $env:RUNNER_TEMP 'qpet-sbom-audit'
+          $evidence = Join-Path $auditRoot 'evidence'
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          @(
+            "Q_PET_SBOM_COMMIT=$commit"
+            "Q_PET_SBOM_VERSION=$version"
+            "Q_PET_SBOM_ROOT=$auditRoot"
+            "Q_PET_SBOM_EVIDENCE=$evidence"
+          ) | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          [ordered]@{
+            sourceCommit = $commit
+            releaseVersion = $version
+            runnerOs = $env:RUNNER_OS
+            runId = $env:GITHUB_RUN_ID
+            runAttempt = $env:GITHUB_RUN_ATTEMPT
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'audit-context.json') -Encoding utf8
+      - name: Exercise archive, metadata, SBOM and trust-anchor failures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          python -m unittest discover -s tools/suite/tests -p test_release_sbom.py -v 2>&1 |
+            Tee-Object -FilePath (Join-Path $env:Q_PET_SBOM_EVIDENCE 'tests.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Generate the committed-source CycloneDX inventory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $sbom = Join-Path $env:Q_PET_SBOM_EVIDENCE 'Q-PET.sbom.cdx.json'
+          python tools/suite/release_sbom.py generate --repository . --commit $env:Q_PET_SBOM_COMMIT --version $env:Q_PET_SBOM_VERSION --output $sbom 2>&1 |
+            Tee-Object -FilePath (Join-Path $env:Q_PET_SBOM_EVIDENCE 'generate.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package actual clean sources and record the exact ZIP identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $package = Join-Path $env:Q_PET_SBOM_ROOT 'package'
+          ./tools/New-QPetReleasePackage.ps1 -Version $env:Q_PET_SBOM_VERSION -OutputDirectory $package *>&1 |
+            Tee-Object -FilePath (Join-Path $env:Q_PET_SBOM_EVIDENCE 'package.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archives = @(Get-ChildItem -LiteralPath $package -Filter '*.zip' -File)
+          if ($archives.Count -ne 1) { throw 'Expected exactly one source installer ZIP' }
+          $archive = $archives[0]
+          $archiveSha = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $checksum = Join-Path $package ($archive.BaseName + '.sha256')
+          if ((Get-Content -LiteralPath $checksum -Raw).Trim() -ne "$archiveSha  $($archive.Name)") {
+            throw 'The outside-package checksum differs from the actual ZIP'
+          }
+          $sbom = Join-Path $env:Q_PET_SBOM_EVIDENCE 'Q-PET.sbom.cdx.json'
+          [ordered]@{
+            sourceCommit = $env:Q_PET_SBOM_COMMIT
+            releaseVersion = $env:Q_PET_SBOM_VERSION
+            archive = $archive.Name
+            archiveBytes = $archive.Length
+            archiveSha256 = $archiveSha
+            sbom = [IO.Path]::GetFileName($sbom)
+            sbomSha256 = (Get-FileHash -LiteralPath $sbom -Algorithm SHA256).Hash.ToLowerInvariant()
+            digestSource = 'Produced in this audit run; source trust is anchored separately by the selected Git commit'
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:Q_PET_SBOM_EVIDENCE 'artifact-manifest.json') -Encoding utf8
+          @("Q_PET_SBOM_ARCHIVE=$($archive.FullName)", "Q_PET_SBOM_ARCHIVE_SHA256=$archiveSha") |
+            Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - name: Verify the actual ZIP against its SBOM and selected Git commit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $sbom = Join-Path $env:Q_PET_SBOM_EVIDENCE 'Q-PET.sbom.cdx.json'
+          $result = Join-Path $env:Q_PET_SBOM_EVIDENCE 'zip-result.json'
+          python tools/suite/release_sbom.py verify-release $env:Q_PET_SBOM_ARCHIVE --sbom $sbom --repository . --commit $env:Q_PET_SBOM_COMMIT --version $env:Q_PET_SBOM_VERSION --archive-sha256 $env:Q_PET_SBOM_ARCHIVE_SHA256 --output $result 2>&1 |
+            Tee-Object -FilePath (Join-Path $env:Q_PET_SBOM_EVIDENCE 'verify-zip.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Extract the checked ZIP and verify the actual directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $extracted = Join-Path $env:Q_PET_SBOM_ROOT 'extracted'
+          # Extraction only follows the successful path/type/link validation.
+          Expand-Archive -LiteralPath $env:Q_PET_SBOM_ARCHIVE -DestinationPath $extracted
+          $source = Join-Path $extracted 'Q-PET-Suite'
+          $sbom = Join-Path $env:Q_PET_SBOM_EVIDENCE 'Q-PET.sbom.cdx.json'
+          $result = Join-Path $env:Q_PET_SBOM_EVIDENCE 'directory-result.json'
+          python tools/suite/release_sbom.py verify-release $source --sbom $sbom --repository . --commit $env:Q_PET_SBOM_COMMIT --version $env:Q_PET_SBOM_VERSION --output $result 2>&1 |
+            Tee-Object -FilePath (Join-Path $env:Q_PET_SBOM_EVIDENCE 'verify-directory.log')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve inventory and actual verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: source-sbom-${{ runner.os }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            ${{ runner.temp }}/qpet-sbom-audit/evidence/
+            ${{ runner.temp }}/qpet-sbom-audit/package/*.manifest.json
+            ${{ runner.temp }}/qpet-sbom-audit/package/*.sha256
+          if-no-files-found: warn
+          retention-days: 30
+        # This read-only audit keeps its evidence separate from the unchanged
+        # four-asset release contract and independent trusted suite. The large
+        # ZIP stays on the runner; artifact-manifest.json records its actual hash.

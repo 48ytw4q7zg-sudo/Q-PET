@@ -295,6 +295,18 @@ try {
     $paths = [ordered]@{ uv = $uv; node = $node; dotnet = $dotnet
         git = $git; ffmpeg = $media.ffmpeg; ffprobe = $media.ffprobe }
     Set-QPetSuiteEnvironment $Root ([pscustomobject]@{ paths = [pscustomobject]$paths })
+    if ($env:GITHUB_ACTIONS -ceq 'true' -and ![string]::IsNullOrWhiteSpace($env:GITHUB_ENV)) {
+        # GitHub starts a new process for every subsequent verification step.
+        # Carry the managed-interpreter bytecode policy across those processes
+        # without altering the independently trusted suite workflow file.
+        if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) { throw 'The CI bytecode policy requires the runner temporary directory.' }
+        $runnerTemp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd([char[]]@('/', '\')) + [IO.Path]::DirectorySeparatorChar
+        $runnerEnvironment = [IO.Path]::GetFullPath($env:GITHUB_ENV)
+        if (!$runnerEnvironment.StartsWith($runnerTemp, [StringComparison]::OrdinalIgnoreCase) -or
+            !(Test-Path -LiteralPath $runnerEnvironment -PathType Leaf)) { throw 'The CI environment file is outside the runner temporary directory or missing.' }
+        [void](Assert-QPetSuiteGeneratedPath $runnerTemp $runnerEnvironment.Substring($runnerTemp.Length) -SkipChildren)
+        [IO.File]::AppendAllText($runnerEnvironment, "`nPYTHONDONTWRITEBYTECODE=1`n", [Text.UTF8Encoding]::new($false))
+    }
     $runtimeVersions = Get-QPetSuiteInstalledToolchainVersions ([pscustomobject]$paths) $manifest
     $pythons = Install-QPetSuitePython $Root $uv $manifest -Reinstall:([bool]$relocation)
     $python = $pythons.maibot
@@ -308,11 +320,13 @@ try {
         $paths.llbotWorkingDirectory = Join-Path $Root 'instances/llbot'
         $paths.llbotPlugins = Join-Path (Split-Path -Parent $paths.llbot) 'data/plugins'
         [void][IO.Directory]::CreateDirectory($paths.llbotWorkingDirectory)
-        $paths.astrbot = Install-PythonComponent -Id 'astrbot' -Spec $manifest.components.astrbot -Uv $uv `
-            -LocalWheel $sourceBuild.artifacts.astrbotWheel -BuildId $sourceBuild.buildId
-        $additional = @($manifest.components.maiOneBot.pythonDependencies) + @($sourceBuild.artifacts.maibotDashboardWheel, $manifest.bootstrap.maiPluginSdk.requirement)
-        $paths.maibot = Install-PythonComponent -Id 'maibot' -Spec $manifest.components.maibot -Uv $uv -Additional $additional `
-            -LocalWheel $sourceBuild.artifacts.maibotWheel -BuildId $sourceBuild.buildId
+        $paths.astrbot = Install-QPetSuiteFrozenPythonComponent -Root $Root -Repository $sourceRoot -Id 'astrbot' `
+            -Spec $manifest.components.astrbot -Uv $uv -UvVersion $manifest.bootstrap.uv.version -Python $python `
+            -LocalWheel $sourceBuild.artifacts.astrbotWheel -BuildId $sourceBuild.buildId -Dependencies $sourceBuild.pythonDependencies
+        $paths.maibot = Install-QPetSuiteFrozenPythonComponent -Root $Root -Repository $sourceRoot -Id 'maibot' `
+            -Spec $manifest.components.maibot -Uv $uv -UvVersion $manifest.bootstrap.uv.version -Python $python `
+            -LocalWheel $sourceBuild.artifacts.maibotWheel -DashboardWheel $sourceBuild.artifacts.maibotDashboardWheel `
+            -BuildId $sourceBuild.buildId -Dependencies $sourceBuild.pythonDependencies
     } else {
         $paths.llbot = Install-Llbot $manifest.components.llbot
         $paths.llbotWorkingDirectory = Join-Path (Split-Path -Parent $paths.llbot) 'bin/llbot'
