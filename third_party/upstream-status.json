@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "lastAttempt": {
-    "at": "2026-12-07T13:17:25Z",
+    "at": "2026-12-14T19:07:29Z",
     "status": "blocked",
     "error": "Upstream license/notice content or declaration changed; explicit review is required."
   },
   "lastSuccess": {
-    "checkedAt": "2026-12-07T13:17:00Z",
+    "checkedAt": "2026-12-14T19:07:00Z",
     "baseCommit": "cb09f104794e19958ff5a468102671ed2b858d72",
     "components": [
       {
@@ -15,12 +15,12 @@
         "directory": "vendor/llbot-core",
         "currentVersion": "9.0.8",
         "currentCommit": "42edd25a4cd06efcc2f51af020be81f038ea4ece",
-        "candidateVersion": "9.0.12",
-        "candidateCommit": "a8a8c3718008ade25cb908cb30ae8063bace9a83",
-        "tag": "v9.0.12",
-        "releaseUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.12",
+        "candidateVersion": "9.0.13",
+        "candidateCommit": "fbf7b610971ba6d5b62ca763b9edb4356db907d1",
+        "tag": "v9.0.13",
+        "releaseUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.13",
         "status": "available",
-        "releaseId": 470243658
+        "releaseId": 475329084
       },
       {
         "id": "ntqq",
@@ -28,12 +28,12 @@
         "directory": "vendor/llbot-ntqq",
         "currentVersion": "1.0.6",
         "currentCommit": "ac7b1d6f12028f99a850c202c60adeded76d9a5d",
-        "candidateVersion": "1.1.6",
-        "candidateCommit": "49f3d7b4a9c826917103269184933cf5c9102cde",
-        "tag": "v1.1.6",
-        "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/tag/v1.1.6",
+        "candidateVersion": "1.1.9",
+        "candidateCommit": "067d1655c642bddc8227212e516668dad2a16412",
+        "tag": "v1.1.9",
+        "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/tag/v1.1.9",
         "status": "available",
-        "releaseId": 470396951
+        "releaseId": 477921718
       },
       {
         "id": "onebot11",
@@ -41,10 +41,10 @@
         "directory": "vendor/llbot-onebot11",
         "currentVersion": "1.0.4",
         "currentCommit": "e2b5d593071ab93a6e0a9494306f63b1ace5202d",
-        "candidateVersion": "1.2.0",
-        "candidateCommit": "57d40bf9e997d0973414f311cafd16077111a76d",
-        "tag": "v1.2.0",
-        "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/tree/v1.2.0",
+        "candidateVersion": "1.3.0",
+        "candidateCommit": "40f8e1562944d0a1119202ef0229e82a09ef084c",
+        "tag": "v1.3.0",
+        "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/tree/v1.3.0",
         "status": "available"
       },
       {
@@ -53,12 +53,12 @@
         "directory": "vendor/astrbot",
         "currentVersion": "4.29.4",
         "currentCommit": "61335414433db721b3f7ecc93f90deafe0a59d78",
-        "candidateVersion": "4.30.3",
-        "candidateCommit": "4942cf36c7f00f369486e58caff35780250d9b9f",
-        "tag": "v4.30.3",
-        "releaseUrl": "https://github.com/AstrBotDevs/AstrBot/releases/tag/v4.30.3",
+        "candidateVersion": "4.30.4",
+        "candidateCommit": "a5fc0afea9277c586f21d366b618a239c438451d",
+        "tag": "v4.30.4",
+        "releaseUrl": "https://github.com/AstrBotDevs/AstrBot/releases/tag/v4.30.4",
         "status": "available",
-        "releaseId": 467881933
+        "releaseId": 475437478
       },
       {
         "id": "maibot",
@@ -66,12 +66,12 @@
         "directory": "vendor/maibot",
         "currentVersion": "1.4.9",
         "currentCommit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
-        "candidateVersion": "1.4.9",
-        "candidateCommit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
-        "tag": "v1.4.9",
-        "releaseUrl": "https://github.com/Mai-with-u/MaiBot/releases/tag/v1.4.9",
-        "status": "current",
-        "releaseId": 462198063
+        "candidateVersion": "1.4.11",
+        "candidateCommit": "efa9bdfd15db291ffd4d1b861fa9b8bcd3f65b9c",
+        "tag": "v1.4.11",
+        "releaseUrl": "https://github.com/Mai-with-u/MaiBot/releases/tag/v1.4.11",
+        "status": "available",
+        "releaseId": 479487071
       },
       {
         "id": "maiOneBot",
@@ -95,7 +95,8 @@
       "llbot",
       "ntqq",
       "onebot11",
-      "astrbot"
+      "astrbot",
+      "maibot"
     ]
   },
   "weeklyNotification": {
@@ -106,15 +107,15 @@
     "schemaVersion": 1,
     "clearedAtBySource": {
       "onebot11": "2026-12-01T03:32:41.412916+00:00",
-      "maiOneBot": "2026-12-07T13:17:25.714675+00:00",
-      "maibot-docs": "2026-12-07T13:17:25.714675+00:00"
+      "maiOneBot": "2026-12-14T19:07:30.344133+00:00",
+      "maibot-docs": "2026-12-14T19:07:30.344133+00:00"
     }
   },
   "weekly": {
     "schemaVersion": 1,
     "rulesVersion": 2,
-    "week": "2026-W50",
-    "generatedAt": "2026-12-07T13:17:25.714675+00:00",
+    "week": "2026-W51",
+    "generatedAt": "2026-12-14T19:07:30.344133+00:00",
     "baseCommit": "cb09f104794e19958ff5a468102671ed2b858d72",
     "modelAssisted": false,
     "potentialImpact": true,
@@ -133,31 +134,31 @@
           "origin": "integration-lock"
         },
         "defaultBranch": "main",
-        "headCommit": "a8a8c3718008ade25cb908cb30ae8063bace9a83",
+        "headCommit": "41b63411f8cbbbd6d9b25061f735423b89f64ddc",
         "stable": {
-          "version": "9.0.12",
-          "tag": "v9.0.12",
-          "commit": "a8a8c3718008ade25cb908cb30ae8063bace9a83",
+          "version": "9.0.13",
+          "tag": "v9.0.13",
+          "commit": "fbf7b610971ba6d5b62ca763b9edb4356db907d1",
           "kind": "stable-release",
-          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.12",
-          "summary": "* 破坏性改动：Satori 的 NTQQ platform 改为 ntqq，adapter 及扩展元素、属性前缀统一为 luckylillia-<platform>，不再兼容旧格式，客户端需迁移\n* 插件市场在线安装的新插件及其依赖会自动信任并启用，本地上传和扫描完成后统一引导弹框确认启用\n* QQ 官方机器人 bot.internal 划分为 group / guild 分组，插件 SDK 新增 NTQQ 原生能力分组类型\n* 同步并优化插件开发文档"
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.13",
+          "summary": "* 支持 Android\n* 优化 WebUI 布局\n* 提升稳定性\n* 修复 Docker"
         },
         "previews": [],
         "changes": {
           "status": "ahead",
-          "aheadBy": 24,
+          "aheadBy": 38,
           "behindBy": 0,
-          "returnedFiles": 75,
-          "additions": 3548,
-          "deletions": 1125,
-          "relevantCount": 75,
+          "returnedFiles": 187,
+          "additions": 6098,
+          "deletions": 2648,
+          "relevantCount": 187,
           "files": [
             {
               "path": "docs/config-and-data.md",
               "previousPath": "",
               "status": "modified",
-              "additions": 27,
-              "deletions": 27,
+              "additions": 28,
+              "deletions": 28,
               "categories": [
                 "configuration",
                 "documentation"
@@ -165,7 +166,43 @@
               "patch": "@@ -6,9 +6,9 @@\n \n ### 配置\n \n-导出 `Config: Schema<Config>` 同时获得启动校验和 WebUI 表单。description 作为字段标题，没写时显示字段名。用户保存前，宿主校验完整生效值；失败时错误显示在字段旁，正在运行的实例保留旧配置。\n+导出 `Config: Schema<Config>` 同时获得启动校验和 WebUI 表单。`description` 作为字段标题，没写时显示字段名。用户保存前，宿主校验完整生效值；失败时错误显示在字段旁，正在运行的实例保留旧配置。\n \n-配置变化后撤销旧挂载、以新配置启动，通常无需自己监听配置文件。其它 Standard Schema 实现（例如 zod）也能校验，但 WebUI 使用 JSON 编辑器。\n+配置变化后宿主会自动撤销旧挂载并以新配置重启。其他 Standard Schema 实现"
             },
             {
-              "path": "src/plugin/internal/service/webui/FE/vite.config.ts",
+              "path": "src/plugin/internal/service/webui/BE/routes/config.ts",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 10,
+              "deletions": 6,
+              "categories": [
+                "configuration",
+                "cooperation"
+              ],
+              "patch": "@@ -16,15 +16,19 @@ export function createConfigRoutes(ctx: Context): Hono {\n   router.get('/network-interfaces', async (c) => {\n     try {\n       const isDocker = isDockerEnvironment()\n-      const interfaces = networkInterfaces()\n       const addresses: string[] = []\n       if (!isDocker) {\n-        for (const name in interfaces) {\n-          for (const iface of interfaces[name] || []) {\n-      "
+            },
+            {
+              "path": "src/plugin/internal/service/webui/FE/components/config/ChangePasswordDialog.tsx",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 14,
+              "deletions": 13,
+              "categories": [
+                "configuration",
+                "cooperation"
+              ],
+              "patch": "@@ -83,32 +83,33 @@ const ChangePasswordDialog: React.FC<ChangePasswordDialogProps> = ({ visible, on\n   return (\n     <Portal>\n       <div\n-        className=\"fixed inset-0 scrim flex items-center justify-center p-4\"\n+        className=\"fixed inset-0 scrim flex items-center justify-center p-3 sm:p-4\"\n         style={{ zIndex: 10001 }}\n       >\n-        <div className=\"glass glass-thick r-window gl"
+            },
+            {
+              "path": "src/plugin/internal/service/webui/FE/components/config/SidebarDialog.tsx",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 21,
+              "deletions": 20,
+              "categories": [
+                "configuration",
+                "cooperation"
+              ],
+              "patch": "@@ -60,7 +60,7 @@ const withoutPageKeys = (prefs: UiPrefs): UiPrefs => ({\n   order: Object.fromEntries(Object.entries(prefs.order).filter(([key]) => !isPageKey(key))),\n })\n \n-const arrow = 'p-1.5 text-theme-muted hover:text-theme hover:bg-theme-item rounded-lg transition-colors disabled:opacity-30 disabled:pointer-events-none'\n+const arrow = 'p-1 sm:p-1.5 text-theme-muted hover:text-theme hover:bg"
+            },
+            {
+              "path": "src/plugin/internal/service/webui/FE/components/config/SidebarSettings.tsx",
               "previousPath": "",
               "status": "modified",
               "additions": 2,
@@ -174,77 +211,43 @@
                 "configuration",
                 "cooperation"
               ],
-              "patch": "@@ -48,7 +48,7 @@ function pluginSharedShims(): Plugin {\n   }\n }\n \n-const backend = `http://127.0.0.1:${process.env.WEBUI_PORT || 3080}`\n+const backend = `http://127.0.0.1:${process.env.WEBUI_PORT || 3081}`\n \n export default defineConfig({\n   // Relative: under the instance manager's gateway the page is served at /i/<instance>/ (routes are in the hash)\n@@ -60,7 +60,7 @@ export default defineConfig"
+              "patch": "@@ -16,10 +16,10 @@ const SidebarSettings: React.FC = () => {\n   return (\n     <div className=\"flex items-center gap-3\">\n       <PanelLeft size={18} className=\"text-theme-muted flex-shrink-0\" />\n-      <span className=\"flex-1 text-sm text-theme\">\n+      <span className=\"flex-1 min-w-0 text-sm text-theme\">\n         显示 {pages.length - hidden} 个页面{hidden > 0 && `，隐藏了 ${hidden} 个`}\n       </span>\n-   "
             },
             {
-              "path": "src/plugin/internal/tool/market/settings.ts",
+              "path": "src/plugin/internal/service/webui/FE/components/config/TokenDialog.tsx",
               "previousPath": "",
               "status": "modified",
-              "additions": 18,
-              "deletions": 6,
+              "additions": 11,
+              "deletions": 10,
               "categories": [
                 "configuration",
                 "cooperation"
               ],
-              "patch": "@@ -11,22 +11,33 @@ export interface MarketSettings {\n   githubMirrors?: string[]\n }\n \n+export const CNB_REGISTRY = 'https://npm.cnb.cool/luckylillia/i/-/packages'\n+const LEGACY_MIRRORS = [\n+  'https://registry.npmmirror.com',\n+  'https://mirrors.huaweicloud.com/repository/npm',\n+  'https://mirrors.cloud.tencent.com/npm',\n+]\n+export const DEFAULT_MIRRORS = [...LEGACY_MIRRORS, CNB_REGISTRY]\n+\n+/** "
+              "patch": "@@ -68,27 +68,28 @@ const TokenDialog: React.FC<TokenDialogProps> = ({ visible, onConfirm, onClose,\n     <Portal>\n       {/* Backdrop - 点击不关闭 */}\n       <div \n-        className=\"fixed inset-0 scrim flex items-center justify-center p-4\"\n+        className=\"fixed inset-0 scrim flex items-center justify-center p-3 sm:p-4\"\n         style={{ zIndex: 10050 }}\n         onClick={(e) => e.target === e.cur"
             },
             {
-              "path": "vitest.config.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 7,
-              "deletions": 4,
-              "categories": [
-                "configuration"
-              ],
-              "patch": "@@ -1,17 +1,20 @@\n import { defineConfig } from 'vitest/config'\n+import { createRequire } from 'node:module'\n import path from 'node:path'\n \n+const requireFe = createRequire(path.resolve(import.meta.dirname, 'src/plugin/internal/service/webui/FE/package.json'))\n+\n export default defineConfig({\n   resolve: {\n     alias: {\n       '@': path.resolve(import.meta.dirname, 'src'),\n       '@shared': path."
-            },
-            {
-              "path": "src/plugin/internal/protocol/qq-official/bot.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 19,
-              "deletions": 21,
-              "categories": [
-                "protocol",
-                "cooperation"
-              ],
-              "patch": "@@ -7,7 +7,7 @@ import type { SatoriEvent } from '../../../../universal/types'\n import { ApiError, QQOfficialApi } from './api'\n import { decodeChannel, decodeGuild, decodeGuildContent, decodeGuildDispatch, decodeGuildMember, DecodeHost, GuildDecodeHost, GuildDecodeOptions, privateChannel, privateTarget } from './decode'\n import { textToMarkdown } from './elements'\n-import { GuildInternal, guildIn"
-            },
-            {
-              "path": "src/plugin/internal/protocol/qq-official/index.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 1,
-              "deletions": 1,
-              "categories": [
-                "protocol",
-                "cooperation"
-              ],
-              "patch": "@@ -74,7 +74,7 @@ export async function apply(ctx: Context, config: QQOfficialConfig) {\n     }\n     // The button stays in a loading state until acknowledged\n     if (type === 'INTERACTION_CREATE' && payload.d?.id && !config.manualAcknowledge) {\n-      bot.internal.acknowledgeInteraction(payload.d.id, { code: 0 })\n+      bot.internal.group.acknowledgeInteraction(payload.d.id, { code: 0 })\n        "
-            },
-            {
-              "path": "src/plugin/internal/protocol/qq-official/internal.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 30,
-              "deletions": 4,
-              "categories": [
-                "protocol",
-                "cooperation"
-              ],
-              "patch": "@@ -181,11 +181,37 @@ export const groupInternal = (api: QQOfficialApi) => define<GroupInternal>(api,\n \n export const guildInternal = (api: QQOfficialApi) => define<GuildInternal>(api, GUILD_ROUTES)\n \n-/** Both API surfaces on the one QQ bot. The old group send/delete names keep their meaning. */\n-export function officialInternal(api: QQOfficialApi) {\n+export interface OfficialInternalOptions {\n+ "
-            },
-            {
-              "path": ".github/workflows/publish-sdk.yml",
+              "path": "src/plugin/internal/service/webui/FE/components/config/WebuiSettings.tsx",
               "previousPath": "",
               "status": "modified",
               "additions": 4,
               "deletions": 4,
               "categories": [
+                "configuration",
                 "cooperation"
               ],
-              "patch": "@@ -21,11 +21,11 @@ jobs:\n           node-version: 24\n           registry-url: 'https://registry.npmjs.org'\n \n-      # Scripts are skipped: the root postinstall installs the WebUI, which the SDK does not need\n+      # Scripts are skipped: root postinstall runs build:sdk before the version check\n       - name: Install dependencies\n         run: |\n           corepack enable\n-          YARN_ENABLE_SC"
+              "patch": "@@ -131,17 +131,17 @@ const WebuiSettings: React.FC = () => {\n         {portLock && <LockedHint text={lockedBy(portLock)} />}\n       </div>\n       {changed && (\n-        <div className='flex items-center justify-end gap-3'>\n+        <div className='flex flex-col sm:flex-row sm:items-center justify-end gap-2 sm:gap-3'>\n           <span className='text-xs text-theme-muted'>{managed ? '保存后网关会重新监听' : "
+            },
+            {
+              "path": "src/plugin/internal/service/webui/FE/components/plugins/schema/SchemaField.tsx",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 86,
+              "deletions": 34,
+              "categories": [
+                "configuration",
+                "cooperation"
+              ],
+              "patch": "@@ -107,17 +107,17 @@ function Badges({ node }: { node: SchemaNode }) {\n export function FieldRow({ name, node, error, children }: { name?: string; node: SchemaNode; error?: string; children: React.ReactNode }) {\n   const description = localize(node.meta.description)\n   const title = (\n-    <div className=\"text-sm font-medium text-theme-secondary flex items-center gap-2 flex-wrap\">\n+    <div class"
             }
           ],
           "truncated": true
@@ -252,15 +255,14 @@
         "documents": [
           {
             "path": "README.md",
-            "commit": "a8a8c3718008ade25cb908cb30ae8063bace9a83",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/a8a8c3718008ade25cb908cb30ae8063bace9a83/README.md",
-            "excerpt": "# LLBot\n![Node.js Version](https://img.shields.io/badge/node-%3E=24.x-brightgreen)\n\n<div align=\"center\">\n  <img src=\"./logo.jpg\" width=\"200\" alt=\"Logo\" />\n  <p><strong>Lucky Lillia Bot</strong></p>\n</div>\n\n\n## References\n\n[LagrangeV2](https://github.com/LagrangeDev/LagrangeV2)\n\nTG Group：<https://t.me/luckylillia>\n\nQQ Group：[545402644](https://qm.qq.com/q/3k5fzILp7y)\n\n\n"
+            "commit": "41b63411f8cbbbd6d9b25061f735423b89f64ddc",
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/41b63411f8cbbbd6d9b25061f735423b89f64ddc/README.md",
+            "excerpt": "# 幸运莉莉娅\n\n![Node.js Version](https://img.shields.io/badge/node-%3E=24.x-brightgreen)\n\n<div align=\"center\">\n  <img src=\"./logo.jpg\" width=\"200\" alt=\"Logo\" />\n  <p><strong>幸运莉莉娅（Lucky Lillia Bot）</strong></p>\n</div>\n\n## 一种跨平台的聊天机器人框架\n\n* 多种聊天通信协议适配，支持官方 QQ 机器人，Telegram Bot 等\n* 插件热插拔，插件市场一键安装插件\n* 可视化界面，WebUI 或桌面程序、手机程序便捷操作\n* 也可 CLI 无界面运行、支持 Docker\n* 支持 Windows、macOS、Linux、Android\n\n## 界面预览\n\n![Dashboard](./docs/assets/Dashboard.webp)\n\n![Plugin Market](./docs/assets/Market.webp)\n\n![WebQQ Official](./docs/assets/WebQQ-Official.webp)\n\n## References\n\nDocument: <https://luckylillia.com>\n\nTG Group: <https://t.me/luckylillia>\n\nQQ Group: [545402644](https://qm.qq.com/q/3k5fzILp7y)\n"
           }
         ],
-        "summary": "规则观察返回 75 个变更文件，关注 75 个；风险 high，尚未执行兼容性测试。",
+        "summary": "规则观察返回 187 个变更文件，关注 187 个；风险 high，尚未执行兼容性测试。",
         "impactScope": [
           "tools/suite/configure.py、deploy/components.lock.json、用户设置迁移",
-          "panel/Social/QqBridge.cs、panel/Integration/CooperationHost.cs",
           "panel/Integration/CooperationHost.cs、各组件协作插件",
           "UPSTREAM-UPDATES.md、组件部署与接口验证说明"
         ],
@@ -290,15 +292,15 @@
           },
           {
             "label": "默认分支不可变提交",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/commit/a8a8c3718008ade25cb908cb30ae8063bace9a83"
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/commit/41b63411f8cbbbd6d9b25061f735423b89f64ddc"
           },
           {
             "label": "代码与文档差异",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/compare/42edd25a4cd06efcc2f51af020be81f038ea4ece...a8a8c3718008ade25cb908cb30ae8063bace9a83"
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/compare/42edd25a4cd06efcc2f51af020be81f038ea4ece...41b63411f8cbbbd6d9b25061f735423b89f64ddc"
           },
           {
             "label": "文档：README.md",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/a8a8c3718008ade25cb908cb30ae8063bace9a83/README.md"
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/41b63411f8cbbbd6d9b25061f735423b89f64ddc/README.md"
           }
         ]
       },
@@ -313,137 +315,34 @@
           "version": "1.0.6",
           "origin": "integration-lock"
         },
-        "defaultBranch": "main",
-        "headCommit": "49f3d7b4a9c826917103269184933cf5c9102cde",
-        "stable": {
-          "version": "1.1.6",
-          "tag": "v1.1.6",
-          "commit": "49f3d7b4a9c826917103269184933cf5c9102cde",
-          "kind": "stable-release",
-          "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/tag/v1.1.6",
-          "summary": "**Full Changelog**: https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/compare/v1.1.5...v1.1.6"
-        },
+        "defaultBranch": "",
+        "headCommit": "",
+        "stable": null,
         "previews": [],
         "changes": {
-          "status": "ahead",
-          "aheadBy": 20,
+          "status": "unavailable",
+          "aheadBy": 0,
           "behindBy": 0,
-          "returnedFiles": 95,
-          "additions": 3907,
-          "deletions": 421,
-          "relevantCount": 95,
-          "files": [
-            {
-              "path": "src/onebot.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 1,
-              "deletions": 1,
-              "categories": [
-                "protocol"
-              ],
-              "patch": "@@ -1,4 +1,4 @@\n-/** NTQQ account actions and pure OneBot models. No network adapter is started by this entry. */\n+/** @deprecated Frozen compatibility API for old bot.internal callers. New OneBot features belong to the OneBot plugin. */\n export * from './onebot/types'\n export * from './onebot/entities'\n export * from './onebot/utils'"
-            },
-            {
-              "path": "src/onebot/action/go-cqhttp/GetForwardMsg.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 45,
-              "deletions": 12,
-              "categories": [
-                "protocol"
-              ],
-              "patch": "@@ -1,9 +1,13 @@\n import { BaseAction, Schema } from '../BaseAction'\n-import { OB11ForwardMessage } from '../../types'\n+import { OB11ForwardMessage, OB11MessageDataType } from '../../types'\n import { OB11Entities } from '../../entities'\n import { ActionName } from '../types'\n-import { filterNullable } from '../../../support/utils/misc'\n import { ParseMessageConfig } from '../../types'\n+import { de"
-            },
-            {
-              "path": "src/onebot/service.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 1,
-              "deletions": 1,
-              "categories": [
-                "protocol"
-              ],
-              "patch": "@@ -5,7 +5,7 @@ declare module 'cordis' {\n   interface Context { ntOnebot: OneBotActions }\n }\n \n-/** OneBot-compatible account API. It never opens HTTP/WebSocket connections. */\n+/** @deprecated Compatibility export only. NTQQ no longer mounts this service; adapters own their actions. */\n export class OneBotActions extends Service {\n   static inject = ['ntMsgApi', 'ntFileApi', 'ntFriendApi', 'ntGr"
-            },
-            {
-              "path": "src/onebot/types.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 2,
-              "deletions": 0,
-              "categories": [
-                "protocol"
-              ],
-              "patch": "@@ -352,6 +352,8 @@ export interface OB11MessageForward {\n   type: OB11MessageDataType.Forward\n   data: {\n     id: string\n+    /** get_forward_msg extension: expanded inner messages; absent if unavailable or expansion was limited. */\n+    content?: OB11ForwardMessage[]\n   }\n }\n "
-            },
-            {
-              "path": "src/qqProtocol/direct-lib/client.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 107,
-              "deletions": 17,
-              "categories": [
-                "protocol"
-              ],
-              "patch": "@@ -3,7 +3,8 @@ import { TcpConnection } from './connection'\n import { buildServicePacket, buildServicePacket13, parseServicePacket, EncryptType, PacketContext, SsoPacket } from './packet'\n import { generateEcdhKeyPair, EcdhKeyPair } from './ecdh'\n import { generateWatchEcdhKeyPair } from './watch/ecdh'\n-import { requestSign, setupSign, setSignMachineGuid, acquireSignToken, acquireMacosEskOnly, ac"
-            },
-            {
-              "path": "src/qqProtocol/direct-lib/cmd.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 8,
-              "deletions": 0,
-              "categories": [
-                "protocol"
-              ],
-              "patch": "@@ -834,5 +834,13 @@ export function cmdNeedsSign(cmd: string, platform: ProtocolName): boolean {\n   if ((platform === 'ipad' || platform === 'iphone') && cmd.startsWith(IOS_SIGN_PREFIX)) {\n     return true\n   }\n+  if (platform === 'watch') {\n+    // Watch QQ 9.0.5 (isReleaseVersion() == false) signs all non-empty commands except\n+    // PhSigLcId.Check and Heartbeat.Alive (and QR trans_emp is uns"
-            },
-            {
-              "path": "src/qqProtocol/direct-lib/connection.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 37,
-              "deletions": 19,
-              "categories": [
-                "protocol"
-              ],
-              "patch": "@@ -13,57 +13,69 @@ export class TcpConnection extends EventEmitter {\n   private socket: Socket | null = null\n   private buffer: Buffer = Buffer.alloc(0)\n   private connected = false\n+  private generation = 0\n+  private cancelConnect?: () => void\n \n   async connect(options: ConnectionOptions = {}): Promise<void> {\n+    this.disconnect()\n+    const generation = this.generation\n     const host = opt"
-            },
-            {
-              "path": "src/qqProtocol/direct-lib/login.ts",
-              "previousPath": "",
-              "status": "modified",
-              "additions": 10,
-              "deletions": 2,
-              "categories": [
-                "protocol"
-              ],
-              "patch": "@@ -9,6 +9,8 @@ import { teaEncrypt, teaDecrypt } from './tea'\n import { AppInfo, DeviceInfo } from './appInfo'\n import { getActiveProfile } from './profiles'\n import { buildWatchFetchFrame, buildWatchPollFrame, buildWatchLoginFrame } from './watch/request'\n+import { loadWatchDevice } from './watch/qimei'\n+import { computeWatchTlv544 } from './sign'\n import { recordKey } from './packetDump'\n \n exp"
-            }
-          ],
-          "truncated": true
+          "returnedFiles": 0,
+          "additions": 0,
+          "deletions": 0,
+          "relevantCount": 0,
+          "files": [],
+          "truncated": false
         },
-        "documents": [
-          {
-            "path": "README.md",
-            "commit": "49f3d7b4a9c826917103269184933cf5c9102cde",
-            "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/blob/49f3d7b4a9c826917103269184933cf5c9102cde/README.md",
-            "excerpt": "# NTQQ 协议\n\nLuckyLillia 的 NTQQ 插件。支持扫码、快速登录、自动登录，以及桥接本机官方 QQ 客户端。\n\n登录后，插件通过宿主的 `ctx.bots` 注册 `ntqq:<QQ号>`，提供消息收发、事件转换和 `bot.internal`，供指令、聊天插件和 Satori 使用。这些实现都在本插件的 `src/universal/` 中，Bot 不再内置独立的“NTQQ 消息服务”。\n\n同一账号短暂断线时保留 Bot 并更新在线状态；退出登录、切换账号或停用插件时清理 Bot 和账号资源。OneBot 11、Milky 分别安装，Satori 仍由宿主提供。\n\n"
-          }
-        ],
-        "summary": "规则观察返回 95 个变更文件，关注 95 个；风险 unknown，尚未执行兼容性测试。",
+        "documents": [],
+        "summary": "规则观察返回 0 个变更文件，关注 0 个；风险 unknown，尚未执行兼容性测试。",
         "impactScope": [
-          "panel/Social/QqBridge.cs、panel/Integration/CooperationHost.cs"
+          "相关组件的部署、协议和源码构建说明"
         ],
         "risk": "unknown",
         "potentialImpact": true,
         "uncertainty": [
-          "关注文件超过八个，仅展示按风险优先排序的八个补丁摘要。"
+          "默认分支未取得完整证据；不据此宣称无影响。",
+          "官方版本未取得完整证据；不据此宣称无影响。",
+          "没有已验证的比较基线或默认分支提交；本次记录不能证明没有变化。"
         ],
         "reasons": [
-          "OneBot/接口/协作代码变化；需验证鉴权、WebSocket 心跳重连、echo/回执及组件协作。",
-          "有较新的稳定发布，仍须通过 Q-PET 集成验证。",
           "证据存在缺口，不能判定完整兼容。"
         ],
         "validation": [
@@ -456,18 +355,6 @@
           {
             "label": "官方仓库",
             "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol"
-          },
-          {
-            "label": "默认分支不可变提交",
-            "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/commit/49f3d7b4a9c826917103269184933cf5c9102cde"
-          },
-          {
-            "label": "代码与文档差异",
-            "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/compare/ac7b1d6f12028f99a850c202c60adeded76d9a5d...49f3d7b4a9c826917103269184933cf5c9102cde"
-          },
-          {
-            "label": "文档：README.md",
-            "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/blob/49f3d7b4a9c826917103269184933cf5c9102cde/README.md"
           }
         ]
       },
@@ -482,147 +369,34 @@
           "version": "1.0.4",
           "origin": "integration-lock"
         },
-        "defaultBranch": "main",
-        "headCommit": "57d40bf9e997d0973414f311cafd16077111a76d",
-        "stable": {
-          "version": "1.2.0",
-          "tag": "v1.2.0",
-          "commit": "57d40bf9e997d0973414f311cafd16077111a76d",
-          "kind": "official-tag-observation",
-          "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/tree/v1.2.0",
-          "summary": "仅为官方 GitHub 源码标签观察，不证明 npm 已发布稳定版本；更新候选仍由受管导入器验证。"
-        },
+        "defaultBranch": "",
+        "headCommit": "",
+        "stable": null,
         "previews": [],
         "changes": {
-          "status": "ahead",
-          "aheadBy": 5,
+          "status": "unavailable",
+          "aheadBy": 0,
           "behindBy": 0,
-          "returnedFiles": 292,
-          "additions": 9588,
-          "deletions": 364,
-          "relevantCount": 292,
-          "files": [
-            {
-              "path": "src/protocol/event/notice/OB11BaseNoticeEvent.ts",
-              "previousPath": "",
-              "status": "added",
-              "additions": 5,
-              "deletions": 0,
-              "categories": [
-                "license",
-                "protocol"
-              ],
-              "patch": "@@ -0,0 +1,5 @@\n+import { EventType, OB11BaseEvent } from '../OB11BaseEvent'\n+\n+export abstract class OB11BaseNoticeEvent extends OB11BaseEvent {\n+  post_type = EventType.NOTICE\n+}"
-            },
-            {
-              "path": "src/protocol/event/notice/OB11FlashFileEvent.ts",
-              "previousPath": "",
-              "status": "added",
-              "additions": 81,
-              "deletions": 0,
-              "categories": [
-                "license",
-                "protocol"
-              ],
-              "patch": "@@ -0,0 +1,81 @@\n+import { OB11BaseNoticeEvent } from './OB11BaseNoticeEvent'\n+\n+export interface OB11FlashFile {\n+  name: string,\n+  size: number,\n+  path?: string,\n+}\n+\n+\n+abstract class OB11FlashFileEvent extends OB11BaseNoticeEvent {\n+  notice_type = 'flash_file'\n+  sub_type: 'downloaded' | 'downloading' | 'uploaded' | 'uploading' | undefined\n+  title: string = ''\n+  share_link: string = ''\n+ "
-            },
-            {
-              "path": "src/protocol/event/notice/OB11FriendAddNoticeEvent.ts",
-              "previousPath": "",
-              "status": "added",
-              "additions": 11,
-              "deletions": 0,
-              "categories": [
-                "license",
-                "protocol"
-              ],
-              "patch": "@@ -0,0 +1,11 @@\n+import { OB11BaseNoticeEvent } from './OB11BaseNoticeEvent'\n+\n+export class OB11FriendAddNoticeEvent extends OB11BaseNoticeEvent {\n+  notice_type = 'friend_add'\n+  user_id: number\n+\n+  public constructor(userId: number) {\n+    super()\n+    this.user_id = userId\n+  }\n+}"
-            },
-            {
-              "path": "src/protocol/event/notice/OB11FriendRecallNoticeEvent.ts",
-              "previousPath": "",
-              "status": "added",
-              "additions": 13,
-              "deletions": 0,
-              "categories": [
-                "license",
-                "protocol"
-              ],
-              "patch": "@@ -0,0 +1,13 @@\n+import { OB11BaseNoticeEvent } from './OB11BaseNoticeEvent'\n+\n+export class OB11FriendRecallNoticeEvent extends OB11BaseNoticeEvent {\n+  notice_type = 'friend_recall'\n+  user_id: number\n+  message_id: number\n+\n+  public constructor(userId: number, messageId: number) {\n+    super()\n+    this.user_id = userId\n+    this.message_id = messageId\n+  }\n+}"
-            },
-            {
-              "path": "src/protocol/event/notice/OB11GroupAdminNoticeEvent.ts",
-              "previousPath": "",
-              "status": "added",
-              "additions": 15,
-              "deletions": 0,
-              "categories": [
-                "license",
-                "protocol"
-              ],
-              "patch": "@@ -0,0 +1,15 @@\n+import { OB11GroupNoticeEvent } from './OB11GroupNoticeEvent'\n+\n+export class OB11GroupAdminNoticeEvent extends OB11GroupNoticeEvent {\n+  notice_type = 'group_admin'\n+  sub_type: 'set' | 'unset'\n+  group_id: number\n+  user_id: number\n+\n+  constructor(subType: 'set' | 'unset', groupId: number, userId: number) {\n+    super()\n+    this.sub_type = subType\n+    this.group_id = groupId"
-            },
-            {
-              "path": "src/protocol/event/notice/OB11GroupBanEvent.ts",
-              "previousPath": "",
-              "status": "added",
-              "additions": 19,
-              "deletions": 0,
-              "categories": [
-                "license",
-                "protocol"
-              ],
-              "patch": "@@ -0,0 +1,19 @@\n+import { OB11GroupNoticeEvent } from './OB11GroupNoticeEvent'\n+\n+export class GroupBanEvent extends OB11GroupNoticeEvent {\n+  notice_type = 'group_ban'\n+  operator_id: number\n+  duration: number\n+  sub_type: 'ban' | 'lift_ban'\n+  group_id: number\n+  user_id: number\n+\n+  constructor(groupId: number, userId: number, operatorId: number, duration: number, sub_type: 'ban' | 'lift_ban'"
-            },
-            {
-              "path": "src/protocol/event/notice/OB11GroupCardEvent.ts",
-              "previousPath": "",
-              "status": "added",
-              "additions": 17,
-              "deletions": 0,
-              "categories": [
-                "license",
-                "protocol"
-              ],
-              "patch": "@@ -0,0 +1,17 @@\n+import { OB11GroupNoticeEvent } from './OB11GroupNoticeEvent'\n+\n+export class OB11GroupCardEvent extends OB11GroupNoticeEvent {\n+  notice_type = 'group_card'\n+  group_id: number\n+  user_id: number\n+  card_new: string\n+  card_old: string\n+\n+  constructor(groupId: number, userId: number, cardNew: string, cardOld: string) {\n+    super()\n+    this.group_id = groupId\n+    this.user_id"
-            },
-            {
-              "path": "src/protocol/event/notice/OB11GroupDecreaseEvent.ts",
-              "previousPath": "",
-              "status": "added",
-              "additions": 19,
-              "deletions": 0,
-              "categories": [
-                "license",
-                "protocol"
-              ],
-              "patch": "@@ -0,0 +1,19 @@\n+import { OB11GroupNoticeEvent } from './OB11GroupNoticeEvent'\n+\n+export type GroupDecreaseSubType = 'leave' | 'kick' | 'kick_me'\n+\n+export class OB11GroupDecreaseEvent extends OB11GroupNoticeEvent {\n+  notice_type = 'group_decrease'\n+  sub_type: GroupDecreaseSubType = 'leave'\n+  operator_id: number\n+  group_id: number\n+  user_id: number\n+\n+  constructor(groupId: number, userId: n"
-            }
-          ],
-          "truncated": true
+          "returnedFiles": 0,
+          "additions": 0,
+          "deletions": 0,
+          "relevantCount": 0,
+          "files": [],
+          "truncated": false
         },
-        "documents": [
-          {
-            "path": "README.md",
-            "commit": "57d40bf9e997d0973414f311cafd16077111a76d",
-            "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/blob/57d40bf9e997d0973414f311cafd16077111a76d/README.md",
-            "excerpt": "# OneBot 11 for LuckyLillia\n\n为 LuckyLillia 的 NTQQ 账号提供 OneBot 11 接口，支持 HTTP API、HTTP SSE、正向 WebSocket、反向 WebSocket 和 HTTP POST 事件上报。\n"
-          }
-        ],
-        "summary": "规则观察返回 292 个变更文件，关注 292 个；风险 high，尚未执行兼容性测试。",
+        "documents": [],
+        "summary": "规则观察返回 0 个变更文件，关注 0 个；风险 unknown，尚未执行兼容性测试。",
         "impactScope": [
-          "THIRD_PARTY_NOTICES.md、third_party/licenses/",
-          "panel/Social/QqBridge.cs、panel/Integration/CooperationHost.cs"
+          "相关组件的部署、协议和源码构建说明"
         ],
-        "risk": "high",
+        "risk": "unknown",
         "potentialImpact": true,
         "uncertainty": [
-          "差异补丁清理时移除了控制或格式字符；摘要不能证明完整的代码或文档变化。",
-          "关注文件超过八个，仅展示按风险优先排序的八个补丁摘要。"
+          "默认分支未取得完整证据；不据此宣称无影响。",
+          "官方版本未取得完整证据；不据此宣称无影响。",
+          "没有已验证的比较基线或默认分支提交；本次记录不能证明没有变化。"
         ],
         "reasons": [
-          "LICENSE/NOTICE 变化需要重新核对分发许可。",
-          "OneBot/接口/协作代码变化；需验证鉴权、WebSocket 心跳重连、echo/回执及组件协作。",
           "证据存在缺口，不能判定完整兼容。"
         ],
         "validation": [
@@ -635,18 +409,6 @@
           {
             "label": "官方仓库",
             "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11"
-          },
-          {
-            "label": "默认分支不可变提交",
-            "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/commit/57d40bf9e997d0973414f311cafd16077111a76d"
-          },
-          {
-            "label": "代码与文档差异",
-            "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/compare/e2b5d593071ab93a6e0a9494306f63b1ace5202d...57d40bf9e997d0973414f311cafd16077111a76d"
-          },
-          {
-            "label": "文档：README.md",
-            "url": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/blob/57d40bf9e997d0973414f311cafd16077111a76d/README.md"
           }
         ]
       },
@@ -662,14 +424,14 @@
           "origin": "integration-lock"
         },
         "defaultBranch": "master",
-        "headCommit": "5ae405713956fe478c81cecf1b3d387ba3706c1e",
+        "headCommit": "97ed02563b623e17c1a89c591f93d5e8b68aa0ea",
         "stable": {
-          "version": "4.30.3",
-          "tag": "v4.30.3",
-          "commit": "4942cf36c7f00f369486e58caff35780250d9b9f",
+          "version": "4.30.4",
+          "tag": "v4.30.4",
+          "commit": "a5fc0afea9277c586f21d366b618a239c438451d",
           "kind": "stable-release",
-          "url": "https://github.com/AstrBotDevs/AstrBot/releases/tag/v4.30.3",
-          "summary": "## [4.30.3] - 2026-12-03\n\nv4.30.0 中包含大量更新。如果你正在从 v4.30.0 之前的版本升级，建议先查看 [v4.30.0 更新日志](https://github.com/AstrBotDevs/AstrBot/releases/tag/v4.30.0)。\n\nv4.30.0 introduced many updates. If you are upgrading from an earlier version, we recommend reading the [v4.30.0 release notes](https://github.com/AstrBotDevs/AstrBot/releases/tag/v4.30.0) first.\n\n## v4.30.2 → v4.30.3\n\n### 升级说明\n\n- 模型参数入口由「模型配置 → 自定义请求体参数 → 修改」移至「模型配置 → 高级设置」；「思考强度」直接显示在模型配置主区域。(#11187)\n- Gemini 提供商级别的「思考级别」移至各模型的「思考强度」。如果之前配置过该选项，请在相应模型中重新设置；未设置时使用模型默认值。(#11187)\n- OpenAI Responses 模型的自定义请求参数若使用 `max_tokens`，请改为 `max_output_tokens`。NVIDIA 托管的 MiniMax M3 不再自动补充 `max_tokens`，如有需要请手动设置。(#11187)\n\n### 改进\n\n- 简化模型配置面板，可直接编辑思考强度、生成参数、上下文限制与自定义请求参数；优化移动端布局和配置项校验，保存时省略空的可选参数。(#11187)\n- 新增中英文升级指南；CLI 启动的实例在 WebUI 更新时显示对应的包管理器升级命令与指南链接。(#11625, #11621)\n- 完善插件视图文档，说明侧边栏标题的配置与显示方式。(#11623)\n\n### 修复\n\n- 修复 v4.30.0, v4.30.2 下启动桌面端时偶现的 “AstrBot"
+          "url": "https://github.com/AstrBotDevs/AstrBot/releases/tag/v4.30.4",
+          "summary": "## [4.30.4] - 2026-12-09\n\nv4.30.0 中包含大量更新。如果你正在从 v4.30.0 之前的版本升级，建议先查看 [v4.30.0 更新日志](https://github.com/AstrBotDevs/AstrBot/releases/tag/v4.30.0)。\n\nv4.30.0 introduced many updates. If you are upgrading from an earlier version, we recommend reading the [v4.30.0 release notes](https://github.com/AstrBotDevs/AstrBot/releases/tag/v4.30.0) first.\n\n## v4.30.3 → v4.30.4\n\n### 插件与扩展\n\n- 提供插件间服务调用的能力。支持注册服务、按需调用、组件依赖注入，以及插件卸载和重载时的服务失效与自动重新绑定等功能，详见[插件间服务调用文档](https://docs.astrbot.app/dev/star/guides/plugin-services.html)。 (#11686)\n- 插件可在 `metadata.yaml` 中按 `author/plugin_name` 声明依赖及 PEP 440 版本范围；按依赖顺序初始化，检查缺失、禁用、版本不兼容与循环依赖，并保护正在使用服务的插件免受依赖卸载或不兼容更新影响，详见[插件依赖声明文档](https://docs.astrbot.app/dev/star/plugin-new.html#声明-astrbot-插件依赖)。 (#11687)\n- 插件配置新增嵌入、重排序和判断模型选择器，只列出对应类型中已启用的实例，无需手动复制提供商 ID，详见[模型选择器文档](https://docs.astrbot.app/dev/star/guides/plugin-config.html#provider)。 (#11681)\n- 在导入插件前补齐缺失依赖；将 pip"
         },
         "previews": [
           {
@@ -699,11 +461,11 @@
         ],
         "changes": {
           "status": "ahead",
-          "aheadBy": 283,
+          "aheadBy": 352,
           "behindBy": 0,
           "returnedFiles": 300,
-          "additions": 13906,
-          "deletions": 2847,
+          "additions": 15214,
+          "deletions": 3259,
           "relevantCount": 300,
           "files": [
             {
@@ -805,26 +567,26 @@
         "documents": [
           {
             "path": "docs/zh/dev/openapi.md",
-            "commit": "5ae405713956fe478c81cecf1b3d387ba3706c1e",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/5ae405713956fe478c81cecf1b3d387ba3706c1e/docs/zh/dev/openapi.md",
+            "commit": "97ed02563b623e17c1a89c591f93d5e8b68aa0ea",
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/97ed02563b623e17c1a89c591f93d5e8b68aa0ea/docs/zh/dev/openapi.md",
             "excerpt": "---\noutline: deep\n---\n\n# AstrBot HTTP API\n\n从 v4.18.0 开始，AstrBot 提供基于 API Key 的 HTTP API，开发者可以通过标准 HTTP 请求访问核心能力。\n\n## 快速开始\n\n1. 在 WebUI 的 `设置 → OpenAPI` 中点击 `创建 API Key`。\n2. 在请求头中携带 API Key：\n\n```http\nAuthorization: Bearer abk_xxx\n```\n\n也支持：\n\n```http\nX-API-Key: abk_xxx\n```\n\n3. 对于对话接口，`username` 为必填参数：\n\n- `POST /api/v1/chat`：请求体必须包含 `username`\n- `GET /api/v1/chat/sessions`：查询参数必须包含 `username`\n\n本地 OpenAPI 描述文件地址为 `http://localhost:6185/api/v1/openapi.json`，交互式文档地址为 `http://localhost:6185/api/v1/docs`。\n\n## Scope 权限说明\n\n创建 API Key 时可配置 `scopes`。每个 scope 的作用、继承关系及完整接口清单见 [API Scope 与接口对照](./openapi-scopes.md)。\n\n如果 API Key 未包含目标接口所需 scope，请求会返回 `403 Insufficient API key scope`。\n\n- `config` 在 WebUI 中默认不"
           },
           {
             "path": "docs/zh/dev/openapi-scopes.md",
-            "commit": "5ae405713956fe478c81cecf1b3d387ba3706c1e",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/5ae405713956fe478c81cecf1b3d387ba3706c1e/docs/zh/dev/openapi-scopes.md",
+            "commit": "97ed02563b623e17c1a89c591f93d5e8b68aa0ea",
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/97ed02563b623e17c1a89c591f93d5e8b68aa0ea/docs/zh/dev/openapi-scopes.md",
             "excerpt": "---\noutline: deep\n---\n\n<!-- Generated by docs/scripts/update_openapi_json.py. Do not edit directly. -->\n\n# API Scope 与接口对照\n\n本页由 `openspec/openapi-v1.yaml` 自动生成。每个接口的基础权限来自 `x-astrbot-scope`；敏感操作还会列出需要显式授予的子权限。\n\n## `bot`\n\n管理机器人及平台配置。\n\n| 方法 | 接口 | 条件性敏感子权限 |\n| --- | --- | --- |\n| `GET` | `/api/v1/bot-types` | — |\n| `GET` | `/api/v1/bots` | — |\n| `POST` | `/api/v1/bots` | — |\n| `GET` | `/api/v1/bots/by-id` | — |\n| `PUT` | `/api/v1/bots/by-id` | — |\n| `DELETE` | `/api/v1/bots/by-id` | — |\n| `PATCH` | `/api/v1/bots/enabled` | — |\n| `GET` | `/api/v1/bots/stats` | — |\n| `POST` | `/api/v1/bots/test` | — |\n| `GET` | `/api/v1/bots/{bot_id}` | — |\n| `PUT` | `/api/v1/bots/{bot_id}` | — |\n| `DELETE` | `/"
           },
           {
             "path": "docs/zh/platform/aiocqhttp.md",
-            "commit": "5ae405713956fe478c81cecf1b3d387ba3706c1e",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/5ae405713956fe478c81cecf1b3d387ba3706c1e/docs/zh/platform/aiocqhttp.md",
+            "commit": "97ed02563b623e17c1a89c591f93d5e8b68aa0ea",
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/97ed02563b623e17c1a89c591f93d5e8b68aa0ea/docs/zh/platform/aiocqhttp.md",
             "excerpt": "# 接入 OneBot v11 协议实现\n\n> [!TIP]\n> 如果您打算将 AstrBot 接入 QQ，推荐使用 [QQ 官方机器人（WebSockets）](./qqofficial/websockets.md)，由 QQ 官方推出，更稳定，支持一键扫码登录。\n\nOneBot 是一个**聊天机器人应用接口标准**，旨在统一不同聊天平台上的机器人应用开发接口。\n\nAstrBot 支持接入所有适配了 OneBotv11 反向 Websockets（AstrBot 做服务器端）的机器人协议端。\n\n下文给出一些常见的 OneBot v11 协议实现端项目。\n\n- [OneDisc](https://github.com/ITCraftDevelopmentTeam/OneDisc) (连接到 Discord)\n- [Tele-KiraLink](https://github.com/Echomirix/Tele-KiraLink) (连接到 Telegram)\n\n请参阅对应的协议实现端项目的部署文档。\n\n## 1. 配置 OneBot v11\n\n1. 进入 AstrBot 的 WebUI\n2. 点击左边栏 `机器人`\n3. 点击机器人列表上方的 `创建机器人`\n4. 选择 `OneBot v11`\n\n在出现的表单中，填写：\n\n- ID(id)：随意填写，仅用于区分不同的消息平台实例。\n- 启用(enable): 勾选。\n- 反向 WebSocket 主机地址：请填写你的机器的 IP 地址，一般情况下请直接填写 `0.0.0.0`\n- 反向 WebSocket 端口：填写一个端口，"
           },
           {
             "path": "docs/zh/deploy/astrbot/package.md",
-            "commit": "5ae405713956fe478c81cecf1b3d387ba3706c1e",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/5ae405713956fe478c81cecf1b3d387ba3706c1e/docs/zh/deploy/astrbot/package.md",
+            "commit": "97ed02563b623e17c1a89c591f93d5e8b68aa0ea",
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/97ed02563b623e17c1a89c591f93d5e8b68aa0ea/docs/zh/deploy/astrbot/package.md",
             "excerpt": "# 脚本部署\n\nAstrBot 提供 Linux、macOS、WSL 和 Windows 安装脚本。脚本会安装 `uv`、AstrBot 及 Python 3.12。\n\n## Linux / macOS / WSL\n\n交互式安装：\n\n```bash\ncurl -fsSL https://docs.astrbot.app/install.sh | bash\n```\n\n无人值守安装：\n\n```bash\ncurl -fsSL https://docs.astrbot.app/install.sh -o install.sh\nbash install.sh --language zh-CN --download-source china --non-interactive\n```\n\n`--download-source` 可选 `china`、`official` 或 `custom`。省略语言参数时默认使用 English；未指定下载源时，中文使用中国大陆加速下载镜像源，英文和日文使用官方源。\n\n## Windows\n\n在 PowerShell 5.1 或 PowerShell 7+ 中运行：\n\n交互式安装：\n\n```powershell\nirm https://docs.astrbot.app/install.ps1 | iex\n```\n\n无人值守安装：\n\n```powershell\nInvoke-WebRequest https://docs.astrbot.app/install.ps1 -OutFile install.ps1 -UseBasicParsing\n.\\insta"
           }
         ],
@@ -861,27 +623,27 @@
           },
           {
             "label": "默认分支不可变提交",
-            "url": "https://github.com/AstrBotDevs/AstrBot/commit/5ae405713956fe478c81cecf1b3d387ba3706c1e"
+            "url": "https://github.com/AstrBotDevs/AstrBot/commit/97ed02563b623e17c1a89c591f93d5e8b68aa0ea"
           },
           {
             "label": "代码与文档差异",
-            "url": "https://github.com/AstrBotDevs/AstrBot/compare/61335414433db721b3f7ecc93f90deafe0a59d78...5ae405713956fe478c81cecf1b3d387ba3706c1e"
+            "url": "https://github.com/AstrBotDevs/AstrBot/compare/61335414433db721b3f7ecc93f90deafe0a59d78...97ed02563b623e17c1a89c591f93d5e8b68aa0ea"
           },
           {
             "label": "文档：docs/zh/dev/openapi.md",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/5ae405713956fe478c81cecf1b3d387ba3706c1e/docs/zh/dev/openapi.md"
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/97ed02563b623e17c1a89c591f93d5e8b68aa0ea/docs/zh/dev/openapi.md"
           },
           {
             "label": "文档：docs/zh/dev/openapi-scopes.md",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/5ae405713956fe478c81cecf1b3d387ba3706c1e/docs/zh/dev/openapi-scopes.md"
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/97ed02563b623e17c1a89c591f93d5e8b68aa0ea/docs/zh/dev/openapi-scopes.md"
           },
           {
             "label": "文档：docs/zh/platform/aiocqhttp.md",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/5ae405713956fe478c81cecf1b3d387ba3706c1e/docs/zh/platform/aiocqhttp.md"
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/97ed02563b623e17c1a89c591f93d5e8b68aa0ea/docs/zh/platform/aiocqhttp.md"
           },
           {
             "label": "文档：docs/zh/deploy/astrbot/package.md",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/5ae405713956fe478c81cecf1b3d387ba3706c1e/docs/zh/deploy/astrbot/package.md"
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/97ed02563b623e17c1a89c591f93d5e8b68aa0ea/docs/zh/deploy/astrbot/package.md"
           }
         ]
       },
@@ -897,45 +659,144 @@
           "origin": "integration-lock"
         },
         "defaultBranch": "main",
-        "headCommit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
+        "headCommit": "efa9bdfd15db291ffd4d1b861fa9b8bcd3f65b9c",
         "stable": {
-          "version": "1.4.9",
-          "tag": "v1.4.9",
-          "commit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
+          "version": "1.4.11",
+          "tag": "v1.4.11",
+          "commit": "efa9bdfd15db291ffd4d1b861fa9b8bcd3f65b9c",
           "kind": "stable-release",
-          "url": "https://github.com/Mai-with-u/MaiBot/releases/tag/v1.4.9",
-          "summary": "## 主要功能\n\n### 模型与聊天\n\n- 模型供应商可使用 Anthropic Messages 协议接入。\n- 开启「加载所有工具」后，Planner 从一开始就能使用当前聊天中的全部可用工具，适配于不支持渐进使用的模型。\n- 中低频设置下，麦麦会减少查看群消息的次数。例如，调整后的频率为 `0.5` 时，每批消息的查看概率为 `25%`。\n- 改善模型决定回复或等待时的稳定性。创意回复会考虑消息是否会随附图片、表情包或语音。\n\n### 记忆\n\n- 默认开启长期记忆。麦麦在群聊回复前会根据最近的话题回想相关内容，在私聊中继续参考以往的聊天印象。\n\n### 黑话\n\n- 重构黑话的编辑和存储逻辑，结构更清晰。\n- 同一个词可以在不同聊天和共享组里有不同解释，也可以设为通用词条。可查看每种释义的学习线索，移动、合并或复制释义，也可暂停自动更新。\n- 批量导入遇到同名词条时，可先确认如何处理。词条列表会显示「积累中」「黑话」和「不是黑话」三种状态。\n\n### 表情包\n\n- 重构表情包的编辑和存储逻辑，结构更清晰。\n- 可一次拖入多张表情包，自行填写标签或选择模型自动识别。遇到重复图片时，可选择覆盖或跳过。\n- 可以锁定想保留的表情包，避免被自动替换。管理页支持筛选已锁定的表情包、跨页选中和批量加标签，也可直接调整自动注册和满额替换设置。\n\n### 桌宠\n\n- 使用 Windows 本机桌宠时，在其他应用里也能按 `Ctrl+Alt+M` 打开聊天并直接输入。快捷键可以自定义。\n- Windows 远端桌宠可记住常用服务器的登录信息。刷新登录页或完成 WebUI 首次设置后可继续连接。\n- 远端桌宠重连时会先显示上次用过的皮肤，换皮肤时会等新皮肤可以显示再切换。\n- 桌宠持续阅读现在也能配合纯文本模型使用。识图等待时间可在设置里调整，某次识别失败或超时后仍会继续读取后续画面。\n\n### WebUI\n\n- 聊天页可查看麦麦阅读消息的概率、已思考的轮数，以及群里安静时是否会再查看。麦麦观察可查看本轮参考内容的构成和图片数量，并优化了事项与子代理面板。\n- 三套主题各有不同的动效，"
+          "url": "https://github.com/Mai-with-u/MaiBot/releases/tag/v1.4.11",
+          "summary": "## 主要功能\n\n### 独立 Agent 与外接 Planner\n\n- 独立 Agent 默认为每个群聊和私聊保留独立上下文。想沿用原来的共享会话，可将 `[agent]` 下的 `session_scope` 设为 `\"shared\"`。dsh Desktop 仍使用桌面单会话。\n- 调高 `max_concurrent_turns` 后，不同聊天的任务可以并行执行，同一聊天内仍按顺序处理。默认并发数为 1。\n- 在 WebUI 可查看任务队列、执行计划和工具调用进度，也可单独取消任务或重置指定会话。\n- 新增「需审批」「自动接受编辑」「完全访问」三档工具权限，默认使用「完全访问」。需要审批的操作可在 WebUI 确认。\n- 可分别设置单轮执行、无进展和等待审批的超时时间。单个任务超时后，队列会继续处理后续请求。\n- 在 WebUI 选中某个聊天后，可以沿用该聊天的上下文向 Agent 提问。结果默认只在 WebUI 显示，勾选「允许将回复发回原聊天」后才会回传。\n- 支持在 WebUI 切换外部 Agent 提供的会话模式和思考深度。\n- 只支持 stdio MCP 的本机 Agent 也能使用麦麦的工具。\n- 独立 Agent 和外接 Planner 都能通过 `session/load` 恢复已保存的 ACP 会话，避免把加载时回放的历史内容当作新回复。\n\n### 聊天与模型\n\n- 语音识别新增小米 MiMo-V2.5-ASR 预设，支持通过 Chat Completions 的 `input_audio` 转写语音。\n- 兼容 OpenAI 的语音识别服务可通过 `audio_transcription_path` 自定义转写接口路径。\n- 文本和图片向量化可通过 `embedding_protocol` 指定阿里云百炼或火山方舟的原生协议。\n- 模型用 `tool_search` 找到工具后，可以直接用文本格式发起调用。\n- Planner 新增「移除历史纯文本分析」开关。开启后，非被动回复时会略去以往的纯文本分析，保留工具调用和结果。\n\n### WebU"
         },
         "previews": [],
         "changes": {
-          "status": "identical",
-          "aheadBy": 0,
+          "status": "ahead",
+          "aheadBy": 2,
           "behindBy": 0,
-          "returnedFiles": 0,
-          "additions": 0,
-          "deletions": 0,
-          "relevantCount": 0,
-          "files": [],
-          "truncated": false
+          "returnedFiles": 300,
+          "additions": 14828,
+          "deletions": 30855,
+          "relevantCount": 300,
+          "files": [
+            {
+              "path": ".github/ISSUE_TEMPLATE/config.yml",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 10,
+              "deletions": 0,
+              "categories": [
+                "configuration"
+              ],
+              "patch": "@@ -1 +1,11 @@\n blank_issues_enabled: false\n+contact_links:\n+  - name: 💬 使用咨询与部署求助（Discussions）\n+    url: https://github.com/Mai-with-u/MaiBot/discussions\n+    about: 提问、部署排查、配置交流、玩法分享与插件讨论请前往 Discussions。\n+  - name: 📖 官方文档与部署教程\n+    url: https://docs.maibot.chat\n+    about: 查阅最新安装指南、配置说明、插件开发文档与常见问题解答。\n+  - name: 🔒 安全漏洞私密报告（Security Advisory）\n+    url: https://github.com/Mai-with-u/MaiBot/securit"
+            },
+            {
+              "path": ".pre-commit-config.yaml",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 18,
+              "deletions": 9,
+              "categories": [
+                "configuration"
+              ],
+              "patch": "@@ -1,10 +1,19 @@\n repos:\n-- repo: https://github.com/astral-sh/ruff-pre-commit\n-  # Ruff version.\n-  rev: v0.9.10\n-  hooks:\n-    # Run the linter.\n-    - id: ruff\n-      args: [ --fix ]\n-    # Run the formatter.\n-    - id: ruff-format\n+  - repo: https://github.com/pre-commit/pre-commit-hooks\n+    rev: v5.0.0\n+    hooks:\n+      - id: check-yaml\n+      - id: check-toml\n+      - id: check-merge-conf"
+            },
+            {
+              "path": "dashboard/src/components/chat-stream-settings-dialog.tsx",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 51,
+              "deletions": 23,
+              "categories": [
+                "configuration"
+              ],
+              "patch": "@@ -1,22 +1,19 @@\n import { TimeRangeTrack, TimeRangeTicks } from '@/components/ui/time-range-track'\n-import { DAY_MINUTES, formatTimelineMinute, formatTalkTimeRange, getTimelineSegments, parseTalkTimeRange } from '@/lib/time-range'\n+import {\n+  DAY_MINUTES,\n+  formatTimelineMinute,\n+  formatTalkTimeRange,\n+  getTimelineSegments,\n+  parseTalkTimeRange,\n+} from '@/lib/time-range'\n /**\n  * 麦麦聊天页的聊天流"
+            },
+            {
+              "path": "dashboard/src/components/plugin-pages-settings.tsx",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 0,
+              "deletions": 0,
+              "categories": [
+                "configuration",
+                "cooperation"
+              ],
+              "patch": ""
+            },
+            {
+              "path": "dashboard/src/config/surveys/__tests__/surveys.test.ts",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 0,
+              "deletions": 0,
+              "categories": [
+                "configuration"
+              ],
+              "patch": ""
+            },
+            {
+              "path": "dashboard/src/hooks/use-pinned-config-tabs.ts",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 0,
+              "deletions": 0,
+              "categories": [
+                "configuration"
+              ],
+              "patch": ""
+            },
+            {
+              "path": "dashboard/electron/main/protocol.ts",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 2,
+              "deletions": 6,
+              "categories": [
+                "protocol"
+              ],
+              "patch": "@@ -39,9 +39,7 @@ export function registerAppProtocol(): void {\n \n     if (shouldProxyToBackend(pathname)) {\n       const backend = getActiveBackend()\n-      const targetUrl = backend\n-        ? `${backend.url.replace(/\\/$/, '')}${pathname}${url.search}`\n-        : null\n+      const targetUrl = backend ? `${backend.url.replace(/\\/$/, '')}${pathname}${url.search}` : null\n \n       if (!targetUrl) {\n"
+            },
+            {
+              "path": "dashboard/src/components/ScopedUserSelect.tsx",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 3,
+              "deletions": 1,
+              "categories": [
+                "protocol"
+              ],
+              "patch": "@@ -76,7 +76,9 @@ export function ScopedUserSelect({ label, selected, onChange }: Props) {\n   for (const person of persons.data?.persons ?? []) {\n     userOptions.set(person.user_id, {\n       value: person.user_id,\n-      description: Array.from(new Set([person.display_name, person.nickname].filter(Boolean))).join(' · '),\n+      description: Array.from(new Set([person.display_name, person.nickname"
+            }
+          ],
+          "truncated": true
         },
         "documents": [
           {
             "path": "README.md",
-            "commit": "8bcdd666dc6e490b41cadf0dd31532882bdea623",
-            "url": "https://github.com/Mai-with-u/MaiBot/blob/8bcdd666dc6e490b41cadf0dd31532882bdea623/README.md",
+            "commit": "efa9bdfd15db291ffd4d1b861fa9b8bcd3f65b9c",
+            "url": "https://github.com/Mai-with-u/MaiBot/blob/efa9bdfd15db291ffd4d1b861fa9b8bcd3f65b9c/README.md",
             "excerpt": "<a id=\"-双语--bilingual\"></a>\n\n<div align=\"center\">\n\n  <!-- Language Switcher -->\n  <p>\n    <a href=\"#-双语--bilingual\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"depends-data/readme/key-lang-bilingual-night.svg\"><img src=\"depends-data/readme/key-lang-bilingual-day.svg\" alt=\"双语 / Bilingual\"></picture></a>\n    <a href=\"docs/README_CN.md\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"depends-data/readme/key-lang-zh-night.svg\"><img src=\"depends-data/readme/key-lang-zh-day.svg\" alt=\"中文\"></picture></a>\n    <a href=\"docs/README_EN.md\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"depends-data/readme/key-lang-en-night.svg\"><img src=\"depends-data/readme"
           }
         ],
-        "summary": "规则观察返回 0 个变更文件，关注 0 个；风险 unknown，尚未执行兼容性测试。",
+        "summary": "规则观察返回 300 个变更文件，关注 300 个；风险 high，尚未执行兼容性测试。",
         "impactScope": [
-          "相关组件的部署、协议和源码构建说明"
+          "tools/suite/configure.py、deploy/components.lock.json、用户设置迁移",
+          "panel/Social/QqBridge.cs、panel/Integration/CooperationHost.cs",
+          "panel/Integration/CooperationHost.cs、各组件协作插件"
         ],
-        "risk": "unknown",
+        "risk": "high",
         "potentialImpact": true,
         "uncertainty": [
-          "发布列表只观察最近返回的 30 条；不能排除更早记录。"
+          "发布列表只观察最近返回的 30 条；不能排除更早记录。",
+          "差异补丁清理时移除了控制或格式字符；摘要不能证明完整的代码或文档变化。",
+          "文档差异缺少完整的有界补丁；不能只按文件后缀排除接口、配置或构建变化。",
+          "GitHub compare 返回 300 个文件，达到文件截断上限；缺失部分可能包含关键变化。",
+          "关注文件超过八个，仅展示按风险优先排序的八个补丁摘要。"
         ],
         "reasons": [
+          "配置 schema、数据库或迁移发生变化；先验证数据备份、只增迁移及失败恢复。",
+          "OneBot/接口/协作代码变化；需验证鉴权、WebSocket 心跳重连、echo/回执及组件协作。",
+          "有较新的稳定发布，仍须通过 Q-PET 集成验证。",
           "证据存在缺口，不能判定完整兼容。"
         ],
         "validation": [
@@ -951,11 +812,15 @@
           },
           {
             "label": "默认分支不可变提交",
-            "url": "https://github.com/Mai-with-u/MaiBot/commit/8bcdd666dc6e490b41cadf0dd31532882bdea623"
+            "url": "https://github.com/Mai-with-u/MaiBot/commit/efa9bdfd15db291ffd4d1b861fa9b8bcd3f65b9c"
+          },
+          {
+            "label": "代码与文档差异",
+            "url": "https://github.com/Mai-with-u/MaiBot/compare/8bcdd666dc6e490b41cadf0dd31532882bdea623...efa9bdfd15db291ffd4d1b861fa9b8bcd3f65b9c"
           },
           {
             "label": "文档：README.md",
-            "url": "https://github.com/Mai-with-u/MaiBot/blob/8bcdd666dc6e490b41cadf0dd31532882bdea623/README.md"
+            "url": "https://github.com/Mai-with-u/MaiBot/blob/efa9bdfd15db291ffd4d1b861fa9b8bcd3f65b9c/README.md"
           }
         ]
       },
