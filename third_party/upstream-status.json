@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "lastAttempt": {
-    "at": "2026-12-21T10:29:34Z",
+    "at": "2026-12-28T11:22:55Z",
     "status": "blocked",
     "error": "Upstream package manager changed; update the source builder explicitly."
   },
   "lastSuccess": {
-    "checkedAt": "2026-12-21T10:29:32Z",
+    "checkedAt": "2026-12-28T11:22:53Z",
     "baseCommit": "0bc6865a68e7c74d742bab47bf47f6e201316767",
     "components": [
       {
@@ -15,12 +15,12 @@
         "directory": "vendor/llbot-core",
         "currentVersion": "9.0.8",
         "currentCommit": "42edd25a4cd06efcc2f51af020be81f038ea4ece",
-        "candidateVersion": "9.1.0",
-        "candidateCommit": "a561c593f578e4c21f234f735d9d71ac9736c174",
-        "tag": "v9.1.0",
-        "releaseUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.1.0",
+        "candidateVersion": "9.2.2",
+        "candidateCommit": "9fa87645623df3887793cffb6798627b53724caf",
+        "tag": "v9.2.2",
+        "releaseUrl": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.2.2",
         "status": "available",
-        "releaseId": 490886943
+        "releaseId": 499363526
       },
       {
         "id": "ntqq",
@@ -28,12 +28,12 @@
         "directory": "vendor/llbot-ntqq",
         "currentVersion": "1.0.6",
         "currentCommit": "ac7b1d6f12028f99a850c202c60adeded76d9a5d",
-        "candidateVersion": "1.3.0",
-        "candidateCommit": "fb8a3bc397a72cb3cb277073c8af09f09504bd96",
-        "tag": "v1.3.0",
-        "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/tag/v1.3.0",
+        "candidateVersion": "1.3.2",
+        "candidateCommit": "2d590bb4dd1e712d68026164ccf522115870e1c4",
+        "tag": "v1.3.2",
+        "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-ntqq-protocol/releases/tag/v1.3.2",
         "status": "available",
-        "releaseId": 490880548
+        "releaseId": 499405669
       },
       {
         "id": "onebot11",
@@ -41,10 +41,10 @@
         "directory": "vendor/llbot-onebot11",
         "currentVersion": "1.0.4",
         "currentCommit": "e2b5d593071ab93a6e0a9494306f63b1ace5202d",
-        "candidateVersion": "1.3.1",
-        "candidateCommit": "c6d57e37389f27bda6cf9c2db2764a9273432d32",
-        "tag": "v1.3.1",
-        "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/tree/v1.3.1",
+        "candidateVersion": "1.3.2",
+        "candidateCommit": "5f00fe1e398c0ecf5c55287865969ef9e1fbc09b",
+        "tag": "v1.3.2",
+        "releaseUrl": "https://github.com/LuckyLilliaDev/lucky-lillia-plugin-onebot11/tree/v1.3.2",
         "status": "available"
       },
       {
@@ -79,12 +79,12 @@
         "directory": "vendor/maibot-onebot",
         "currentVersion": "1.3.3",
         "currentCommit": "bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
-        "candidateVersion": "1.3.3",
-        "candidateCommit": "bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
-        "tag": "v1.3.3",
-        "releaseUrl": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/releases/tag/v1.3.3",
-        "status": "current",
-        "releaseId": 453814915
+        "candidateVersion": "1.3.5",
+        "candidateCommit": "5771ef1a0351288e8e3155bb1e4790a5e6261e42",
+        "tag": "v1.3.5",
+        "releaseUrl": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/releases/tag/v1.3.5",
+        "status": "available",
+        "releaseId": 494220681
       }
     ]
   },
@@ -96,7 +96,8 @@
       "ntqq",
       "onebot11",
       "astrbot",
-      "maibot"
+      "maibot",
+      "maiOneBot"
     ]
   },
   "weeklyNotification": {
@@ -114,8 +115,8 @@
   "weekly": {
     "schemaVersion": 1,
     "rulesVersion": 2,
-    "week": "2026-W52",
-    "generatedAt": "2026-12-21T10:29:34.788018+00:00",
+    "week": "2026-W53",
+    "generatedAt": "2026-12-28T11:22:56.217703+00:00",
     "baseCommit": "0bc6865a68e7c74d742bab47bf47f6e201316767",
     "modelAssisted": false,
     "potentialImpact": true,
@@ -134,24 +135,24 @@
           "origin": "integration-lock"
         },
         "defaultBranch": "main",
-        "headCommit": "a561c593f578e4c21f234f735d9d71ac9736c174",
+        "headCommit": "7dea7d84fc11d96d78a2fada5020d0b85a180f31",
         "stable": {
-          "version": "9.1.0",
-          "tag": "v9.1.0",
-          "commit": "a561c593f578e4c21f234f735d9d71ac9736c174",
+          "version": "9.2.2",
+          "tag": "v9.2.2",
+          "commit": "9fa87645623df3887793cffb6798627b53724caf",
           "kind": "stable-release",
-          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.1.0",
-          "summary": "* 升级核心运行时依赖至最新 Cordis 4（含 `@cordisjs/http`、`@cordisjs/timer`、`@cordisjs/database`、Hono 5、Undici 8 等），优化 Node.js 24 代理与网络兼容性\n* 新增内置 AI 工具注册中心（`builtin:tools`，提供 `ctx.tools` / `ctx.tool()`），插件市场同步接入 AI 工具能力，不再强依赖 Harness\n* 新增宿主日志查询服务（`ctx.logs`，不依赖 WebUI），支持按插件、级别、时间与条数筛选最近日志\n* 插件生效范围支持多条规则的与/或（AND/OR）嵌套组合配置，WebUI 新增组合规则编辑器\n* 指令服务向插件公开 `ctx.commands.isOwner()` 权限判断接口\n* QQ 官方机器人引用消息补全原发送者信息（支持机器人自身及多层引用识别）\n* 内置代理插件新增 `socks5h` 协议与 `FormData` 请求兼容支持\n* 优化插件 SDK 版本不兼容提示及 WebUI 文案细节，插件 SDK 升级至 1.3.0"
+          "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.2.2",
+          "summary": "* 插件市场在安装、更新或卸载遇到 409 版本冲突时自动刷新市场目录，避免旧缓存导致重复报错\n* 本地插件包支持一次多选批量上传安装，逐条展示处理结果，部分失败时保留弹窗方便排查\n* Android 端修复本地插件上传在部分文件管理器下因临时权限失效或丢失扩展名导致失败的问题，自动暂存 `content://` 文件并按文件头补全 `.zip` / `.tgz` 后缀；切换深浅主题或屏幕密度时不再重建页面"
         },
         "previews": [],
         "changes": {
           "status": "ahead",
-          "aheadBy": 49,
+          "aheadBy": 62,
           "behindBy": 0,
-          "returnedFiles": 255,
-          "additions": 8177,
-          "deletions": 3043,
-          "relevantCount": 255,
+          "returnedFiles": 280,
+          "additions": 9468,
+          "deletions": 2843,
+          "relevantCount": 280,
           "files": [
             {
               "path": "docs/config-and-data.md",
@@ -252,12 +253,12 @@
         "documents": [
           {
             "path": "README.md",
-            "commit": "a561c593f578e4c21f234f735d9d71ac9736c174",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/a561c593f578e4c21f234f735d9d71ac9736c174/README.md",
-            "excerpt": "# 幸运莉莉娅\n\n![Node.js Version](https://img.shields.io/badge/node-%3E=24.x-brightgreen)\n\n<div align=\"center\">\n  <img src=\"./logo.jpg\" width=\"200\" alt=\"Logo\" />\n  <p><strong>幸运莉莉娅（Lucky Lillia Bot）</strong></p>\n</div>\n\n## 一种跨平台的聊天机器人框架\n\n* 多种聊天通信协议适配，支持官方 QQ 机器人，Telegram Bot 等\n* 插件热插拔，插件市场一键安装插件\n* 可视化界面，WebUI 或桌面程序、手机程序便捷操作\n* 也可 CLI 无界面运行、支持 Docker\n* 支持 Windows、macOS、Linux、Android\n\n## 界面预览\n\n![Dashboard](./docs/assets/Dashboard.webp)\n\n![Plugin Market](./docs/assets/Market.webp)\n\n![WebQQ Official](./docs/assets/WebQQ-Official.webp)\n\n## References\n\nDocument: <https://luckylillia.com>\n\nTG Group: <https://t.me/luckylillia>\n\nQQ Group: [545402644](https://qm.qq.com/q/3k5fzILp7y)\n"
+            "commit": "7dea7d84fc11d96d78a2fada5020d0b85a180f31",
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/7dea7d84fc11d96d78a2fada5020d0b85a180f31/README.md",
+            "excerpt": "# 幸运莉莉娅\n\n![Node.js Version](https://img.shields.io/badge/node-%3E=24.x-brightgreen)\n\n<div align=\"center\">\n  <img src=\"./logo.jpg\" width=\"200\" alt=\"Logo\" />\n  <p><strong>幸运莉莉娅（Lucky Lillia Bot）</strong></p>\n</div>\n\n## 一种跨平台的聊天机器人框架\n\n* 多种聊天通信协议适配，支持官方 QQ 机器人，Telegram Bot 等\n* 插件热插拔，插件市场一键安装插件\n* 可视化界面，WebUI 或桌面程序、手机程序便捷操作\n* 也可 CLI 无界面运行、支持 Docker\n* 支持 Windows、macOS、Linux、Android\n\n## 界面预览\n\n![Dashboard](./docs/assets/Dashboard.webp)\n\n![Plugin Market](./docs/assets/Market.webp)\n\n![WebQQ Official](./docs/assets/WebQQ-Official.webp)\n\n## References\n\nDocument: <https://luckylillia.com>\n\nTG Group: <https://t.me/luckylillia>\n\nQQ Group: [545402644](https://qm.qq.com/q/3k5fzILp7y)\n\n## Notice\n\n**本项目拒绝对接任何盈利"
           }
         ],
-        "summary": "规则观察返回 255 个变更文件，关注 255 个；风险 high，尚未执行兼容性测试。",
+        "summary": "规则观察返回 280 个变更文件，关注 280 个；风险 high，尚未执行兼容性测试。",
         "impactScope": [
           "tools/suite/configure.py、deploy/components.lock.json、用户设置迁移",
           "panel/Integration/CooperationHost.cs、各组件协作插件",
@@ -289,15 +290,15 @@
           },
           {
             "label": "默认分支不可变提交",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/commit/a561c593f578e4c21f234f735d9d71ac9736c174"
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/commit/7dea7d84fc11d96d78a2fada5020d0b85a180f31"
           },
           {
             "label": "代码与文档差异",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/compare/42edd25a4cd06efcc2f51af020be81f038ea4ece...a561c593f578e4c21f234f735d9d71ac9736c174"
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/compare/42edd25a4cd06efcc2f51af020be81f038ea4ece...7dea7d84fc11d96d78a2fada5020d0b85a180f31"
           },
           {
             "label": "文档：README.md",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/a561c593f578e4c21f234f735d9d71ac9736c174/README.md"
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaBot/blob/7dea7d84fc11d96d78a2fada5020d0b85a180f31/README.md"
           }
         ]
       },
@@ -421,7 +422,7 @@
           "origin": "integration-lock"
         },
         "defaultBranch": "master",
-        "headCommit": "ad5a9ed4ab22cb333cfe564555d45ad21eb09be4",
+        "headCommit": "7055d37433c68e5a03fc57ee16b921b16e3abc56",
         "stable": {
           "version": "4.30.5",
           "tag": "v4.30.5",
@@ -458,11 +459,11 @@
         ],
         "changes": {
           "status": "ahead",
-          "aheadBy": 415,
+          "aheadBy": 463,
           "behindBy": 0,
           "returnedFiles": 300,
-          "additions": 15597,
-          "deletions": 3390,
+          "additions": 15734,
+          "deletions": 3586,
           "relevantCount": 300,
           "files": [
             {
@@ -565,26 +566,26 @@
         "documents": [
           {
             "path": "docs/zh/dev/openapi.md",
-            "commit": "ad5a9ed4ab22cb333cfe564555d45ad21eb09be4",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/ad5a9ed4ab22cb333cfe564555d45ad21eb09be4/docs/zh/dev/openapi.md",
+            "commit": "7055d37433c68e5a03fc57ee16b921b16e3abc56",
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/7055d37433c68e5a03fc57ee16b921b16e3abc56/docs/zh/dev/openapi.md",
             "excerpt": "---\noutline: deep\n---\n\n# AstrBot HTTP API\n\n从 v4.18.0 开始，AstrBot 提供基于 API Key 的 HTTP API，开发者可以通过标准 HTTP 请求访问核心能力。\n\n## 快速开始\n\n1. 在 WebUI 的 `设置 → OpenAPI` 中点击 `创建 API Key`。\n2. 在请求头中携带 API Key：\n\n```http\nAuthorization: Bearer abk_xxx\n```\n\n也支持：\n\n```http\nX-API-Key: abk_xxx\n```\n\n3. 对于对话接口，`username` 为必填参数：\n\n- `POST /api/v1/chat`：请求体必须包含 `username`\n- `GET /api/v1/chat/sessions`：查询参数必须包含 `username`\n\n本地 OpenAPI 描述文件地址为 `http://localhost:6185/api/v1/openapi.json`，交互式文档地址为 `http://localhost:6185/api/v1/docs`。\n\n## Scope 权限说明\n\n创建 API Key 时可配置 `scopes`。每个 scope 的作用、继承关系及完整接口清单见 [API Scope 与接口对照](./openapi-scopes.md)。\n\n如果 API Key 未包含目标接口所需 scope，请求会返回 `403 Insufficient API key scope`。\n\n- `config` 在 WebUI 中默认不"
           },
           {
             "path": "docs/zh/dev/openapi-scopes.md",
-            "commit": "ad5a9ed4ab22cb333cfe564555d45ad21eb09be4",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/ad5a9ed4ab22cb333cfe564555d45ad21eb09be4/docs/zh/dev/openapi-scopes.md",
+            "commit": "7055d37433c68e5a03fc57ee16b921b16e3abc56",
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/7055d37433c68e5a03fc57ee16b921b16e3abc56/docs/zh/dev/openapi-scopes.md",
             "excerpt": "---\noutline: deep\n---\n\n<!-- Generated by docs/scripts/update_openapi_json.py. Do not edit directly. -->\n\n# API Scope 与接口对照\n\n本页由 `openspec/openapi-v1.yaml` 自动生成。每个接口的基础权限来自 `x-astrbot-scope`；敏感操作还会列出需要显式授予的子权限。\n\n## `bot`\n\n管理机器人及平台配置。\n\n| 方法 | 接口 | 条件性敏感子权限 |\n| --- | --- | --- |\n| `GET` | `/api/v1/bot-types` | — |\n| `GET` | `/api/v1/bots` | — |\n| `POST` | `/api/v1/bots` | — |\n| `GET` | `/api/v1/bots/by-id` | — |\n| `PUT` | `/api/v1/bots/by-id` | — |\n| `DELETE` | `/api/v1/bots/by-id` | — |\n| `PATCH` | `/api/v1/bots/enabled` | — |\n| `GET` | `/api/v1/bots/stats` | — |\n| `POST` | `/api/v1/bots/test` | — |\n| `GET` | `/api/v1/bots/{bot_id}` | — |\n| `PUT` | `/api/v1/bots/{bot_id}` | — |\n| `DELETE` | `/"
           },
           {
             "path": "docs/zh/platform/aiocqhttp.md",
-            "commit": "ad5a9ed4ab22cb333cfe564555d45ad21eb09be4",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/ad5a9ed4ab22cb333cfe564555d45ad21eb09be4/docs/zh/platform/aiocqhttp.md",
+            "commit": "7055d37433c68e5a03fc57ee16b921b16e3abc56",
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/7055d37433c68e5a03fc57ee16b921b16e3abc56/docs/zh/platform/aiocqhttp.md",
             "excerpt": "# 接入 OneBot v11 协议实现\n\n> [!TIP]\n> 如果您打算将 AstrBot 接入 QQ，推荐使用 [QQ 官方机器人（WebSockets）](./qqofficial/websockets.md)，由 QQ 官方推出，更稳定，支持一键扫码登录。\n\nOneBot 是一个**聊天机器人应用接口标准**，旨在统一不同聊天平台上的机器人应用开发接口。\n\nAstrBot 支持接入所有适配了 OneBotv11 反向 Websockets（AstrBot 做服务器端）的机器人协议端。\n\n下文给出一些常见的 OneBot v11 协议实现端项目。\n\n- [OneDisc](https://github.com/ITCraftDevelopmentTeam/OneDisc) (连接到 Discord)\n- [Tele-KiraLink](https://github.com/Echomirix/Tele-KiraLink) (连接到 Telegram)\n\n请参阅对应的协议实现端项目的部署文档。\n\n## 1. 配置 OneBot v11\n\n1. 进入 AstrBot 的 WebUI\n2. 点击左边栏 `机器人`\n3. 点击机器人列表上方的 `创建机器人`\n4. 选择 `OneBot v11`\n\n在出现的表单中，填写：\n\n- ID(id)：随意填写，仅用于区分不同的消息平台实例。\n- 启用(enable): 勾选。\n- 反向 WebSocket 主机地址：请填写你的机器的 IP 地址，一般情况下请直接填写 `0.0.0.0`\n- 反向 WebSocket 端口：填写一个端口，"
           },
           {
             "path": "docs/zh/deploy/astrbot/package.md",
-            "commit": "ad5a9ed4ab22cb333cfe564555d45ad21eb09be4",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/ad5a9ed4ab22cb333cfe564555d45ad21eb09be4/docs/zh/deploy/astrbot/package.md",
+            "commit": "7055d37433c68e5a03fc57ee16b921b16e3abc56",
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/7055d37433c68e5a03fc57ee16b921b16e3abc56/docs/zh/deploy/astrbot/package.md",
             "excerpt": "# 脚本部署\n\nAstrBot 提供 Linux、macOS、WSL 和 Windows 安装脚本。脚本会安装 `uv`、AstrBot 及 Python 3.12。\n\n## Linux / macOS / WSL\n\n交互式安装：\n\n```bash\ncurl -fsSL https://docs.astrbot.app/install.sh | bash\n```\n\n无人值守安装：\n\n```bash\ncurl -fsSL https://docs.astrbot.app/install.sh -o install.sh\nbash install.sh --language zh-CN --download-source china --non-interactive\n```\n\n`--download-source` 可选 `china`、`official` 或 `custom`。省略语言参数时默认使用 English；未指定下载源时，中文使用中国大陆加速下载镜像源，英文和日文使用官方源。\n\n## Windows\n\n在 PowerShell 5.1 或 PowerShell 7+ 中运行：\n\n交互式安装：\n\n```powershell\nirm https://docs.astrbot.app/install.ps1 | iex\n```\n\n无人值守安装：\n\n```powershell\nInvoke-WebRequest https://docs.astrbot.app/install.ps1 -OutFile install.ps1 -UseBasicParsing\n.\\insta"
           }
         ],
@@ -621,27 +622,27 @@
           },
           {
             "label": "默认分支不可变提交",
-            "url": "https://github.com/AstrBotDevs/AstrBot/commit/ad5a9ed4ab22cb333cfe564555d45ad21eb09be4"
+            "url": "https://github.com/AstrBotDevs/AstrBot/commit/7055d37433c68e5a03fc57ee16b921b16e3abc56"
           },
           {
             "label": "代码与文档差异",
-            "url": "https://github.com/AstrBotDevs/AstrBot/compare/61335414433db721b3f7ecc93f90deafe0a59d78...ad5a9ed4ab22cb333cfe564555d45ad21eb09be4"
+            "url": "https://github.com/AstrBotDevs/AstrBot/compare/61335414433db721b3f7ecc93f90deafe0a59d78...7055d37433c68e5a03fc57ee16b921b16e3abc56"
           },
           {
             "label": "文档：docs/zh/dev/openapi.md",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/ad5a9ed4ab22cb333cfe564555d45ad21eb09be4/docs/zh/dev/openapi.md"
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/7055d37433c68e5a03fc57ee16b921b16e3abc56/docs/zh/dev/openapi.md"
           },
           {
             "label": "文档：docs/zh/dev/openapi-scopes.md",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/ad5a9ed4ab22cb333cfe564555d45ad21eb09be4/docs/zh/dev/openapi-scopes.md"
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/7055d37433c68e5a03fc57ee16b921b16e3abc56/docs/zh/dev/openapi-scopes.md"
           },
           {
             "label": "文档：docs/zh/platform/aiocqhttp.md",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/ad5a9ed4ab22cb333cfe564555d45ad21eb09be4/docs/zh/platform/aiocqhttp.md"
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/7055d37433c68e5a03fc57ee16b921b16e3abc56/docs/zh/platform/aiocqhttp.md"
           },
           {
             "label": "文档：docs/zh/deploy/astrbot/package.md",
-            "url": "https://github.com/AstrBotDevs/AstrBot/blob/ad5a9ed4ab22cb333cfe564555d45ad21eb09be4/docs/zh/deploy/astrbot/package.md"
+            "url": "https://github.com/AstrBotDevs/AstrBot/blob/7055d37433c68e5a03fc57ee16b921b16e3abc56/docs/zh/deploy/astrbot/package.md"
           }
         ]
       },
@@ -657,7 +658,7 @@
           "origin": "integration-lock"
         },
         "defaultBranch": "main",
-        "headCommit": "63208b6c22e29d8a2918e9624ab1ee3222bbcee7",
+        "headCommit": "0ca3d70cbae05f45e0b59b87376127e18c23f5ce",
         "stable": {
           "version": "1.5.0",
           "tag": "v1.5.0",
@@ -669,11 +670,11 @@
         "previews": [],
         "changes": {
           "status": "ahead",
-          "aheadBy": 3,
+          "aheadBy": 4,
           "behindBy": 0,
           "returnedFiles": 300,
-          "additions": 15649,
-          "deletions": 30858,
+          "additions": 15644,
+          "deletions": 30863,
           "relevantCount": 300,
           "files": [
             {
@@ -772,8 +773,8 @@
         "documents": [
           {
             "path": "README.md",
-            "commit": "63208b6c22e29d8a2918e9624ab1ee3222bbcee7",
-            "url": "https://github.com/Mai-with-u/MaiBot/blob/63208b6c22e29d8a2918e9624ab1ee3222bbcee7/README.md",
+            "commit": "0ca3d70cbae05f45e0b59b87376127e18c23f5ce",
+            "url": "https://github.com/Mai-with-u/MaiBot/blob/0ca3d70cbae05f45e0b59b87376127e18c23f5ce/README.md",
             "excerpt": "<a id=\"-双语--bilingual\"></a>\n\n<div align=\"center\">\n\n  <!-- Language Switcher -->\n  <p>\n    <a href=\"#-双语--bilingual\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"depends-data/readme/key-lang-bilingual-night.svg\"><img src=\"depends-data/readme/key-lang-bilingual-day.svg\" alt=\"双语 / Bilingual\"></picture></a>\n    <a href=\"docs/README_CN.md\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"depends-data/readme/key-lang-zh-night.svg\"><img src=\"depends-data/readme/key-lang-zh-day.svg\" alt=\"中文\"></picture></a>\n    <a href=\"docs/README_EN.md\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"depends-data/readme/key-lang-en-night.svg\"><img src=\"depends-data/readme"
           }
         ],
@@ -812,15 +813,15 @@
           },
           {
             "label": "默认分支不可变提交",
-            "url": "https://github.com/Mai-with-u/MaiBot/commit/63208b6c22e29d8a2918e9624ab1ee3222bbcee7"
+            "url": "https://github.com/Mai-with-u/MaiBot/commit/0ca3d70cbae05f45e0b59b87376127e18c23f5ce"
           },
           {
             "label": "代码与文档差异",
-            "url": "https://github.com/Mai-with-u/MaiBot/compare/8bcdd666dc6e490b41cadf0dd31532882bdea623...63208b6c22e29d8a2918e9624ab1ee3222bbcee7"
+            "url": "https://github.com/Mai-with-u/MaiBot/compare/8bcdd666dc6e490b41cadf0dd31532882bdea623...0ca3d70cbae05f45e0b59b87376127e18c23f5ce"
           },
           {
             "label": "文档：README.md",
-            "url": "https://github.com/Mai-with-u/MaiBot/blob/63208b6c22e29d8a2918e9624ab1ee3222bbcee7/README.md"
+            "url": "https://github.com/Mai-with-u/MaiBot/blob/0ca3d70cbae05f45e0b59b87376127e18c23f5ce/README.md"
           }
         ]
       },
@@ -836,44 +837,144 @@
           "origin": "integration-lock"
         },
         "defaultBranch": "main",
-        "headCommit": "bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
+        "headCommit": "5771ef1a0351288e8e3155bb1e4790a5e6261e42",
         "stable": {
-          "version": "1.3.3",
-          "tag": "v1.3.3",
-          "commit": "bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
+          "version": "1.3.5",
+          "tag": "v1.3.5",
+          "commit": "5771ef1a0351288e8e3155bb1e4790a5e6261e42",
           "kind": "stable-release",
-          "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/releases/tag/v1.3.3",
-          "summary": "- 修复跨会话合并转发后，目标群聊或私聊缺少转发记录的问题。发送成功后会保存完整转发内容，并同步到目标会话正在运行的麦麦上下文。"
+          "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/releases/tag/v1.3.5",
+          "summary": "### 主要功能\n\n- OneBot 自动模式登录后通过 `get_supported_actions` 获取客户端公布的动作，注册为 `adapter.onebot.raw.<动作名>`，断线时下线，重连后重新发现并注册。\n- 插件 API 的 `action.call` 和 `call_data` 支持调用客户端公布的扩展动作。客户端不支持动作发现时，沿用原有调用规则。\n\n### 修复\n\n- SnowLuma 群消息发送返回 `result=241` 时，最多用 12 秒核对群历史和消息回执。仅在能唯一确认送达时报告成功，重复发送、匹配不唯一或核验失败时保留错误，不自动重发。"
         },
         "previews": [],
         "changes": {
-          "status": "identical",
-          "aheadBy": 0,
+          "status": "ahead",
+          "aheadBy": 2,
           "behindBy": 0,
-          "returnedFiles": 0,
-          "additions": 0,
-          "deletions": 0,
-          "relevantCount": 0,
-          "files": [],
-          "truncated": false
+          "returnedFiles": 9,
+          "additions": 525,
+          "deletions": 16,
+          "relevantCount": 9,
+          "files": [
+            {
+              "path": "services/group_receipts.py",
+              "previousPath": "",
+              "status": "added",
+              "additions": 114,
+              "deletions": 0,
+              "categories": [
+                "protocol"
+              ],
+              "patch": "@@ -0,0 +1,114 @@\n+\"\"\"按 SnowLuma 群历史核实 result=241 的延迟回执。\"\"\"\n+\n+from dataclasses import dataclass\n+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple\n+import asyncio\n+import time\n+\n+if TYPE_CHECKING:\n+    from ..transport import QQTransportClient\n+\n+\n+Segments = Tuple[Tuple[str, str], ...]\n+\n+\n+def _segments(message: Any) -> Segments:\n+    \"\"\"仅比对可无损识别的消息段，保留空白、顺序、引用和提及对象。\"\""
+            },
+            {
+              "path": "tests/test_group_receipts.py",
+              "previousPath": "",
+              "status": "added",
+              "additions": 110,
+              "deletions": 0,
+              "categories": [
+                "protocol"
+              ],
+              "patch": "@@ -0,0 +1,110 @@\n+from importlib import import_module\n+from types import SimpleNamespace\n+from unittest.mock import AsyncMock, Mock\n+\n+\n+import pytest\n+\n+base = \"plugins.MaiBot-SnowLuma-Adapter-main\"\n+profiles = import_module(f\"{base}.profile\")\n+receipts = import_module(f\"{base}.services.group_receipts\")\n+QQActionService = import_module(f\"{base}.services.action_service\").QQActionService\n+\n+MESSAG"
+            },
+            {
+              "path": "tests/test_onebot_v11.py",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 114,
+              "deletions": 0,
+              "categories": [
+                "protocol"
+              ],
+              "patch": "@@ -1,5 +1,6 @@\n from aiohttp import WSMsgType, web\n from importlib import import_module\n+from maibot_sdk.capabilities.api import APICapability\n from pathlib import Path\n from types import SimpleNamespace\n from unittest.mock import AsyncMock, Mock\n@@ -290,3 +291,116 @@ async def route_message(**kwargs):\n     assert bundle.runtime_state.account_id is None\n     assert gateway.update_state.call_args."
+            },
+            {
+              "path": "apis/support.py",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 5,
+              "deletions": 2,
+              "categories": [
+                "cooperation"
+              ],
+              "patch": "@@ -261,7 +261,9 @@ async def api_call_action(\n         Returns:\n             Dict[str, Any]: 对端返回的原始响应字典。\n         \"\"\"\n-        return await self._call_napcat_action(action_name, params)\n+        normalized_action_name = self._normalize_non_empty_string(action_name, \"action_name\")\n+        normalized_params = self._normalize_params(params)\n+        return await self._require_action_service().call"
+            },
+            {
+              "path": "plugin.py",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 49,
+              "deletions": 5,
+              "categories": [
+                "cooperation"
+              ],
+              "patch": "@@ -11,6 +11,7 @@\n \n from __future__ import annotations\n \n+from functools import partial\n from typing import Any, ClassVar, Dict, List, Mapping, Optional, Tuple, cast\n \n import asyncio\n@@ -39,6 +40,7 @@\n from .qq_face_map import QQ_FACE_DESCRIPTIONS\n from .runtime import QQEventRouter, QQRuntimeBuilder, QQRuntimeBundle\n from .services import QQActionService, QQQueryService\n+from .types import QQAc"
+            },
+            {
+              "path": "CHANGELOG.md",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 15,
+              "deletions": 0,
+              "categories": [
+                "documentation"
+              ],
+              "patch": "@@ -1,5 +1,20 @@\n # Changelog\n \n+## [1.3.5] — 2026-12-23\n+\n+### 主要功能\n+\n+- OneBot 自动模式登录后通过 `get_supported_actions` 获取客户端公布的动作，注册为 `adapter.onebot.raw.<动作名>`，断线时下线，重连后重新发现并注册。\n+- 插件 API 的 `action.call` 和 `call_data` 支持调用客户端公布的扩展动作。客户端不支持动作发现时，沿用原有调用规则。\n+\n+### 修复\n+\n+- SnowLuma 群消息发送返回 `result=241` 时，最多用 12 秒核对群历史和消息回执。仅在能唯一确认送达时报告成功，重复发送、匹配不唯一或核验失败时保留错误，不自动重发。\n+\n+## [1.3.4] — 2026-12-23\n+\n+- 支持 MaiB"
+            },
+            {
+              "path": "README.md",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 15,
+              "deletions": 1,
+              "categories": [
+                "documentation"
+              ],
+              "patch": "@@ -1,6 +1,6 @@\n # MaiBot OneBot 适配器（SnowLuma / NapCat）\n \n-需要 MaiBot >= 1.4.4，并包含插件配置「先迁移、后重建」的主程序修复。未包含该修复的 1.4.4 仍会在升级旧配置时丢字段，不能仅凭版本号判断。\n+支持 MaiBot 1.4.4 至 1.5.99，宿主需包含插件配置「先迁移、后重建」的主程序修复。未包含该修复的 1.4.4 仍会在升级旧配置时丢字段，不能仅凭版本号判断。\n \n 连接 SnowLuma / NapCat 及其他 OneBot v11 实现的 MaiBot 适配器插件。\n \n@@ -44,6 +44,10 @@\n \n ## 群消息发送确认\n \n+SnowLuma 群聊发送返回 `result=241` 时，适配器最多用 12 秒查询群历史，无需开启自身消息上报。\n+仅对文本、回复、@ 和 QQ 表"
+            },
+            {
+              "path": "_manifest.json",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 2,
+              "deletions": 2,
+              "categories": [
+                "source"
+              ],
+              "patch": "@@ -1,6 +1,6 @@\n {\n   \"manifest_version\": 2,\n-  \"version\": \"1.3.3\",\n+  \"version\": \"1.3.5\",\n   \"name\": \"OneBot 适配器\",\n   \"description\": \"QQ OneBot v11 适配器，支持通用标准模式和特殊适配\",\n   \"author\": {\n@@ -23,7 +23,7 @@\n   },\n   \"host_application\": {\n     \"min_version\": \"1.4.4\",\n-    \"max_version\": \"1.4.99\"\n+    \"max_version\": \"1.5.99\"\n   },\n   \"sdk\": {\n     \"min_version\": \"2.19.0\","
+            }
+          ],
+          "truncated": true
         },
         "documents": [
           {
             "path": "README.md",
-            "commit": "bc3e98d1bae330d8e6ef633ad4bf14b3d727b883",
-            "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/blob/bc3e98d1bae330d8e6ef633ad4bf14b3d727b883/README.md",
-            "excerpt": "# MaiBot OneBot 适配器（SnowLuma / NapCat）\n\n需要 MaiBot >= 1.4.4，并包含插件配置「先迁移、后重建」的主程序修复。未包含该修复的 1.4.4 仍会在升级旧配置时丢字段，不能仅凭版本号判断。\n\n连接 SnowLuma / NapCat 及其他 OneBot v11 实现的 MaiBot 适配器插件。\n\n1.0 版起，本插件同时支持两类客户端：连接建立后自动判断连接方为 NapCat 还是 Snowluma\n\n## OneBot v11 标准模式\n\n1.3 版在原插件内增加通用模式，插件 ID `maibot-team.snowluma-adapter`、网关名、原 API、账号归属及配置位置保持不变。QQ 官方适配器的身份同步和仅身份查询租约继续调用原接口。\n\n- `client.client_type = \"auto\"`（默认）：识别 SnowLuma / NapCat 时沿用对应专用逻辑，其他实现使用标准模式。\n- `snowluma` / `napcat`：沿用原有文件、合并转发、语音和通知处理，不受标准模式的动作限制。\n- `onebot_v11`：明确使用标准模式，字符串消息按 CQ 码解析；只允许标准动作及消息段，Host 的账号、群和消息 ID 转换为整数动作参数。文件上传、发送合并转发、厂商戳一戳、表情表态及 QZone 等扩展调用明确报错；扩展工具不向模型开放。\n\n原 `adapter.snowluma.*` 和 `adapter.napcat.*` API 保留，并新增等价的 `adapter.onebot.*"
+            "commit": "5771ef1a0351288e8e3155bb1e4790a5e6261e42",
+            "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/blob/5771ef1a0351288e8e3155bb1e4790a5e6261e42/README.md",
+            "excerpt": "# MaiBot OneBot 适配器（SnowLuma / NapCat）\n\n支持 MaiBot 1.4.4 至 1.5.99，宿主需包含插件配置「先迁移、后重建」的主程序修复。未包含该修复的 1.4.4 仍会在升级旧配置时丢字段，不能仅凭版本号判断。\n\n连接 SnowLuma / NapCat 及其他 OneBot v11 实现的 MaiBot 适配器插件。\n\n1.0 版起，本插件同时支持两类客户端：连接建立后自动判断连接方为 NapCat 还是 Snowluma\n\n## OneBot v11 标准模式\n\n1.3 版在原插件内增加通用模式，插件 ID `maibot-team.snowluma-adapter`、网关名、原 API、账号归属及配置位置保持不变。QQ 官方适配器的身份同步和仅身份查询租约继续调用原接口。\n\n- `client.client_type = \"auto\"`（默认）：识别 SnowLuma / NapCat 时沿用对应专用逻辑，其他实现使用标准模式。\n- `snowluma` / `napcat`：沿用原有文件、合并转发、语音和通知处理，不受标准模式的动作限制。\n- `onebot_v11`：明确使用标准模式，字符串消息按 CQ 码解析；只允许标准动作及消息段，Host 的账号、群和消息 ID 转换为整数动作参数。文件上传、发送合并转发、厂商戳一戳、表情表态及 QZone 等扩展调用明确报错；扩展工具不向模型开放。\n\n原 `adapter.snowluma.*` 和 `adapter.napcat.*` API 保留，并新增等价的 `adapter."
           }
         ],
-        "summary": "本周无影响",
+        "summary": "规则观察返回 9 个变更文件，关注 9 个；风险 high，尚未执行兼容性测试。",
         "impactScope": [
-          "相关组件的部署、协议和源码构建说明"
+          "tools/suite/configure.py、deploy/components.lock.json、用户设置迁移",
+          "panel/Social/QqBridge.cs、panel/Integration/CooperationHost.cs",
+          "panel/Integration/CooperationHost.cs、各组件协作插件",
+          "UPSTREAM-UPDATES.md、组件部署与接口验证说明",
+          "对应 vendor 源码、integrations/ 调用方及本地源码构建"
         ],
-        "risk": "low",
-        "potentialImpact": false,
-        "uncertainty": [],
+        "risk": "high",
+        "potentialImpact": true,
+        "uncertainty": [
+          "文档差异缺少完整的有界补丁；不能只按文件后缀排除接口、配置或构建变化。",
+          "关注文件超过八个，仅展示按风险优先排序的八个补丁摘要。"
+        ],
         "reasons": [
-          "固定官方来源与关注路径在本次证据范围内未发现影响。"
+          "配置 schema、数据库或迁移发生变化；先验证数据备份、只增迁移及失败恢复。",
+          "OneBot/接口/协作代码变化；需验证鉴权、WebSocket 心跳重连、echo/回执及组件协作。",
+          "其他源码变化尚未经 Q-PET 契约测试确认；需验证受管构建和调用方。",
+          "有较新的稳定发布，仍须通过 Q-PET 集成验证。",
+          "证据存在缺口，不能判定完整兼容。"
         ],
         "validation": [
           "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
@@ -888,11 +989,15 @@
           },
           {
             "label": "默认分支不可变提交",
-            "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/commit/bc3e98d1bae330d8e6ef633ad4bf14b3d727b883"
+            "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/commit/5771ef1a0351288e8e3155bb1e4790a5e6261e42"
+          },
+          {
+            "label": "代码与文档差异",
+            "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/compare/bc3e98d1bae330d8e6ef633ad4bf14b3d727b883...5771ef1a0351288e8e3155bb1e4790a5e6261e42"
           },
           {
             "label": "文档：README.md",
-            "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/blob/bc3e98d1bae330d8e6ef633ad4bf14b3d727b883/README.md"
+            "url": "https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/blob/5771ef1a0351288e8e3155bb1e4790a5e6261e42/README.md"
           }
         ]
       },
@@ -908,17 +1013,17 @@
           "origin": "previous-weekly-report"
         },
         "defaultBranch": "main",
-        "headCommit": "9d42b5ab31771dce2f5700d0aacd773f827a79e8",
+        "headCommit": "2666e893597c193b6c47dcc39b20e45f31e9505e",
         "stable": null,
         "previews": [],
         "changes": {
           "status": "ahead",
-          "aheadBy": 3,
+          "aheadBy": 4,
           "behindBy": 0,
-          "returnedFiles": 33,
-          "additions": 1962,
+          "returnedFiles": 38,
+          "additions": 2250,
           "deletions": 1239,
-          "relevantCount": 33,
+          "relevantCount": 38,
           "files": [
             {
               "path": "content/docs/config.mdx",
@@ -1005,15 +1110,16 @@
               "patch": "@@ -0,0 +1,259 @@\n+---\n+title: 插件开发入门\n+description: 使用 @luckylillia-dev/plugin-sdk 创建插件，掌握清单、生命周期与服务注入\n+---\n+\n+import { Callout } from 'fumadocs-ui/components/callout'\n+import { Cards, Card } from 'fumadocs-ui/components/card'\n+import { Tabs, Tab } from 'fumadocs-ui/components/tabs'\n+\n+LLBot 插件是带 `llbot` 清单字段的 npm 包，基于 `@luckylillia-dev/plugin-sdk`（`^1.1.0`）开发：后端遵循 [Cordis 4](https://github.com/co"
             },
             {
-              "path": "content/docs/choice_install.mdx",
+              "path": "content/docs/plugin_aiimgdetector.mdx",
               "previousPath": "",
-              "status": "modified",
-              "additions": 8,
-              "deletions": 6,
+              "status": "added",
+              "additions": 27,
+              "deletions": 0,
               "categories": [
+                "cooperation",
                 "documentation"
               ],
-              "patch": "@@ -1,16 +1,18 @@\n ---\n title: 快速安装\n-keywords: Windows macOS Linux Docker 手动安装 Desktop CLI 命令行 图形化界面 WebUI 下载 解压 登录 QQ OrbStack docker-compose PMHQ Node.js llbot.exe\n+description: 按操作系统选择 Desktop、CLI、Docker 或手动安装 LLBot\n+keywords: Windows macOS Linux Docker 手动安装 Desktop CLI 命令行 图形化界面 WebUI 下载 解压 登录 QQ OrbStack docker-compose NativeQQ 纯协议 Node.js LuckyLillia.exe Auth Token NTQQ 协议插件 多实例\n ---\n \n impo"
+              "patch": "@@ -0,0 +1,27 @@\n+---\n+title: AI 图片检测\n+description: 在群聊或私聊中通过官方水印、SynthID 和视觉模型鉴别图片或视频是否由 AI 生成\n+keywords: AI图片检测 SynthID C2PA OpenAI水印 视频检测 鉴图 LuckyLilliaBot LLBot\n+---\n+\n+**AI 图片检测**（`@luckylillia-dev/plugin-aiimgdetector`）用来判断群里发的图片或视频是不是 AI 生成的，支持跨平台使用。\n+\n+## 怎么用\n+\n+在群聊或私聊里，对着任意图片或视频回复 **ai吗**（不分大小写），或者发 **ai吗** 的同时直接带上图/视频，机器人就会回复检测结果。触发词和同群冷却时间都可以在设置里改。\n+\n+## 三种检测方式\n+\n+插件按顺序组合了三种检测手段，你可以在设置里"
             }
           ],
           "truncated": true
@@ -1021,18 +1127,18 @@
         "documents": [
           {
             "path": "content/docs/config.mdx",
-            "commit": "9d42b5ab31771dce2f5700d0aacd773f827a79e8",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/9d42b5ab31771dce2f5700d0aacd773f827a79e8/content/docs/config.mdx",
+            "commit": "2666e893597c193b6c47dcc39b20e45f31e9505e",
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/2666e893597c193b6c47dcc39b20e45f31e9505e/content/docs/config.mdx",
             "excerpt": "---\ntitle: 命令行配置\ndescription: 通过 --plugin、--plugin-config 与插件快捷参数安装和配置 LLBot\nkeywords: 命令行配置 启动参数 环境变量 --plugin --plugin-config 快捷参数 OneBot 11 Satori NTQQ 协议 Docker\n---\n\n本地使用直接在 WebUI（默认 `http://localhost:3080`）配置即可；无桌面服务器、Docker 或脚本部署时，可通过命令行参数和环境变量自动安装并配置插件。\n\n`./LuckyLillia`、`node llbot.js` 与 Docker 的传参写法一致，启动时写入的插件配置会自动保存，下次不带参数启动依然沿用。\n\n## `--plugin`\n\n启动时自动安装（未安装时从市场下载并补齐依赖插件）、信任并启用第三方插件，可用英文逗号分隔或重复指定：\n\n```bash\nnode llbot.js --plugin @luckylillia-dev/plugin-onebot11,@luckylillia-dev/plugin-ffmpeg\n# 或重复传入\nnode llbot.js --plugin @luckylillia-dev/plugin-onebot11 --plugin @luckylillia-dev/plugin-ffmpeg\n```\n\n| 插件 | 包名 | 说明 |\n|---|---|---|\n| NTQQ 协议 | `@luckylillia-dev/plugin-nt-protocol` | 登录个"
           },
           {
             "path": "content/docs/develop.mdx",
-            "commit": "9d42b5ab31771dce2f5700d0aacd773f827a79e8",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/9d42b5ab31771dce2f5700d0aacd773f827a79e8/content/docs/develop.mdx",
+            "commit": "2666e893597c193b6c47dcc39b20e45f31e9505e",
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/2666e893597c193b6c47dcc39b20e45f31e9505e/content/docs/develop.mdx",
             "excerpt": "---\ntitle: 协议开发对接\ndescription: 直接对接 OneBot 11、Satori 协议，或基于插件 SDK 二次开发\n---\n\nimport { Callout } from 'fumadocs-ui/components/callout'\nimport { Cards, Card } from 'fumadocs-ui/components/card'\n\n基于 LLBot 开发有三种常见路线：使用现成机器人框架见 [对接框架](/guide/install_framework)；在独立进程中用任意语言通过 HTTP / WebSocket 对接标准协议见下文；使用 TypeScript / JavaScript 编写宿主内跨平台插件与 WebUI 扩展见下方系列文档：\n\n<Cards>\n  <Card title=\"插件开发入门\" description=\"最小插件、脚手架创建、生命周期与服务注入\" href=\"/guide/develop_plugin\" />\n  <Card title=\"消息、指令与跨平台\" description=\"Bot 与 Session、中间件、指令、元素降级与平台原生接口\" href=\"/guide/develop_message\" />\n  <Card title=\"配置、数据与 WebUI\" description=\"Schema 表单、存储与数据库、HTTP 代理、页面、插槽与主题\" href=\"/guide/develop_webui\" />\n  <Card title=\"测试、打包与发布\" descriptio"
           }
         ],
-        "summary": "规则观察返回 33 个变更文件，关注 33 个；风险 high，尚未执行兼容性测试。",
+        "summary": "规则观察返回 38 个变更文件，关注 38 个；风险 high，尚未执行兼容性测试。",
         "impactScope": [
           "THIRD_PARTY_NOTICES.md、third_party/licenses/",
           "tools/suite/configure.py、deploy/components.lock.json、用户设置迁移",
@@ -1066,19 +1172,19 @@
           },
           {
             "label": "默认分支不可变提交",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/commit/9d42b5ab31771dce2f5700d0aacd773f827a79e8"
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/commit/2666e893597c193b6c47dcc39b20e45f31e9505e"
           },
           {
             "label": "代码与文档差异",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/compare/b84f4fde7797a006f986dcfda03c109acbfedb4e...9d42b5ab31771dce2f5700d0aacd773f827a79e8"
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/compare/b84f4fde7797a006f986dcfda03c109acbfedb4e...2666e893597c193b6c47dcc39b20e45f31e9505e"
           },
           {
             "label": "文档：content/docs/config.mdx",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/9d42b5ab31771dce2f5700d0aacd773f827a79e8/content/docs/config.mdx"
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/2666e893597c193b6c47dcc39b20e45f31e9505e/content/docs/config.mdx"
           },
           {
             "label": "文档：content/docs/develop.mdx",
-            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/9d42b5ab31771dce2f5700d0aacd773f827a79e8/content/docs/develop.mdx"
+            "url": "https://github.com/LuckyLilliaDev/LuckyLilliaDoc/blob/2666e893597c193b6c47dcc39b20e45f31e9505e/content/docs/develop.mdx"
           }
         ]
       },
@@ -1094,55 +1200,97 @@
           "origin": "previous-weekly-report"
         },
         "defaultBranch": "main",
-        "headCommit": "a15387dc54183d0cb202469833dda3fa77d8182f",
+        "headCommit": "c8879fabfb5b4e61898ede806d7a9c04d1b4605c",
         "stable": null,
         "previews": [],
         "changes": {
-          "status": "identical",
-          "aheadBy": 0,
+          "status": "ahead",
+          "aheadBy": 2,
           "behindBy": 0,
-          "returnedFiles": 0,
-          "additions": 0,
-          "deletions": 0,
-          "relevantCount": 0,
-          "files": [],
+          "returnedFiles": 3,
+          "additions": 278,
+          "deletions": 4,
+          "relevantCount": 3,
+          "files": [
+            {
+              "path": "en/changelog/index.md",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 138,
+              "deletions": 1,
+              "categories": [
+                "documentation"
+              ],
+              "patch": "@@ -5,7 +5,144 @@ description: Feature updates, fixes, and configuration changes across MaiBot rel\n \n # Changelog\n \n-Feature changes and fixes for each release, newest first. The current release is 1.4.6.\n+Feature changes and fixes for each release, newest first. The current release is 1.5.0.\n+\n+::: timeline 2026-12-20\n+### Core [1.5.0]\n+* Back up `data/a-memorix` before upgrading. The memory data"
+            },
+            {
+              "path": "zh/changelog/index.md",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 138,
+              "deletions": 1,
+              "categories": [
+                "documentation"
+              ],
+              "patch": "@@ -5,7 +5,144 @@ description: MaiBot 各版本的功能更新、修复与配置变更记录。\n \n # 更新日志\n \n-每个版本的功能变化与修复记录，按发布时间倒序排列。当前最新版本为 1.4.6。\n+每个版本的功能变化与修复记录，按发布时间倒序排列。当前最新版本为 1.5.0。\n+\n+::: timeline 2026-12-20\n+### 主程序 [1.5.0]\n+* 升级前请备份 `data/a-memorix`。记忆数据库会从 schema 31 自动升级到 34，旧版无法打开升级后的数据库，回退时需要恢复对应备份。\n+* 记忆：Planner 可查询当前会话可见的知识包，按安装版本筛选资料，并查看出处和相邻段落。新增从 JSON 生成知识包的工具和制作说明。\n+* 记忆：双向量池可分别设置 SQ8 索引缓存预算，群聊话题索引支持离线预构建、重启复用和指定临时"
+            },
+            {
+              "path": ".vitepress/theme/components/HomeSections.vue",
+              "previousPath": "",
+              "status": "modified",
+              "additions": 2,
+              "deletions": 2,
+              "categories": [
+                "source"
+              ],
+              "patch": "@@ -17,7 +17,7 @@ const prefix = computed(() => (isEn.value ? '/en' : ''))\n const t = computed(() =>\n   isEn.value\n     ? {\n-        pill: 'MaiBot 1.4.3 is out',\n+        pill: 'MaiBot 1.5.0 is out',\n         introTitle: 'What MaiBot does',\n         introSub: 'One process, several bots, all reachable from a browser.',\n         cards: [\n@@ -63,7 +63,7 @@ const t = computed(() =>\n         thanksLink"
+            }
+          ],
           "truncated": false
         },
         "documents": [
           {
             "path": "zh/develop/plugin/message-gateway.md",
-            "commit": "a15387dc54183d0cb202469833dda3fa77d8182f",
-            "url": "https://github.com/Mai-with-u/docs/blob/a15387dc54183d0cb202469833dda3fa77d8182f/zh/develop/plugin/message-gateway.md",
+            "commit": "c8879fabfb5b4e61898ede806d7a9c04d1b4605c",
+            "url": "https://github.com/Mai-with-u/docs/blob/c8879fabfb5b4e61898ede806d7a9c04d1b4605c/zh/develop/plugin/message-gateway.md",
             "excerpt": "---\ntitle: 消息网关\n---\n\n# 消息网关\n\n`@MessageGateway` 声明消息网关：MaiBot 与外部消息平台的双向消息路由，负责出站发送与入站注入。以插件形式接平台时，它就是适配器的核心组件。\n\n## 装饰器签名\n\n::: code-group\n\n```python [Python ~vscode-icons:file-type-python~]\nfrom maibot_sdk import MessageGateway\n\n@MessageGateway(\n    route_type: str,             # 路由类型：send / receive / duplex（必填）\n    *,\n    name: str = \"\",              # 组件名，留空时使用方法名\n    description: str = \"\",       # 组件描述\n    platform: str = \"\",          # 平台名称（如 qq、email）\n    protocol: str = \"\",          # 协议或接入方言名称\n    account_id: str = \"\",        # 账号 ID / self_id\n    scope: str = \"\",             # 路由作用域\n    **metadata,                  # 额外元数据\n)\n```\n\n:::\n\n## 路由类型\n\n- **`\"send\"`** → `MessageGatewayRouteType"
           },
           {
             "path": "zh/develop/plugin/tools.md",
-            "commit": "a15387dc54183d0cb202469833dda3fa77d8182f",
-            "url": "https://github.com/Mai-with-u/docs/blob/a15387dc54183d0cb202469833dda3fa77d8182f/zh/develop/plugin/tools.md",
+            "commit": "c8879fabfb5b4e61898ede806d7a9c04d1b4605c",
+            "url": "https://github.com/Mai-with-u/docs/blob/c8879fabfb5b4e61898ede806d7a9c04d1b4605c/zh/develop/plugin/tools.md",
             "excerpt": "---\ntitle: Tool 组件\n---\n\n# Tool 组件\n\n`@Tool` 向 LLM 暴露可调用的函数，由 LLM 在推理过程中自行决定何时调用——搜索知识库、查询数据库、请求外部 API 都走这条路。\n\n## 装饰器签名\n\n::: code-group\n\n```python [Python ~vscode-icons:file-type-python~]\nfrom maibot_sdk import Tool\nfrom maibot_sdk.types import ToolParameterInfo, ToolParamType\n\n@Tool(\n    name: str,                                              # 工具名称（必填）\n    description: str = \"\",                                  # 工具用途、调用场景和约束\n    parameters: list[ToolParameterInfo] | dict | None = None,  # 参数定义\n    platforms: str | list[str] | None = None,                # 平台作用域\n    **metadata,                                             # 额外元数据\n)\n```\n\n:::\n\n### 参数说明\n\n- **`name`** `str` — 工具名称，需在插件内唯一。LLM 通过此"
           },
           {
             "path": "zh/manual/deployment/uv-tool.md",
-            "commit": "a15387dc54183d0cb202469833dda3fa77d8182f",
-            "url": "https://github.com/Mai-with-u/docs/blob/a15387dc54183d0cb202469833dda3fa77d8182f/zh/manual/deployment/uv-tool.md",
+            "commit": "c8879fabfb5b4e61898ede806d7a9c04d1b4605c",
+            "url": "https://github.com/Mai-with-u/docs/blob/c8879fabfb5b4e61898ede806d7a9c04d1b4605c/zh/manual/deployment/uv-tool.md",
             "excerpt": "---\ntitle: uv 安装\n---\n\n# uv 安装\n\n**用 uv 安装 MaiBot，再创建一个保存配置和数据的实例目录，即可通过 WebUI 与麦麦聊天。** 这套方式适用于 Windows、Linux 和 macOS，WebUI 和 Python 依赖会一起安装。想修改主程序代码，可以继续使用[Windows 源码部署](./windows)或[Linux 源码部署](./linux)；启动器仍可按[一键包教程](./windows)使用。\n\n## 安装 uv\n\n先安装 uv，再重新打开终端。其他安装方式见 [uv 官方安装指南](https://docs.astral.sh/uv/getting-started/installation/)。\n\n::: code-group\n\n```powershell [Windows PowerShell ~vscode-icons:file-type-shell~]\npowershell -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\"\n```\n\n```bash [Linux / macOS ~vscode-icons:file-type-shell~]\ncurl -LsSf https://astral.sh/uv/install.sh | sh\n```\n\n:::\n\n## 安装 MaiBot\n\n以下命令安装 PyPI 上的正式版。MaiBot 要求 Python 3.12+，这里使用 Python 3.13；缺少对应 Pytho"
           },
           {
             "path": "zh/manual/adapters/qq-local-client.md",
-            "commit": "a15387dc54183d0cb202469833dda3fa77d8182f",
-            "url": "https://github.com/Mai-with-u/docs/blob/a15387dc54183d0cb202469833dda3fa77d8182f/zh/manual/adapters/qq-local-client.md",
+            "commit": "c8879fabfb5b4e61898ede806d7a9c04d1b4605c",
+            "url": "https://github.com/Mai-with-u/docs/blob/c8879fabfb5b4e61898ede806d7a9c04d1b4605c/zh/manual/adapters/qq-local-client.md",
             "excerpt": "---\ntitle: OneBot 适配器\n---\n\n# OneBot 适配器\n\n**登录你自己的 QQ 号接入（官方维护）。** OneBot 适配器让 MaiBot 通过 NapCat 或其他 OneBot v11 实现接入 QQ：连接建立后自动判定对端实现并套用对应能力画像，收发群聊和私聊消息，支持语音与表情解析、主动私聊。它是 MaiBot 官方维护的插件，只有插件模式，直接在 MaiBot 进程内运行。插件市场里这个插件的显示名是「OneBot 适配器」，仓库名仍是 `MaiBot-SnowLuma-Adapter`。\n\n::: tip 官方持续维护\nOneBot 适配器由 MaiBot 官方团队持续维护，遇到问题欢迎在 [GitHub Issues](https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter/issues) 反馈。\n:::\n\n适配器仓库（官方维护）：\n\n<Linkcard url=\"https://github.com/Mai-with-u/MaiBot-SnowLuma-Adapter\" title=\"OneBot 适配器\" description=\"官方维护的 OneBot v11 适配器插件仓库\" logo=\"/title_img/mai.png\" />\n\n消息流转：**QQ → NapCat / 其他 OneBot v11 实现 → 适配器插件（MaiBot 内部）→ MaiBot**\n\n## 准备客户端并登录机器人 QQ 号\n\n适配器只负责「MaiBot ↔ 客户端」这段连接，客户端本身的部"
           }
         ],
-        "summary": "本周无影响",
+        "summary": "规则观察返回 3 个变更文件，关注 3 个；风险 high，尚未执行兼容性测试。",
         "impactScope": [
-          "相关组件的部署、协议和源码构建说明"
+          "tools/suite/configure.py、deploy/components.lock.json、用户设置迁移",
+          "tools/suite/source_build.py、deploy/components.lock.json",
+          "UPSTREAM-UPDATES.md、组件部署与接口验证说明",
+          "对应 vendor 源码、integrations/ 调用方及本地源码构建"
         ],
-        "risk": "low",
-        "potentialImpact": false,
-        "uncertainty": [],
+        "risk": "high",
+        "potentialImpact": true,
+        "uncertainty": [
+          "文档差异缺少完整的有界补丁；不能只按文件后缀排除接口、配置或构建变化。"
+        ],
         "reasons": [
-          "固定官方来源与关注路径在本次证据范围内未发现影响。"
+          "配置 schema、数据库或迁移发生变化；先验证数据备份、只增迁移及失败恢复。",
+          "工具链或依赖发生变化；需验证本地固定源码构建。",
+          "其他源码变化尚未经 Q-PET 契约测试确认；需验证受管构建和调用方。",
+          "证据存在缺口，不能判定完整兼容。"
         ],
         "validation": [
           "dotnet run --project panel/tests/CoreChecks/CoreChecks.csproj -c Release --no-launch-profile（QqBridgeChecks、QqFileChecks、CooperationChecks）",
@@ -1157,23 +1305,27 @@
           },
           {
             "label": "默认分支不可变提交",
-            "url": "https://github.com/Mai-with-u/docs/commit/a15387dc54183d0cb202469833dda3fa77d8182f"
+            "url": "https://github.com/Mai-with-u/docs/commit/c8879fabfb5b4e61898ede806d7a9c04d1b4605c"
+          },
+          {
+            "label": "代码与文档差异",
+            "url": "https://github.com/Mai-with-u/docs/compare/a15387dc54183d0cb202469833dda3fa77d8182f...c8879fabfb5b4e61898ede806d7a9c04d1b4605c"
           },
           {
             "label": "文档：zh/develop/plugin/message-gateway.md",
-            "url": "https://github.com/Mai-with-u/docs/blob/a15387dc54183d0cb202469833dda3fa77d8182f/zh/develop/plugin/message-gateway.md"
+            "url": "https://github.com/Mai-with-u/docs/blob/c8879fabfb5b4e61898ede806d7a9c04d1b4605c/zh/develop/plugin/message-gateway.md"
           },
           {
             "label": "文档：zh/develop/plugin/tools.md",
-            "url": "https://github.com/Mai-with-u/docs/blob/a15387dc54183d0cb202469833dda3fa77d8182f/zh/develop/plugin/tools.md"
+            "url": "https://github.com/Mai-with-u/docs/blob/c8879fabfb5b4e61898ede806d7a9c04d1b4605c/zh/develop/plugin/tools.md"
           },
           {
             "label": "文档：zh/manual/deployment/uv-tool.md",
-            "url": "https://github.com/Mai-with-u/docs/blob/a15387dc54183d0cb202469833dda3fa77d8182f/zh/manual/deployment/uv-tool.md"
+            "url": "https://github.com/Mai-with-u/docs/blob/c8879fabfb5b4e61898ede806d7a9c04d1b4605c/zh/manual/deployment/uv-tool.md"
           },
           {
             "label": "文档：zh/manual/adapters/qq-local-client.md",
-            "url": "https://github.com/Mai-with-u/docs/blob/a15387dc54183d0cb202469833dda3fa77d8182f/zh/manual/adapters/qq-local-client.md"
+            "url": "https://github.com/Mai-with-u/docs/blob/c8879fabfb5b4e61898ede806d7a9c04d1b4605c/zh/manual/adapters/qq-local-client.md"
           }
         ]
       }
