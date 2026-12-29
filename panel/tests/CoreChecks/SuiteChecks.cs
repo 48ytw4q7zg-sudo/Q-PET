@@ -321,5 +321,35 @@ internal static class SuiteChecks
                 "disabling the QQ gateway also disables proactive private delivery without changing its selected channel");
         }
         finally { await server.StopAsync(); }
+
+        var priorCleanupRoot = Environment.GetEnvironmentVariable("Q_PET_SUITE_ROOT");
+        var cleanupRoot = Directory.CreateDirectory(Path.Combine(root, "controller-cleanup")).FullName;
+        var handler = new TrackingHandler();
+        try
+        {
+            Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", cleanupRoot);
+            var cleanupSuite = new CompanionSuite(cleanupRoot, cleanupRoot,
+                path => new UpstreamMaintenance(path, handler));
+            _ = cleanupSuite.UpstreamState();
+            cleanupSuite.Dispose();
+            cleanupSuite.Dispose();
+            check(handler.Disposed,
+                "disposing the companion suite releases cached upstream HTTP handlers and is idempotent");
+        }
+        finally { Environment.SetEnvironmentVariable("Q_PET_SUITE_ROOT", priorCleanupRoot); }
+    }
+
+    private sealed class TrackingHandler : HttpMessageHandler
+    {
+        internal bool Disposed { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            throw new NotSupportedException("The lifecycle disposal fixture must not make network requests.");
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) Disposed = true;
+            base.Dispose(disposing);
+        }
     }
 }

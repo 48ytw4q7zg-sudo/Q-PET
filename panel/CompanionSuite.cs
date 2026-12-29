@@ -13,7 +13,8 @@ internal sealed class SuiteOperationException(string message) : IOException(mess
 
 // This local control surface only invokes the installed, fixed suite entry points.
 // Neither an executable, a script path, nor arbitrary command-line text comes from HTTP.
-internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = null) : IDisposable
+internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = null,
+    Func<string, UpstreamMaintenance>? upstreamFactory = null) : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly JsonElement EmptyPatch = JsonSerializer.SerializeToElement(new { });
@@ -31,7 +32,7 @@ internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = nu
         {
             var root = Root;
             if (!upstreamControllers.TryGetValue(root, out var controller))
-                upstreamControllers[root] = controller = new UpstreamMaintenance(root);
+                upstreamControllers[root] = controller = upstreamFactory?.Invoke(root) ?? new UpstreamMaintenance(root);
             return controller;
         }
     }
@@ -175,10 +176,28 @@ internal sealed class CompanionSuite(string dataDirectory, string? qpetHome = nu
         finally { operation.Release(); }
     }
 
+    private int disposed;
+
     public void Dispose()
     {
-        lock (reviewControllers) foreach (var controller in reviewControllers.Values) controller.Dispose();
-        operation.Dispose();
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+
+        // Drain panel operations before disposing the cached controllers they use.
+        operation.Wait();
+        try
+        {
+            lock (reviewControllers)
+                foreach (var controller in reviewControllers.Values) controller.Dispose();
+            lock (upstreamControllers)
+                foreach (var controller in upstreamControllers.Values) controller.Dispose();
+            lock (updateControllers)
+                foreach (var controller in updateControllers.Values) controller.Dispose();
+        }
+        finally
+        {
+            operation.Release();
+            operation.Dispose();
+        }
     }
 
     internal static string AbsoluteDirectory(string path)

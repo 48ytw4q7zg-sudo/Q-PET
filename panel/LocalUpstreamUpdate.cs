@@ -9,7 +9,7 @@ namespace QPet;
 
 // The panel only accepts an operation, never a repository, executable or script.
 // The independent worker owns the transaction and its final activation evidence.
-internal sealed class LocalUpstreamUpdate
+internal sealed class LocalUpstreamUpdate : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly Regex JobIdPattern = new("^[a-f0-9]{32}$", RegexOptions.CultureInvariant);
@@ -715,6 +715,8 @@ internal sealed class LocalUpstreamUpdate
         { throw new SuiteOperationException("无法保存本地更新任务记录，操作未获确认。"); }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
+
+    public void Dispose() => starts.Dispose();
 
     private static Task<WorkerIdentity> LaunchWorker(ProcessStartInfo start)
     {
