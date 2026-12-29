@@ -1,0 +1,44 @@
+name: Repository governance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repository-governance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  governance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify governance files
+        run: |
+          test -f SECURITY.md
+          test -f CHANGELOG.md
+          test -f .github/CODEOWNERS
+
+      - name: Reject merge-conflict markers in source
+        shell: bash
+        run: |
+          if git grep -nE '^(<<<<<<< |=======$|>>>>>>> )' -- ':!*.md'; then
+            echo "Merge-conflict markers found."
+            exit 1
+          else
+            result=$?
+            if [ "$result" -ne 1 ]; then
+              exit "$result"
+            fi
+          fi
