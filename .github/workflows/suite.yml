@@ -225,3 +225,29 @@ jobs:
         shell: powershell
         timeout-minutes: 20
         run: ./tools/tests/suite-relocation.tests.ps1 -Repository $env:GITHUB_WORKSPACE
+
+  repo-hygiene:
+    name: Repository governance checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify governance files
+        run: |
+          test -f SECURITY.md
+          test -f CODEOWNERS
+          test -f CHANGELOG.md
+      - name: Reject merge-conflict markers in source
+        shell: bash
+        run: |
+          set +e
+          git grep -nE '^(<<<<<<<|=======|>>>>>>>)' -- ':!*.md'
+          result=$?
+          set -e
+          if [ "$result" -eq 0 ]; then
+            echo "Merge-conflict markers found."
+            exit 1
+          elif [ "$result" -ne 1 ]; then
+            exit "$result"
+          fi

@@ -1,0 +1,12 @@
+# Default project review
+* @48ytw4q7zg-sudo
+
+# Installer, update, rollback and release supply chain
+/tools/ @48ytw4q7zg-sudo
+/deploy/ @48ytw4q7zg-sudo
+/.github/workflows/ @48ytw4q7zg-sudo
+
+# Desktop/runtime integration and tests
+/panel/ @48ytw4q7zg-sudo
+/desktop/ @48ytw4q7zg-sudo
+/integrations/ @48ytw4q7zg-sudo
