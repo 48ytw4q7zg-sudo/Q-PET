@@ -59,6 +59,18 @@ jobs:
           set -euo pipefail
           npm --prefix vendor/llbot-onebot11/test/api install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
           pnpm --dir vendor/llbot-onebot11/test/api install --lockfile-only --no-frozen-lockfile --ignore-scripts --registry=https://registry.npmjs.org/
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install the pinned Python lock compiler
+        run: python -m pip install --disable-pip-version-check uv==0.13.10
+      - name: Refresh Python runtime and build lock inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv_path="$(python -c 'import shutil; print(shutil.which("uv") or "")')"
+          test -n "$uv_path"
+          python tools/suite/refresh_python_locks.py . --uv "$uv_path"
       - name: Regenerate the repository release checksum ledger
         run: python tools/file-checksums.py --write
       - name: Commit lockfiles and checksum ledger
@@ -69,6 +81,7 @@ jobs:
             vendor/maibot/dashboard/bun.lock vendor/maibot/dashboard/package-lock.json \
             vendor/maibot/dashboard/pnpm-lock.yaml vendor/llbot-onebot11/test/api/package-lock.json \
             vendor/llbot-onebot11/test/api/pnpm-lock.yaml SHA256SUMS.txt
+          git add patches/python/*.lock.txt patches/python/maibot-additions.in patches/python/lock-inputs.json
           if git diff --cached --quiet; then
             echo "All dependency lockfiles and checksum ledger already match the manifests."
             exit 0
