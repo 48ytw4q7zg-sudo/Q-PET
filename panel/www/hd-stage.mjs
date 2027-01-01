@@ -1,6 +1,7 @@
 import {loadMotionMesh,positionMesh} from '/motion-mesh.mjs';
 import {drawWarpCanvas} from '/warp-canvas.mjs';
 import {createAlphaHitTest,createWebGLHitCapture} from '/hit-test.mjs';
+import {IDLE_FRAME_INTERVAL_MS, nextFrameDelay} from '/frame-scheduling.mjs';
 // Track painted features across poses before blending their premultiplied samples in one pass.
 // Painting two translucent meshes with normal source-over would lose opacity mid-transition.
 const widths=[384,960,1920,3840];
@@ -212,7 +213,7 @@ function pickIdleGesture(){
       poseClock=0;tag=newTag;active={group,gaze,phase};
     }
     const busy=!ready||!settled||active.group>=0||following||Math.abs(x)+Math.abs(y)>.05;
-    const due=time-lastDrawn>=(reduced?500:busy?1000/60-1:1000/40-1);
+    const due=time-lastDrawn>=(reduced?500:busy?1000/60-1:IDLE_FRAME_INTERVAL_MS-1);
     if(due&&time>=retryAt){
       const dst=cropFrames(active);if(reduced){dst.mix=0;}
       const linear=reduced?1:frame/transitionFrames,t=linear*linear*(3-2*linear);
@@ -223,8 +224,8 @@ function pickIdleGesture(){
         if(manual&&newTag===tag&&settled){manualPending=false;if((manualRemaining-=advance)<=0){manual='';idleDelay=nextIdleDelay();}}
       }
     }
-    if(time<retryAt)timer=setTimeout(wake,Math.max(5,retryAt-time));
-    else if(!reduced)wake();else timer=setTimeout(wake,500);
+    const delay=nextFrameDelay({reduced,busy,retryInMs:retryAt-time});
+    if(delay===0)wake();else timer=setTimeout(wake,delay);
   }
   function aim(event){const b=mount.getBoundingClientRect();aimX=clamp((event.clientX-b.left-b.width/2)/(b.width*.75),-1,1);
     aimY=clamp(-(event.clientY-b.top-b.height/2)/(b.height*.75),-1,1);trackingUntil=performance.now()+900;wake();}
