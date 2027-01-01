@@ -1,0 +1,11 @@
+# Default repository owner
+* @48ytw4q7zg-sudo
+
+# Desktop application and shared runtime
+/panel/ @48ytw4q7zg-sudo
+/desktop/ @48ytw4q7zg-sudo
+
+# Supply-chain, build, release and verification tooling
+/tools/ @48ytw4q7zg-sudo
+/deploy/ @48ytw4q7zg-sudo
+/.github/ @48ytw4q7zg-sudo
