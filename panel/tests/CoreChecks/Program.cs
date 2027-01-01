@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using QPet.Core;
 using QPet.Social;
@@ -94,6 +96,44 @@ try
     try { broken.Save(PetData.Default); }
     catch (IOException) { }
     Check(broken.LoadNotice is not null && File.ReadAllText(state) == "{broken", "malformed existing state is preserved");
+
+    var legacyDirectory = Path.Combine(root, "legacy-state");
+    Directory.CreateDirectory(legacyDirectory);
+    string legacyPath = Path.Combine(legacyDirectory, "pet-state.json");
+    string legacyText = """
+        {"settings":{"theme":"light","futureSetting":{"value":2}},
+         "growth":{"experience":1,"futureGrowth":["x"]},
+         "futureRoot":{"keep":true}}
+        """;
+    File.WriteAllText(legacyPath, legacyText);
+    byte[] legacyBytes = Encoding.UTF8.GetBytes(legacyText);
+    var legacyStore = new PetStore(legacyDirectory);
+    var legacyData = legacyStore.Load();
+    legacyStore.Save(legacyData);
+    string legacyHash = Convert.ToHexString(SHA256.HashData(legacyBytes)).ToLowerInvariant();
+    string legacyBackup = legacyPath + ".legacy-" + legacyHash[..16] + ".bak";
+    Check(File.ReadAllBytes(legacyBackup).AsSpan().SequenceEqual(legacyBytes),
+        "first write of a legacy save creates a byte-identical, content-addressed migration backup");
+    using (var migrated = JsonDocument.Parse(File.ReadAllBytes(legacyPath)))
+    {
+        var rootData = migrated.RootElement;
+        Check(rootData.GetProperty("schemaVersion").GetInt32() == 1 &&
+            rootData.GetProperty("futureRoot").GetProperty("keep").GetBoolean() &&
+            rootData.GetProperty("settings").GetProperty("futureSetting").GetProperty("value").GetInt32() == 2 &&
+            rootData.GetProperty("growth").GetProperty("futureGrowth")[0].GetString() == "x",
+            "legacy save gains schema marker without losing unknown root or nested fields");
+    }
+
+    string unsupportedPath = Path.Combine(root, "unsupported-state", "pet-state.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(unsupportedPath)!);
+    const string unsupportedText = """{"schemaVersion":99,"settings":{},"growth":{}}""";
+    File.WriteAllText(unsupportedPath, unsupportedText);
+    var unsupported = new PetStore(Path.GetDirectoryName(unsupportedPath)!);
+    unsupported.Load();
+    try { unsupported.Save(PetData.Default); }
+    catch (IOException) { }
+    Check(unsupported.LoadNotice is not null && File.ReadAllText(unsupportedPath) == unsupportedText,
+        "unknown save schema is refused and preserved instead of being downgraded");
 
     Check(BillingClient.TryGetEndpoint("http://127.0.0.1:3020/usage", out _) &&
         BillingClient.TryGetEndpoint("http://[::1]:3020/usage", out _), "proxy accepts IPv4 and IPv6 loopback");
