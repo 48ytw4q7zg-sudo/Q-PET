@@ -12,6 +12,11 @@ import subprocess
 import zipfile
 
 PREFIX = "Q-PET-Suite/"
+MAX_ARCHIVE_ENTRIES = 250_000
+MAX_TOTAL_UNCOMPRESSED_BYTES = 4 * 1024 * 1024 * 1024
+MAX_ENTRY_UNCOMPRESSED_BYTES = 1 * 1024 * 1024 * 1024
+MAX_ENTRY_COMPRESSION_RATIO = 1_000
+MIN_RATIO_CHECK_BYTES = 1024 * 1024
 GENERATED = {"RELEASE-MANIFEST.json", "RELEASE-GIT-INDEX.json", "START-HERE.txt"}
 VENDORS = ("llbot-core", "llbot-ntqq", "llbot-onebot11", "astrbot", "maibot", "maibot-onebot")
 REQUIRED = {
@@ -42,8 +47,28 @@ def verify(archive: Path, commit: str, version: str) -> int:
     with zipfile.ZipFile(archive) as package:
         files: dict[str, zipfile.ZipInfo] = {}
         seen: set[str] = set()
-        for entry in package.infolist():
+        infos = package.infolist()
+        if len(infos) > MAX_ARCHIVE_ENTRIES:
+            raise ValueError(
+                f"Release ZIP contains too many entries: {len(infos)} "
+                f"(limit {MAX_ARCHIVE_ENTRIES})"
+            )
+        total_uncompressed = 0
+        for entry in infos:
             name = entry.filename
+            if entry.file_size < 0 or entry.compress_size < 0:
+                raise ValueError(f"Release ZIP has invalid size metadata: {name}")
+            if entry.file_size > MAX_ENTRY_UNCOMPRESSED_BYTES:
+                raise ValueError(f"Release ZIP entry exceeds the uncompressed-size limit: {name}")
+            total_uncompressed += entry.file_size
+            if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES:
+                raise ValueError("Release ZIP exceeds the total uncompressed-size limit")
+            if not entry.is_dir() and entry.file_size >= MIN_RATIO_CHECK_BYTES:
+                if entry.compress_size == 0:
+                    raise ValueError(f"Release ZIP entry has an impossible compression size: {name}")
+                ratio = entry.file_size / entry.compress_size
+                if ratio > MAX_ENTRY_COMPRESSION_RATIO:
+                    raise ValueError(f"Release ZIP entry exceeds the compression-ratio limit: {name}")
             path = PurePosixPath(name)
             if (not name.startswith(PREFIX) or "\\" in name or ":" in name
                     or path.is_absolute() or ".." in path.parts):

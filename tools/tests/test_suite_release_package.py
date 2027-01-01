@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 import zipfile
 
@@ -50,6 +51,33 @@ class PackageIntegrityTests(unittest.TestCase):
                         warnings.simplefilter("ignore", UserWarning)
                         package.writestr(*extra)
             return PACKAGE.verify(archive, COMMIT, VERSION)
+
+    def test_archive_entry_count_limit_is_enforced_before_verification(self):
+        files = fixture_files()
+        with unittest.mock.patch.object(PACKAGE, "MAX_ARCHIVE_ENTRIES", len(files) - 1):
+            with self.assertRaisesRegex(ValueError, "too many entries"):
+                self.verify(files)
+
+    def test_total_uncompressed_size_limit_is_enforced(self):
+        files = fixture_files()
+        files["README-large.txt"] = b"x" * 100
+        with unittest.mock.patch.object(PACKAGE, "MAX_TOTAL_UNCOMPRESSED_BYTES", 50):
+            with self.assertRaisesRegex(ValueError, "total uncompressed-size limit"):
+                self.verify(files)
+
+    def test_single_entry_uncompressed_size_limit_is_enforced(self):
+        files = fixture_files()
+        files["README-large.txt"] = b"x" * 100
+        with unittest.mock.patch.object(PACKAGE, "MAX_ENTRY_UNCOMPRESSED_BYTES", 50):
+            with self.assertRaisesRegex(ValueError, "entry exceeds the uncompressed-size limit"):
+                self.verify(files)
+
+    def test_extreme_compression_ratio_is_rejected(self):
+        files = fixture_files()
+        files["vendor/astrbot/source.txt"] = b"0" * (2 * 1024 * 1024)
+        with unittest.mock.patch.object(PACKAGE, "MAX_ENTRY_COMPRESSION_RATIO", 2):
+            with self.assertRaisesRegex(ValueError, "compression-ratio limit"):
+                self.verify(files)
 
     def test_complete_source_installer_verifies_without_git(self):
         files = fixture_files()
