@@ -3859,7 +3859,7 @@ b9abc1e170d919eacf9a3a513a0f570f2b8a1aec59e818259d595ca063f3a28e  vendor/llbot-o
 45edc268130050abf90414ddf850b62c3d2bd1ec42e3a14cb2cbb714b644bb4e  vendor/llbot-onebot11/test/api/framework/interfaces.ts
 37d37714224f560a26594ae5de9f2ac293bb03c08ff43edcc0e8a4181f4a9592  vendor/llbot-onebot11/test/api/jest.config.js
 6858f583eb83847ab65f68a492ae4115fd894345e2566a7b20ee38b262d62eb1  vendor/llbot-onebot11/test/api/package-lock.json
-0edb9e172f611cda060f72224f01e729d5a4854ee1b5a41c71ac6d4676861f55  vendor/llbot-onebot11/test/api/package.json
+8d7cd2fecb29728a960177b843ad4ae09ee292a397c78ff6f0b035e99a92a929  vendor/llbot-onebot11/test/api/package.json
 45fc31be722064f5142848ab57a296b4d1f6d6221d55575b04a1e9a2c4718b11  vendor/llbot-onebot11/test/api/pnpm-lock.yaml
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  vendor/llbot-onebot11/test/api/tests/.gitkeep
 7efd2aa9941379752c326159c7ee327d2ca8069aa91086ae710192a6d8520dec  vendor/llbot-onebot11/test/api/tests/file/download-file.test.ts
