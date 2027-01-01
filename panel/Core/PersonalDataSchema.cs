@@ -9,6 +9,14 @@ internal static class PersonalDataSchema
     internal const int Current = 1;
     private const int DefaultLimit = 8 * 1024 * 1024;
 
+    internal static bool IsLegacyFile(string path, int limit)
+    {
+        using var document = Open(path, limit);
+        Validate(document.RootElement);
+        return !document.RootElement.EnumerateObject()
+            .Any(property => property.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase));
+    }
+
     internal static void Validate(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.Object)
