@@ -1,0 +1,46 @@
+name: Refresh committed release checksum ledger
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    paths:
+      - '**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-ledger-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  refresh-ledger:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the PR source branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          persist-credentials: true
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Regenerate the release ledger from the exact Git index
+        run: python tools/file-checksums.py --write
+      - name: Commit only when the ledger changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add SHA256SUMS.txt
+          if git diff --cached --quiet; then
+            echo "Release checksum ledger is already current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(release): refresh tracked resource checksums"
+          git push origin "HEAD:${{ github.event.pull_request.head.ref || github.ref_name }}"
