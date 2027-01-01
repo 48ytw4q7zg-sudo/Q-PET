@@ -9,7 +9,11 @@
     "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --watch",
     "test:coverage": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage"
   },
-  "keywords": ["onebot11", "test", "api"],
+  "keywords": [
+    "onebot11",
+    "test",
+    "api"
+  ],
   "author": "",
   "license": "MIT",
   "devDependencies": {
@@ -22,8 +26,24 @@
     "typescript": "^5.4.5"
   },
   "dependencies": {
-    "axios": "^1.6.8",
+    "axios": "1.22.0",
     "fast-check": "^3.17.1",
     "ws": "^8.17.0"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.1",
+    "handlebars": "4.7.10",
+    "axios": "1.22.0",
+    "form-data": "4.0.6",
+    "follow-redirects": "1.16.2"
+  },
+  "pnpm": {
+    "overrides": {
+      "cross-spawn": "7.1.1",
+      "handlebars": "4.7.10",
+      "axios": "1.22.0",
+      "form-data": "4.0.6",
+      "follow-redirects": "1.16.2"
+    }
   }
 }

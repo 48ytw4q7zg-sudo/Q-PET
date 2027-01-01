@@ -1,0 +1,92 @@
+name: Refresh vendor dependency lockfiles
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    paths:
+      - 'vendor/astrbot/dashboard/package.json'
+      - 'vendor/astrbot/docs/package.json'
+      - 'vendor/maibot/dashboard/package.json'
+      - 'vendor/llbot-onebot11/test/api/package.json'
+      - '.github/workflows/refresh-vendor-lockfiles.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: qpet-vendor-lock-refresh-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  refresh-lockfiles:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          persist-credentials: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: '1.3.8'
+      - name: Activate the pinned pnpm toolchain
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.33.4 --activate
+          pnpm --version
+          bun --version
+          npm --version
+      - name: Refresh AstrBot Dashboard pnpm lock
+        run: pnpm --dir vendor/astrbot/dashboard install --lockfile-only --no-frozen-lockfile --ignore-scripts --registry=https://registry.npmjs.org/
+      - name: Refresh AstrBot Docs pnpm lock
+        run: pnpm --dir vendor/astrbot/docs install --lockfile-only --no-frozen-lockfile --ignore-scripts --registry=https://registry.npmjs.org/
+      - name: Refresh MaiBot canonical Bun lock
+        working-directory: vendor/maibot/dashboard
+        run: bun install --lockfile-only --registry=https://registry.npmjs.org/
+      - name: Refresh MaiBot npm and pnpm compatibility locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix vendor/maibot/dashboard install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          pnpm --dir vendor/maibot/dashboard install --lockfile-only --no-frozen-lockfile --ignore-scripts --registry=https://registry.npmjs.org/
+      - name: Refresh OneBot API npm and pnpm locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix vendor/llbot-onebot11/test/api install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+          pnpm --dir vendor/llbot-onebot11/test/api install --lockfile-only --no-frozen-lockfile --ignore-scripts --registry=https://registry.npmjs.org/
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install the pinned Python lock compiler
+        run: python -m pip install --disable-pip-version-check uv==0.13.10
+      - name: Refresh Python runtime and build lock inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv_path="$(python -c 'import shutil; print(shutil.which("uv") or "")')"
+          test -n "$uv_path"
+          python tools/suite/refresh_python_locks.py . --uv "$uv_path"
+      - name: Regenerate the repository release checksum ledger
+        run: python tools/file-checksums.py --write
+      - name: Commit lockfiles and checksum ledger
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add vendor/astrbot/dashboard/pnpm-lock.yaml vendor/astrbot/docs/pnpm-lock.yaml \
+            vendor/maibot/dashboard/bun.lock vendor/maibot/dashboard/package-lock.json \
+            vendor/maibot/dashboard/pnpm-lock.yaml vendor/llbot-onebot11/test/api/package-lock.json \
+            vendor/llbot-onebot11/test/api/pnpm-lock.yaml SHA256SUMS.txt
+          git add patches/python/*.lock.txt patches/python/maibot-additions.in patches/python/lock-inputs.json
+          if git diff --cached --quiet; then
+            echo "All dependency lockfiles and checksum ledger already match the manifests."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(deps): refresh patched vendor dependency lockfiles"
+          git push origin "HEAD:${{ github.event.pull_request.head.ref }}"

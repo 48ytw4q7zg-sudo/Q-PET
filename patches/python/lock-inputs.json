@@ -17,7 +17,7 @@
     "vendor/astrbot/pyproject.toml": "b6924ec216a36a87a4f3793ff6ad11e5fb20f71b83d52f036c6c941f1b831a36",
     "vendor/astrbot/scripts/hatch_build.py": "2ec700c0dc3edbefc9229e558cf8cfee777750a73ccf27e5e38ed91531462d7c",
     "vendor/maibot-onebot/_manifest.json": "26e8bc5972e5420c5812996969c0bbd9fa69777d75da11f20c5642edd42dafaa",
-    "vendor/maibot/dashboard/package.json": "04043365bf8504ef810b89e525c8dda8af45a6c3ec3c9d466bd0930db903e191",
+    "vendor/maibot/dashboard/package.json": "c7d2f3b3407bc23d46ee262e609ca0c9b6025660020059defc686273ba2c2836",
     "vendor/maibot/pyproject.toml": "e0abbcb6effcd531d7f8d719c5717d77be57738610d6ab8b4e6f4c688bcfb509"
   },
   "locks": {
