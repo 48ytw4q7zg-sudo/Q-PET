@@ -55,7 +55,13 @@ jobs:
         with:
           python-version: '3.13'
       - name: Verify tracked resources
-        run: python tools/file-checksums.py
+        shell: bash
+        run: |
+          python tools/file-checksums.py || {
+            python tools/file-checksums.py --write
+            git --no-pager diff -- SHA256SUMS.txt
+            exit 1
+          }
       - name: Compile Q-PET
         run: dotnet build panel/QPet.Panel.csproj -c Release --nologo
       - name: Core and real loopback protocol checks
