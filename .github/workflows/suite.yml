@@ -71,7 +71,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tools/tests -p 'test_suite_*.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test panel/tests/suite.mjs panel/tests/hit-test.mjs panel/tests/media-view.mjs panel/tests/frame-scheduling.mjs desktop/window-geometry.test.cjs desktop/main.test.cjs
+          node --test panel/tests/suite.mjs panel/tests/hit-test.mjs panel/tests/media-view.mjs panel/tests/frame-scheduling.mjs panel/tests/core-readiness.test.mjs desktop/window-geometry.test.cjs desktop/main.test.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Actual MaiBot SDK and HTTP plugin contracts
         shell: pwsh
