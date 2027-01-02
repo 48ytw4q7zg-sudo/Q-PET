@@ -55,7 +55,13 @@ jobs:
         with:
           python-version: '3.13'
       - name: Verify tracked resources
-        run: python tools/file-checksums.py
+        shell: bash
+        run: |
+          python tools/file-checksums.py || {
+            python tools/file-checksums.py --write
+            git --no-pager diff -- SHA256SUMS.txt
+            exit 1
+          }
       - name: Compile Q-PET
         run: dotnet build panel/QPet.Panel.csproj -c Release --nologo
       - name: Core and real loopback protocol checks
@@ -71,7 +77,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tools/tests -p 'test_suite_*.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test panel/tests/suite.mjs panel/tests/hit-test.mjs panel/tests/media-view.mjs desktop/window-geometry.test.cjs desktop/main.test.cjs
+          node --test panel/tests/suite.mjs panel/tests/hit-test.mjs panel/tests/media-view.mjs panel/tests/frame-scheduling.mjs panel/tests/core-readiness.test.mjs desktop/window-geometry.test.cjs desktop/main.test.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Actual MaiBot SDK and HTTP plugin contracts
         shell: pwsh

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -160,6 +161,46 @@ public sealed class PetStore(string directory)
         }
     }
 
+    private void BackupLegacyStateBeforeMigration(int limit)
+    {
+        if (!File.Exists(path) || !PersonalDataSchema.IsLegacyFile(path, limit))
+            return;
+
+        var original = File.ReadAllBytes(path);
+        var hash = Convert.ToHexString(SHA256.HashData(original)).ToLowerInvariant();
+        var backup = path + ".legacy-" + hash[..16] + ".bak";
+        if (File.Exists(backup))
+        {
+            if (!File.ReadAllBytes(backup).AsSpan().SequenceEqual(original))
+                throw new IOException("现有存档迁移备份与原文件哈希不匹配，已停止覆盖。");
+            return;
+        }
+
+        var temporary = Path.Combine(directory, $"pet-state-backup-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                4096, FileOptions.WriteThrough))
+            {
+                output.Write(original);
+                output.Flush(flushToDisk: true);
+            }
+            try
+            {
+                File.Move(temporary, backup, overwrite: false);
+            }
+            catch (IOException) when (File.Exists(backup))
+            {
+                if (!File.ReadAllBytes(backup).AsSpan().SequenceEqual(original))
+                    throw new IOException("并发创建的存档迁移备份内容不匹配，已停止覆盖。");
+            }
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+
     public void Save(PetData data)
     {
         if (LoadNotice is not null)
@@ -168,6 +209,7 @@ public sealed class PetStore(string directory)
             throw new InvalidDataException("个人数据版本不受支持，请保留原文件并使用兼容版本。");
         PersonalDataSchema.RequireWritable(path, 1024 * 1024);
         Directory.CreateDirectory(directory);
+        BackupLegacyStateBeforeMigration(1024 * 1024);
         var temporary = Path.Combine(directory, $"pet-state-{Guid.NewGuid():N}.tmp");
         try
         {
