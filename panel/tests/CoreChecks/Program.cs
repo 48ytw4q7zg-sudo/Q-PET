@@ -123,6 +123,28 @@ try
             "legacy save gains schema marker without losing unknown root or nested fields");
     }
 
+    // A pre-existing backup at the content-addressed path must never be
+    // overwritten or trusted unless it is byte-identical to the source save.
+    var conflictDirectory = Path.Combine(root, "legacy-backup-conflict");
+    Directory.CreateDirectory(conflictDirectory);
+    string conflictPath = Path.Combine(conflictDirectory, "pet-state.json");
+    const string conflictLegacyText = """{"settings":{"theme":"light"},"growth":{"experience":7}}""";
+    byte[] conflictLegacyBytes = Encoding.UTF8.GetBytes(conflictLegacyText);
+    File.WriteAllBytes(conflictPath, conflictLegacyBytes);
+    string conflictHash = Convert.ToHexString(SHA256.HashData(conflictLegacyBytes)).ToLowerInvariant();
+    string conflictingBackup = conflictPath + ".legacy-" + conflictHash[..16] + ".bak";
+    byte[] conflictingBackupBytes = Encoding.UTF8.GetBytes("not the original save");
+    File.WriteAllBytes(conflictingBackup, conflictingBackupBytes);
+    var conflictStore = new PetStore(conflictDirectory);
+    var conflictData = conflictStore.Load();
+    bool backupConflictRejected = false;
+    try { conflictStore.Save(conflictData); }
+    catch (IOException) { backupConflictRejected = true; }
+    Check(backupConflictRejected &&
+        File.ReadAllBytes(conflictPath).AsSpan().SequenceEqual(conflictLegacyBytes) &&
+        File.ReadAllBytes(conflictingBackup).AsSpan().SequenceEqual(conflictingBackupBytes),
+        "a mismatched pre-existing migration backup blocks overwrite and preserves both files");
+
     string unsupportedPath = Path.Combine(root, "unsupported-state", "pet-state.json");
     Directory.CreateDirectory(Path.GetDirectoryName(unsupportedPath)!);
     const string unsupportedText = """{"schemaVersion":99,"settings":{},"growth":{}}""";
